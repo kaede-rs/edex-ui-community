@@ -60,9 +60,9 @@ appointed representative at an online or offline event.
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
 reported to the repository maintainers through GitHub: for sensitive
-reports use [private vulnerability reporting](https://github.com/kaede-rs/eDEX-UI_community/security/advisories/new)
+reports use [private vulnerability reporting](https://github.com/kaede-rs/edex-ui-community/security/advisories/new)
 (it reaches the maintainers privately), otherwise open an issue in
-[this repository](https://github.com/kaede-rs/eDEX-UI_community/issues). No public email contact is published.
+[this repository](https://github.com/kaede-rs/edex-ui-community/issues). No public email contact is published.
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

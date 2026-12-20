@@ -17,7 +17,7 @@ security reports for this fork.
 Please report vulnerabilities privately through GitHub private
 vulnerability reporting on this repository:
 
-<https://github.com/kaede-rs/eDEX-UI_community/security/advisories/new>
+<https://github.com/kaede-rs/edex-ui-community/security/advisories/new>
 
 Do not open a public issue for a security problem, and do not send
 reports to the upstream author's address — they cannot fix this
@@ -32,3 +32,18 @@ published alongside it.
 Vulnerabilities in the bundled runtime itself (Electrobun, Bun,
 CEF/Chromium) should also be reported to those projects; tell us
 as well so the pinned versions here can be updated.
+
+## Renderer sandboxing
+
+The main window is created with Electrobun's `sandbox: false`.
+That option is not Chromium's process sandbox: in Electrobun it
+disables RPC entirely and leaves only event emission, which is
+meant for untrusted remote content. The app's own window needs
+RPC for its bridge (filesystem, terminal, clipboard), so
+enabling it would break the application rather than harden it.
+
+The renderer boundary is instead: navigation rules pinning the
+RPC-bearing view to the bundled app page, the page CSP, and
+main-side capability checks and confirmation dialogs for every
+bridge operation. No `--no-sandbox` Chromium flag is passed, so
+CEF's own process sandbox remains at its default.

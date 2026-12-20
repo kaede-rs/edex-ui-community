@@ -5,13 +5,99 @@ v2.2.8 (GitSquared/edex-ui, archived Oct 18th, 2021); this file starts there.
 
 ## [Unreleased]
 
+- Cross-platform CI builds: the build job is now a matrix
+  (Linux x64, Linux arm64, Windows x64, macOS arm64); each leg
+  runs the unit tests and uploads its unsigned installer,
+  `stable-*-update.json` and a `SHA256SUMS` covering both as a
+  workflow artifact. Only Linux x64 is verified: the new legs
+  have not run in CI yet, let alone on real hardware, and the
+  Windows/macOS installer names are inferred from Electrobun's
+  naming rules; the verify step now asserts each leg's exact
+  installer prefix and `stable-*-update.json` name and the
+  installer binary's arch, failing closed when `file`/`lipo`
+  is missing on the runner.
+  A per-leg launch-smoke job boots both the dev build and the
+  stable installer, waiting for the frontend to connect, the
+  launcher to still be alive after, and no renderer error
+  (`Uncaught`/`TypeError`/`ReferenceError`-style lines) in the
+  log. It starts only after lint/unit/audit pass and is
+  non-gating (`continue-on-error`); a leg becomes a required
+  check only after 3 consecutive green runs of that leg on
+  main, decided before the next release. Green is defined by
+  step outcomes — both smoke steps succeeding in the same run
+  — not by the job conclusion, which reads "success" under
+  `continue-on-error` even when a smoke step failed.
+  Installer/launcher discovery prefers Setup/app-named
+  binaries and never picks the bundled bun or a helper; any
+  fallback pick is logged by its real name.
+  `bun run build:stable` is the platform-neutral build script
+  (`build:linux` kept as an alias), and app icons are wired up
+  for all three OSes, including a macOS `.iconset`
+  (`media/icon.iconset`, generated from `media/logo.svg` by
+  `tools/generate-iconset.js`; Electrobun does not accept the
+  repo's `.icns`). Known limitation: filesystem capability and
+  disk-mount path matching folds case unconditionally on
+  macOS/Windows, so on case-sensitive APFS volumes or Windows
+  directories with per-directory case sensitivity, entries
+  differing only by case can be treated as the same path.
+- CI hardening: per-job `timeout-minutes`, superseded PR runs
+  cancelled via a concurrency group, Hutch pinned (0.31.0) with
+  the installer script's sha256 verified before it runs on every
+  leg, Windows included (the installer itself verifies the
+  release archive against its manifest). Action SHA pins and
+  `contents: read` permissions are unchanged.
+- Audit bug fixes, each with a regression test: Netstat no
+  longer freezes on an empty interface list, a missing external
+  connection, or a failed external-IP lookup (OFFLINE shown,
+  polling and ping continue); terminal resizes past 999
+  columns/rows are kept; failed terminal/sysinfo-worker spawns
+  report or fall back instead of throwing; extra-terminal ports
+  above 65535 are rejected cleanly; stale or unparseable
+  instance locks are reclaimed without touching a live holder;
+  the Sysinfo date timer no longer busy-loops at 23:59; boot's
+  shell-environment lookup is time-bounded, reads only POSIX
+  shells and fish (other shells warn and use `process.env` up
+  front), and falls back to `process.env`; the file-icon matcher
+  accepts a full 20000-entry listing like `listDir`;
+  filesystem capability grants are LRU-capped and re-listing a
+  directory revokes its stale entries; the settings editor
+  unmounts on modal close and two file editors no longer save
+  into each other's files; a failed directory listing keeps its
+  skeleton and recovers on retry; `TerminalClient.destroy()`
+  unsubscribes and blocks late connects; broken
+  `shortcuts.json` entries and keyboard layouts are skipped
+  instead of crashing the keyboard mount.
+- Cross-platform fixes (unit-tested, not yet verified on real
+  Windows/macOS hardware): macOS Cmd shortcut twins no longer
+  claim system-reserved combos (Cmd+Tab app switcher,
+  Cmd+Space Spotlight, Cmd+backtick window cycling); relaunch only
+  re-executes recognized process shapes (bundled bun + entry
+  file, or the launcher itself) and otherwise stays running
+  with the shape logged, instead of guessing; per-shell drive `cd` on Windows,
+  Windows adapter names with spaces or non-ASCII in network
+  stats, `$SHELL`-based default shell with zsh on macOS,
+  `/Volumes` mount discovery, case-insensitive path matching on
+  macOS/Windows, Windows env/shell-args normalization, `--login`
+  only for shells that accept it, proxy env stripping, and the
+  editor closing its file handle before rename-over.
+- Optimizations: the ENCOM Globe vendor bundle is minified at
+  build time (1.66MB to ~500KB; verified in happy-dom, real
+  globe rendering still needs a real-device check), Howler
+  ships its upstream min build and Smoothie is
+  transpiler-minified, static system/chassis info polls hourly
+  instead of every minute, and Netstat pings every 4s instead
+  of on every 2s poll.
 - ESLint replaced by `bun lint` (Bun 1.5): the flat config became
   the `[lint]` section in `bunfig.toml`, keeping the `eqeqeq`,
   `prefer-const`, `no-unused-vars` and `window.*`/`innerHTML`
-  gates, and the `eslint`, `@eslint/js`, `globals` and
-  `typescript-eslint` dev dependencies are gone. CI no longer
-  sets up Node; the Bun pin (`.bun-version`, CI, `engines`) moved
-  to 1.5.0.
+  gates; the ESLint dev dependencies are gone, CI no longer
+  sets up Node, and the Bun pin moved to 1.5.0.
+- Repository renamed from `kaede-rs/eDEX-UI_community` to
+  `kaede-rs/edex-ui-community`; clone URLs and links updated.
+- Fixed: typing/feedback sounds never loaded (preload), crash
+  when pressing keys during loading, and the update checker
+  after the repository rename (it now queries the new name
+  directly instead of relying on a redirect).
 
 ## [4.0.0] — 2026-12-18
 

@@ -10,4 +10,6 @@ artifacts/
 media/
 src/assets/**/*.json
 src/assets/misc/file-icons-match.js
+# Same generator, test-oracle half; byte-pinned by matchIcon.test.mjs.
+tests/fixtures/file-icons-rules.js
 src/assets/vendor/

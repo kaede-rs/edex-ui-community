@@ -54,3 +54,9 @@ src/node_modules
 /shortcuts.json
 /src/settings.json
 /src/shortcuts.json
+
+# Electrobun/Hutch build products (never committed)
+artifacts/
+build-output/
+build/
+.hutch/

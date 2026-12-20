@@ -4,13 +4,20 @@
   <br>
   <img alt="Logo" src="media/logo.png">
   <br><br>
-  eDEX-UI Community 3.0.0 — unofficial fork. Build from source
-  (below) or use a release artifact when published; release
-  artifacts ship with SHA256SUMS and are unsigned.
+  eDEX-UI Community 4.0.0 — unofficial fork. Build from source
+  (below), or use a release artifact if one is published.
+  Builds are unsigned; when an artifact is published it comes
+  with a SHA256SUMS file (see below for what that does and does
+  not prove).
   <br><br>
 </p>
 
-eDEX-UI Community is a fullscreen, cross-platform terminal emulator and system monitor that looks and feels like a sci-fi computer interface.
+eDEX-UI Community is a fullscreen terminal emulator and system
+monitor that looks and feels like a sci-fi computer interface.
+It is developed cross-platform, but only the Linux x64 build is
+verified so far; the Windows x64, macOS arm64 and Linux arm64
+builds are set up in CI and not yet verified on real hardware
+(see "Platform status" in the Q&A).
 
 ---
 
@@ -37,7 +44,9 @@ It might or might not be a joke taken too seriously.
 - Fully featured terminal emulator with tabs, colors, mouse events, and support for `curses` and `curses`-like applications.
 - Real-time system (CPU, RAM, swap, processes) and network (GeoIP, active connections, transfer rates) monitoring. The external-IP lookup can be disabled in settings (`externalIpLookup`). GeoIP is opt-in and off by default: enable `geoIpLookup` and add your own MaxMind account ID + license key in settings to download the GeoLite2-City database from MaxMind (this fork does not redistribute it); until then the globe simply shows no location pins.
 - Full support for touch-enabled displays, including an on-screen keyboard.
-- Directory viewer that follows the CWD (current working directory) of the terminal.
+- Directory viewer that follows the CWD (current working
+  directory) of the terminal (Linux/macOS; on Windows it runs
+  in detached mode instead — see the Q&A).
 - Advanced customization using themes, on-screen keyboard layouts, CSS injections. Theme files are user-installed trusted customization: color/font values are validated and overwritten with their safe form at load, CSS is purified of breakout/@import/url(), but only install themes you trust. Editing a bundled-name theme/keyboard/font in the config dir is preserved across updates (hash-manifest mirror); delete the file to receive the bundled version again.
 - Optional sound effects made by a talented sound designer for maximum hollywood hacking vibe.
 
@@ -68,34 +77,109 @@ _Editing eDEX-UI source code with `nvim` on upstream eDEX-UI 2.2 with the custom
 #### How do I get it?
 
 Build from source (see "Contributor Instructions" below), or
-download a release artifact from [this fork's releases](https://github.com/kaede-rs/eDEX-UI_community/releases)
-when one is published. The upstream v2.2.8 binaries are from 2021
-and do not include this fork's changes. Fork builds are unsigned;
-verify downloads against the published `SHA256SUMS`. On Linux the
-release artifact is a tar.gz installer
-(`linux-x64-eDEX-UICommunity-Setup.tar.gz`, ~189MiB — most of it is
-the bundled CEF/Chromium runtime, see below), not an AppImage:
-extract it and run `./installer`, which installs the app under
-`~/.local/share/` and creates a desktop shortcut. The Linux build
-still needs the system GTK 3, WebKitGTK 4.1, Ayatana AppIndicator
-and librsvg libraries installed (Electrobun links them even though
-the UI itself renders with the bundled CEF). Only the Linux x64
-build is CI-verified; macOS/Windows/arm64 packaging exists but is
-unverified.
+download a release artifact from [this fork's releases](https://github.com/kaede-rs/edex-ui-community/releases)
+if one is published. The upstream v2.2.8 binaries are from 2021
+and do not include this fork's changes. Fork builds are unsigned
+(no code-signing certificate, no Apple notarization). When a CI
+run completes, its artifacts include a `SHA256SUMS` file covering
+the installer and its `stable-*-update.json`. That file only
+detects corruption (a truncated or damaged download): it is not
+a signature and does not prove who built the artifact, since
+anyone who could replace the artifact could replace the sums
+with it. Check downloads against it for integrity, not for
+authenticity.
+
+Platform status, honestly: **Linux x64 is the CI-verified and
+real-machine-tested build.** The CI workflow is also set up to
+build **Windows x64**, **macOS arm64** (Apple Silicon; no Intel
+build) and **Linux arm64** installers, but those three legs have
+not run in CI yet at all, let alone been verified on real
+hardware (the cross-platform code paths are unit-tested only) —
+expect rough edges and please report what breaks. The installer
+file names for those three legs below are inferred from
+Electrobun's naming rules and not yet seen from a real build.
+Every build
+bundles the CEF/Chromium runtime, so installers are large
+(~189MiB on Linux x64).
+
+- **Linux x64 / arm64** — a tar.gz installer
+  (`linux-x64-eDEX-UICommunity-Setup.tar.gz`, arm64:
+  `linux-arm64-eDEX-UICommunity-Setup.tar.gz`), not an AppImage:
+  extract it and run `./installer`, which installs the app under
+  `~/.local/share/` and creates a desktop shortcut. The system
+  GTK 3, WebKitGTK 4.1, Ayatana AppIndicator and librsvg libraries
+  must be installed (Electrobun links them even though the UI
+  itself renders with the bundled CEF); this applies to arm64
+  exactly as to x64.
+- **Windows x64** — a zip (expected name
+  `win-x64-eDEX-UICommunity-Setup.zip`): extract it and run the
+  Setup executable inside (expected name
+  `eDEX-UI Community-Setup.exe`; the zip's contents are likewise
+  unseen from a real build). The build is
+  unsigned, so SmartScreen will warn: choose **More info**, then
+  **Run anyway**. On machines with Smart App Control enabled,
+  Windows may block the unsigned installer outright with no
+  run-anyway option; there is no workaround short of signing,
+  which this fork does not do.
+- **macOS arm64** — a disk image (expected name
+  `macos-arm64-eDEX-UICommunity.dmg`): open it and drag the app
+  to Applications (the disk image's contents, including the
+  exact `.app` name, are likewise unseen from a real build).
+  The build has no signing certificate and is not notarized;
+  whether Electrobun ad-hoc signs the bundle is unverified (CI
+  logs `codesign -dv` output with the macOS artifact), so
+  Gatekeeper will refuse the first launch either way: try to
+  open the app once, then go to **System Settings → Privacy &
+  Security** and choose **Open Anyway** for eDEX-UI Community.
+  If that option does not appear or the app still will not open,
+  and you have verified the download against `SHA256SUMS`, remove
+  the quarantine flag in Terminal instead:
+  `xattr -dr com.apple.quarantine "/Applications/eDEX-UI Community.app"`
+  (adjust the app name if the bundle is named differently).
+
+The config directory (`settings.json`, `shortcuts.json`, themes,
+keyboards, fonts) is Electrobun's per-app userData folder. For a
+stable build that is
+`~/.local/share/io.github.kaede-rs.edex-ui-community/stable/` on
+Linux (`$XDG_DATA_HOME` is respected),
+`%LOCALAPPDATA%\io.github.kaede-rs.edex-ui-community\stable\` on
+Windows, and
+`~/Library/Application Support/io.github.kaede-rs.edex-ui-community/stable/`
+on macOS (the Windows/macOS paths follow Electrobun's documented
+path rules and are not yet verified on real hardware).
+
+Known limitation: on macOS and Windows, filesystem capability
+and disk-mount path matching folds case unconditionally, matching
+the usual case-insensitive volumes. On a case-sensitive APFS
+volume, or a Windows directory with per-directory case
+sensitivity enabled, two entries differing only by case can
+therefore be treated as the same path by those checks.
+
+Known limitation: relaunch only re-executes recognized process
+shapes (the bundled bun plus its entry file, or the launcher
+itself). An unrecognized shape — for example a macOS `.app`
+`Contents/MacOS` binary, whose argument layout is unknown —
+aborts the relaunch and the app stays running (the shape is
+logged) instead of guessing; quit and reopen it manually.
 
 Upgrading from upstream eDEX-UI (or an earlier fork build): the
 app identity changed to eDEX-UI Community, so the config directory
-moved (e.g. `~/.config/eDEX-UI Community` on Linux). On first start,
-your existing `settings.json`, `shortcuts.json`, themes, keyboards
-and fonts are copied over once from the old `eDEX-UI` config
-directory; existing files are never overwritten and the old
-directory is left untouched. The same one-time copy applies when
-upgrading from the Electron-based fork builds (≤3.0.2) to the
-Electrobun build, whose config directory differs again.
+moved, and the Electrobun build's config directory (above) differs
+again from the Electron-based builds (≤3.0.2), whose config lived
+under Electron's appData: `~/.config/` on Linux
+(`$XDG_CONFIG_HOME` is respected), `%APPDATA%\` (Roaming) on
+Windows, and `~/Library/Application Support/` on macOS. On first
+start, your existing `settings.json`, `shortcuts.json`, themes,
+keyboards and fonts are copied over once from the newest old
+config directory found (`eDEX-UI Community` first, then the
+upstream `eDEX-UI` name, in the Electron location before the
+Electrobun appData location); existing files are never
+overwritten, symlinks are not followed, and the old directory is
+left untouched.
 
 #### I have a problem!
 
-Search [this fork's issues](https://github.com/kaede-rs/eDEX-UI_community/issues) first. Upstream issues
+Search [this fork's issues](https://github.com/kaede-rs/edex-ui-community/issues) first. Upstream issues
 are archived and not monitored for this fork. Security issues:
 see [SECURITY.md](SECURITY.md) (private vulnerability reporting,
 not a public issue).
@@ -104,14 +188,33 @@ not a public issue).
 
 You can't disable them (yet) but you can hide them. See the `tron-notype` theme.
 
+#### What display aspect ratio does it need?
+
+Use a fullscreen **16:9** display; that is what the layout is
+designed and screenshot-verified for (1920x1080). The stylesheet
+also carries exact-ratio adjustments for 16:10 and 21:9 (64/27),
+and for 5:4 / 4:3 (`src/assets/css/extra_ratios.css`), but those
+rules match only the exact ratio — there is no responsive range
+in between — and they are not all verified: 16:10 and 21:9 are
+untested in this fork, and at 1280x1024 (5:4) the layout was
+measured broken despite the 5:4 rules (the clock wraps and
+overlaps the sysinfo panel, side panels overlap the terminal,
+and the keyboard's right edge is clipped off-screen). Outside
+16:9, expect overlapping or clipped panels.
+
 #### Why is the file browser saying that "Tracking Failed"? (Windows only)
 
 On Linux and macOS, eDEX tracks where you're going in your terminal tab to display the content of the current folder on-screen.
-Sadly, this is technically impossible to do on Windows right now, so the file browser reverts back to a "detached" mode. You can still use it to browse files & directories and click on files to input their path in the terminal.
+On Windows that tracking is not implemented yet — it is not impossible in principle (shell integration such as OSC 7 working-directory reporting would be one route), it just has not been built — so the file browser reverts back to a "detached" mode. You can still use it to browse files & directories and click on files to input their path in the terminal.
 
 #### Can this run on a Raspberry Pi / ARM device?
 
-Not currently: only Linux x64 is built and verified.
+Maybe, untested on a Raspberry Pi or any other ARM hardware
+(see Platform status above for the Linux arm64 leg). It needs a
+64-bit OS with the GTK 3, WebKitGTK 4.1, Ayatana AppIndicator and
+librsvg libraries installed, and the bundled CEF/Chromium runtime
+makes it heavy for small boards; reports from ARM hardware are
+welcome.
 
 #### Is this repo actively maintained?
 
@@ -126,10 +229,12 @@ this fork modernizes it while keeping the look: the shell is
 [Electrobun](https://electrobun.dev) 2.0.8 with a Bun main process
 (the terminal runs on Bun's built-in `Bun.Terminal`, no native
 node-pty module), the renderer is Svelte 5 bundled with Bun.build
-(no Vite), and CEF (Chromium) is bundled on all platforms so rendering
-matches the pixel-tuned original instead of depending on the
-system WebKitGTK. One consequence on Wayland: CEF runs through
-XWayland rather than as a native Wayland client. See
+(no Vite), and CEF (Chromium) is bundled on every target platform
+so rendering matches the pixel-tuned original instead of depending
+on the system WebKitGTK (see Platform status above for which
+builds are verified). One
+consequence on Wayland: CEF runs through XWayland rather than as
+a native Wayland client. See
 [CHANGELOG.md](CHANGELOG.md) for what changed since upstream v2.2.8.
 
 ## Featured in... (upstream coverage)
@@ -158,68 +263,72 @@ XWayland rather than as a native Wayland client. See
 
 #### Starting from source (this fork):
 
-Prerequisites: Bun (see `.bun-version`), Hutch (Electrobun's build
-CLI; `curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh`
-on Linux/macOS), and `git`. On Linux you also need the GTK 3,
-WebKitGTK 4.1, Ayatana AppIndicator and librsvg development
-libraries (Ubuntu: `libgtk-3-dev libwebkit2gtk-4.1-dev
-libayatana-appindicator3-dev librsvg2-dev`). No secrets or signing
-certificates are needed; fork builds are unsigned.
+Setup, prerequisites and the dev build are documented once, in
+[CONTRIBUTING.md](CONTRIBUTING.md#quick-setup-linux-first) (clone,
+`bun install --frozen-lockfile`, `hutch electrobun sync`,
+`bun run build:dev`); the checks a change must pass are in
+[CONTRIBUTING.md](CONTRIBUTING.md#checks-your-pr-must-pass). No
+secrets or signing certificates are needed; fork builds are
+unsigned.
 
-```sh
-git clone https://github.com/kaede-rs/eDEX-UI_community.git
-cd eDEX-UI_community
-bun install --frozen-lockfile
-hutch electrobun sync
-bun run build:dev
-```
-
-`hutch electrobun sync` fetches the pinned Electrobun 2.0.8 devkit (see
-`hutch.config.ts`); `bun install` installs the app dependencies.
-`bun run build:dev` bundles the Svelte view with Bun.build
-(`tools/build-view.ts`, no Vite), bundles the sysinfo worker, and
-builds a dev app under `build-output/dev-linux-x64/`; launch
+`bun run build:dev` builds a dev app under
+`build-output/dev-<os>-<arch>/` for the host platform
+(`dev-linux-x64` is verified; the other `dev-<os>-<arch>` names and
+the Windows/macOS bundle/launcher layout are inferred from the same
+naming rule and not yet verified from a real build — look for the
+`eDEX-UICommunity-dev` bundle, `.app` on macOS, inside that folder).
+On Linux, launch
 `build-output/dev-linux-x64/eDEX-UICommunity-dev/bin/launcher`
 (add `--nointro` to skip the intro boot log, or set
 `"nointro": true` in settings). There is no native-module rebuild
 step anymore: the terminal uses Bun's built-in `Bun.Terminal` in
-the Electrobun main process.
-
-The file-icon assets are committed as plain files
-(`src/assets/icons/file-icons.json`), so no submodule checkout is
-needed; `tools/file-icons-generator.js` regenerates those assets
-(needs the upstream file-icons repos cloned alongside; see its
-header). Arch/Omarchy equivalents of the Ubuntu CI packages are
-untested — see [CONTRIBUTING.md](CONTRIBUTING.md).
+the Electrobun main process. Arch/Omarchy equivalents of the Ubuntu
+CI packages are untested — see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 #### Building
 
-Note: you can only build targets for the host OS you are using.
+Note: you can only build targets for the host OS you are using
+(Electrobun's `--arch` switches architecture within the same OS
+only). CI is set up to build each platform on its own runner;
+see `.github/workflows/ci.yml`.
 
-- `bun install --frozen-lockfile`, then `hutch electrobun sync`, in the repo root
-- `bun run build:linux` — bundles the view and worker, then runs
-  `hutch electrobun build --env=stable`
+After the [setup above](CONTRIBUTING.md#quick-setup-linux-first),
+`bun run build:stable` bundles the view and worker, then runs
+`hutch electrobun build --env=stable` for the host OS/arch
+(`bun run build:linux` is kept as a compatibility alias).
 
-That produces `artifacts/linux-x64-eDEX-UICommunity-Setup.tar.gz`
-(the ~189MiB installer; extract and run `./installer`), plus the
+On Linux x64 that produces
+`artifacts/linux-x64-eDEX-UICommunity-Setup.tar.gz`
+(extract and run `./installer`; installer size is in Platform
+status above), plus the
 Electrobun update payload (`stable-linux-x64-*.tar.zst`,
-`stable-linux-x64-update.json`). There is no AppImage anymore.
-`bun run build:dev` is the same pipeline with `--env=dev` and no
-installer.
-
-Dependency auditing is `bun audit --audit-level=high` (CI gates
-on it).
+`stable-linux-x64-update.json`). Other hosts produce the
+corresponding installer in `artifacts/`
+(`linux-arm64-…-Setup.tar.gz`, `win-x64-…-Setup.zip`,
+`macos-arm64-….dmg`) and a `stable-<os>-<arch>-update.json`.
+There is no AppImage anymore. `bun run build:dev` is the same
+pipeline with `--env=dev` and no installer.
 
 #### Getting the bleeding edge
 
-Upstream nightly binaries are gone with the archived upstream repo. For this fork, the latest CI run on `main` publishes the unsigned Linux installer tar.gz as a workflow artifact (see `.github/workflows/ci.yml`).
+Upstream nightly binaries are gone with the archived upstream
+repo. For this fork, a CI run on `main` that completes successfully
+would publish the unsigned installers as workflow artifacts —
+`Linux-installer` (Linux x64), `Linux-arm64-installer`,
+`Windows-x64-installer` and `macOS-arm64-installer` — each with
+its `stable-*-update.json` and a `SHA256SUMS` covering both
+files, kept for 7 days (see `.github/workflows/ci.yml`). The
+sums detect download corruption only; they do not authenticate
+the build (see Platform status above for which legs are
+verified). A leg that has never gone green produces no
+artifact at all.
 
 ## Credits
 
 eDEX-UI was originally created by [Squared](https://github.com/GitSquared)
 ([website](https://gaby.dev)). This unofficial fork is maintained
 by [kaede-rs](https://github.com/kaede-rs); please report fork
-issues to [this repository](https://github.com/kaede-rs/eDEX-UI_community/issues),
+issues to [this repository](https://github.com/kaede-rs/edex-ui-community/issues),
 not to the upstream author.
 
 [PixelyIon](https://github.com/PixelyIon) helped upstream get started with Windows compatibility.
@@ -230,7 +339,7 @@ not to the upstream author.
 
 eDEX-UI was inspired by the work of [Seena](https://github.com/seenaburns) on [r/unixporn](https://reddit.com/r/unixporn).
 
-This project uses a bunch of open-source libraries, frameworks and tools, see [the full dependency graph](https://github.com/kaede-rs/eDEX-UI_community/network/dependencies).
+This project uses a bunch of open-source libraries, frameworks and tools, see [the full dependency graph](https://github.com/kaede-rs/edex-ui-community/network/dependencies).
 
 Thanks namely to the developers behind [xterm.js](https://github.com/xtermjs/xterm.js), [systeminformation](https://github.com/sebhildebrandt/systeminformation) and [SmoothieCharts](https://github.com/joewalnes/smoothie).
 

@@ -42,7 +42,7 @@ used as `font_main`), `src/assets/fonts/ibm_plex_sans_condensed_light.woff2`
   themes in `src/assets/themes/` set
   `font_main: "IBM Plex Sans Condensed"` and
   `font_main_light: "IBM Plex Sans Condensed Light"`;
-  `src/_renderer.ts` uses those names as the defaults and
+  `src/renderer/boot.ts` uses those names as the defaults and
   generates the `@font-face` rules loading the woff2 files; the
   CSS variables `--font_main` / `--font_main_light` are consumed
   across the panels, and the globe module passes the main font to
