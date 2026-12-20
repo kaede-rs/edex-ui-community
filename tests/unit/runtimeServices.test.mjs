@@ -109,7 +109,11 @@ test("readShellEnv: non-POSIX shells get process.env up front with a warning, ne
     ]) {
         const warnings = [];
         const env = await readShellEnv(shell, 1000, "darwin", (message) => warnings.push(message));
-        assert.equal(env.PATH, process.env.PATH, shell);
+        // On a Windows host the stored key is "Path" (process.env.PATH
+        // only resolves through its case-insensitive lookup); the
+        // plain-object copy keeps the stored spelling.
+        const pathKey = Object.keys(env).find((key) => key.toLowerCase() === "path");
+        assert.equal(env[pathKey], process.env.PATH, shell);
         assert.equal(warnings.length, 1, shell);
         assert.match(warnings[0], /using process environment/, shell);
     }
@@ -198,23 +202,32 @@ test("sysinfo: dispose rejects later calls and subscribe/setActive stay dead", a
 });
 
 test("fsCapabilities: re-listing a dir replaces its entries, other dirs kept", () => {
-    const fakeFs = { realpathSync: (p) => p, statSync: () => ({ dev: 1, ino: 42 }) };
-    const caps = new FsCapabilities({ fsImpl: fakeFs, seedRoots: ["/root"] });
-    caps.recordListing(
-        "/root",
-        [
-            { path: "/root/a.txt", isFile: true },
-            { path: "/root/b.txt", isFile: true },
-        ],
-        true
-    );
-    caps.recordListing("/root/sub", [{ path: "/root/sub/c.txt", isFile: true }], true);
-    assert.equal(caps.canRead("/root/a.txt"), true);
-    // a.txt deleted since the last listing of /root.
-    caps.recordListing("/root", [{ path: "/root/b.txt", isFile: true }], true);
-    assert.equal(caps.canRead("/root/a.txt"), false, "stale entry capability revoked");
-    assert.equal(caps.canRead("/root/b.txt"), true);
-    assert.equal(caps.canRead("/root/sub/c.txt"), true, "other dir's entries untouched");
+    // Both path flavours on any host. The fake realpath must
+    // canonicalize like the real one (drive + backslashes on
+    // win32): an identity fake leaves "/root/a.txt" uncanonical,
+    // recording judges it an escape, and nothing is granted.
+    for (const [pathImpl, platform] of [
+        [path.posix, "linux"],
+        [path.win32, "win32"],
+    ]) {
+        const fakeFs = { realpathSync: (p) => pathImpl.resolve(p), statSync: () => ({ dev: 1, ino: 42 }) };
+        const caps = new FsCapabilities({ fsImpl: fakeFs, pathImpl, platform, seedRoots: ["/root"] });
+        caps.recordListing(
+            "/root",
+            [
+                { path: "/root/a.txt", isFile: true },
+                { path: "/root/b.txt", isFile: true },
+            ],
+            true
+        );
+        caps.recordListing("/root/sub", [{ path: "/root/sub/c.txt", isFile: true }], true);
+        assert.equal(caps.canRead("/root/a.txt"), true, platform);
+        // a.txt deleted since the last listing of /root.
+        caps.recordListing("/root", [{ path: "/root/b.txt", isFile: true }], true);
+        assert.equal(caps.canRead("/root/a.txt"), false, "stale entry capability revoked");
+        assert.equal(caps.canRead("/root/b.txt"), true, platform);
+        assert.equal(caps.canRead("/root/sub/c.txt"), true, "other dir's entries untouched");
+    }
 });
 
 test("fsCapabilities: browsed dirs LRU-capped, eviction revokes oldest grant", () => {
@@ -235,23 +248,30 @@ test("fsCapabilities: browsed dirs LRU-capped, eviction revokes oldest grant", (
 });
 
 test("fsCapabilities: listed entries and read records are capped", () => {
-    const fakeFs = { realpathSync: (p) => p, statSync: () => ({ dev: 1, ino: 42 }) };
-    const caps = new FsCapabilities({ fsImpl: fakeFs, seedRoots: ["/root"] });
-    // Three full listings = 60000 entries over the 50000 cap.
-    for (let d = 0; d < 3; d++) {
-        caps.recordListing(
-            `/root/d${d}`,
-            Array.from({ length: 20000 }, (_, i) => ({ path: `/root/d${d}/f${i}.txt`, isFile: true })),
-            true
-        );
-    }
-    assert.equal(caps.canRead("/root/d0/f0.txt"), false, "oldest entries evicted");
-    assert.equal(caps.canRead("/root/d0/f19999.txt"), true);
-    assert.equal(caps.canRead("/root/d2/f19999.txt"), true, "current listing intact");
+    // Both path flavours, canonicalizing fake realpath (see the
+    // re-listing test above for why identity breaks win32).
+    for (const [pathImpl, platform] of [
+        [path.posix, "linux"],
+        [path.win32, "win32"],
+    ]) {
+        const fakeFs = { realpathSync: (p) => pathImpl.resolve(p), statSync: () => ({ dev: 1, ino: 42 }) };
+        const caps = new FsCapabilities({ fsImpl: fakeFs, pathImpl, platform, seedRoots: ["/root"] });
+        // Three full listings = 60000 entries over the 50000 cap.
+        for (let d = 0; d < 3; d++) {
+            caps.recordListing(
+                `/root/d${d}`,
+                Array.from({ length: 20000 }, (_, i) => ({ path: `/root/d${d}/f${i}.txt`, isFile: true })),
+                true
+            );
+        }
+        assert.equal(caps.canRead("/root/d0/f0.txt"), false, "oldest entries evicted");
+        assert.equal(caps.canRead("/root/d0/f19999.txt"), true, platform);
+        assert.equal(caps.canRead("/root/d2/f19999.txt"), true, "current listing intact");
 
-    for (let i = 0; i < 1100; i++) caps.recordRead(`/root/r${i}.txt`);
-    assert.equal(caps.canWrite("/root/r0.txt"), false, "oldest read record evicted");
-    assert.equal(caps.canWrite("/root/r1099.txt"), true);
+        for (let i = 0; i < 1100; i++) caps.recordRead(`/root/r${i}.txt`);
+        assert.equal(caps.canWrite("/root/r0.txt"), false, "oldest read record evicted");
+        assert.equal(caps.canWrite("/root/r1099.txt"), true, platform);
+    }
 });
 
 test("extra terminal ports above 65535 return { ok: false }, never reject", async () => {

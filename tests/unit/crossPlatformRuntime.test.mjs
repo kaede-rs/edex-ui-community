@@ -320,7 +320,12 @@ test("prune-cef-duplicates: linux bundles only, win/mac untouched", async () => 
 
 test("readShellEnv: parses login env, win32 passthrough, timeout kills the shell", async (t) => {
     const { readShellEnv } = await import("../../src/lib/shellEnv.ts");
-    assert.equal((await readShellEnv("powershell.exe", 1000, "win32")).PATH, process.env.PATH);
+    // Windows env blocks spell it "Path": process.env.PATH resolves
+    // case-insensitively there, but the plain-object copy keeps the
+    // stored key, so compare under whichever spelling is present.
+    const winEnv = await readShellEnv("powershell.exe", 1000, "win32");
+    const pathKey = Object.keys(winEnv).find((key) => key.toLowerCase() === "path");
+    assert.equal(winEnv[pathKey], process.env.PATH);
     if (process.platform === "win32") return t.skip("win32: fake POSIX shell script remainder not run");
     const dir = tmpDir("edex-shellenv-");
     try {

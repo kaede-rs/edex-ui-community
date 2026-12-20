@@ -78,13 +78,25 @@ test("every sound plays; lazy sounds load() before first play and at idle", asyn
     globalThis.window.Howler = { volume: () => {}, ctx: { resume: async () => {} } };
 
     const manager = new AudioManager();
-    assert.equal(scripts.length, 1);
-    assert.match(scripts[0].src, /howler\.js$/);
+    // loadScriptOnce caches per src across test files in a
+    // shared process: when another file already loaded howler
+    // (file order varies under load; CI 2026-12-20 build job),
+    // no script is appended here and _ready is already
+    // resolved. Either shape is correct; asserting exactly
+    // one script made this test order-dependent.
+    assert.ok(scripts.length <= 1, `at most one howler script appended, got ${scripts.length}`);
+    if (scripts.length === 1) assert.match(scripts[0].src, /howler\.js$/);
     // Play before howler arrives: queued onto _ready, not dropped.
     manager.scan.play();
-    scripts[0].onload();
+    scripts[0]?.onload();
     await manager._ready;
-    await Promise.resolve();
+    // Condition-wait for the queued scan replay to land
+    // (microtask order differs between the cached and
+    // fresh-load paths).
+    for (let i = 0; i < 100 && !howls.get(sounds.scan.src[0])?.calls.includes("play"); i++) {
+        await Promise.resolve();
+    }
+    assert.ok(howls.get(sounds.scan.src[0])?.calls.includes("play"), "queued scan play replayed after load");
 
     for (const [name, opts] of Object.entries(sounds)) {
         const howl = howls.get(opts.src[0]);

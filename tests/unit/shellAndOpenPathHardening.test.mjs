@@ -76,7 +76,13 @@ test("parseLinuxMountRoots excludes pseudo-filesystems, keeps real mounts", () =
 });
 
 test("grantMount cannot grant /proc, and /proc/<pid>/environ stays unreadable via /", () => {
+    // Linux pseudo-fs semantics, injected so they hold on every
+    // host: un-injected on Windows, "/proc" is just a folder on
+    // the current drive and correctly listable once / is granted.
     const caps = new FsCapabilities({
+        fsImpl: { realpathSync: (p) => p, statSync: () => ({ dev: 1, ino: 42 }) },
+        pathImpl: path.posix,
+        platform: "linux",
         mountRoots: parseLinuxMountRoots("proc /proc proc rw 0 0\n/dev/sda1 / ext4 rw 0 0\n"),
     });
     assert.equal(caps.grantMount("/proc", true), false);

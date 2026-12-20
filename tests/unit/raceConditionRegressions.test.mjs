@@ -257,7 +257,8 @@ test("instance lock: waitMs waits for the relaunch parent to release", async () 
 });
 
 test("shortcut duplicates are case-insensitive within a batch", async () => {
-    registerShortcutsBridge(fakeCtx());
+    // Pin non-darwin: on darwin the Cmd twin would also register.
+    registerShortcutsBridge(fakeCtx({ platform: "linux" }));
     const result = await invoke("shortcuts", "registerAll", [
         [
             { type: "app", trigger: "Ctrl+Shift+C", action: "COPY", enabled: true },

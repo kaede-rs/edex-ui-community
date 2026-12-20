@@ -120,7 +120,9 @@ test("confirm dialog shows values in full, never truncated", () => {
 });
 
 test("shortcut duplicates in one batch fail; bad trigger charset fails", async () => {
-    registerShortcutsBridge(fakeCtx({ readJsonFile: () => [] }));
+    // Pin non-darwin: on darwin each Ctrl trigger also registers
+    // its Cmd twin, which is not what duplicate detection tests.
+    registerShortcutsBridge(fakeCtx({ readJsonFile: () => [], platform: "linux" }));
     const result = await invoke("shortcuts", "registerAll", [
         [
             { type: "app", trigger: "Ctrl+Shift+C", action: "COPY", enabled: true },

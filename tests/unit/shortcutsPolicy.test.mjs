@@ -58,6 +58,10 @@ function fakeCtx(onDisk, warnings) {
         pushToRenderer: () => false,
         log: { warn: (message) => warnings.push(message) },
         win: null,
+        // Pin non-darwin by default: expectations below count user
+        // entries, and a darwin host would add a Cmd twin per Ctrl
+        // trigger. Darwin tests override ctx.platform explicitly.
+        platform: "linux",
     };
 }
 
@@ -92,6 +96,25 @@ test("registerAll at the cap does not warn; non-array still rejects", async () =
     assert.equal(atCap.registered.length, MAX_SHORTCUTS);
     assert.equal(warnings.length, 0);
     await assert.rejects(() => registerAll("nope"), /shortcuts must be an array/);
+});
+
+// The cap bounds user entries, not registrations: on darwin each
+// capped Ctrl entry also registers its Cmd twin, so an at-cap list
+// registers up to twice MAX_SHORTCUTS accelerators.
+test("registerAll cap counts user entries on darwin; Cmd twins ride on top", async () => {
+    const list = appShortcuts(MAX_SHORTCUTS + 1);
+    const warnings = [];
+    const ctx = fakeCtx(list, warnings);
+    ctx.platform = "darwin";
+    registerShortcutsBridge(ctx);
+    const registerAll = (shortcuts) => dispatchInvoke({ ns: "shortcuts", method: "registerAll", args: [shortcuts] });
+
+    const result = await registerAll(list);
+    assert.equal(result.registered.filter((trigger) => !trigger.startsWith("Cmd+")).length, MAX_SHORTCUTS);
+    assert.equal(result.registered.length, MAX_SHORTCUTS * 2);
+    assert.equal(result.registered.at(-1), `Cmd+Alt+F${MAX_SHORTCUTS - 1}`);
+    assert.ok(!result.registered.includes(list[MAX_SHORTCUTS].trigger));
+    assert.equal(warnings.length, 1);
 });
 
 test("getShortcuts truncates over-cap lists, warns once", async () => {
