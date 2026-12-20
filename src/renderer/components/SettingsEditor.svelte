@@ -10,16 +10,22 @@
     // Save flow ported verbatim from src/settingsEditor.ts: reads the
     // same field ids, writes window.settings, persists via
     // edex.settings.saveSettings, same status text.
-    export const writeFile = async (path: string): Promise<void> => {
+    // Editor/status elements are passed per modal by the opener:
+    // looking them up by fixed id read the first open editor's
+    // text when two editors were open, saving it into the wrong
+    // file.
+    export const writeFile = async (
+        path: string,
+        editor: HTMLTextAreaElement,
+        status: HTMLElement
+    ): Promise<void> => {
         const w = window as EditorWindow;
         try {
-            await w.edex.fs.writeFile(path, (document.getElementById("fileEdit") as HTMLInputElement).value);
-            const status = document.getElementById("fedit-status") as HTMLElement;
+            await w.edex.fs.writeFile(path, editor.value);
             const saved = document.createElement("i");
             saved.textContent = "File saved.";
             status.replaceChildren(saved);
         } catch (err) {
-            const status = document.getElementById("fedit-status") as HTMLElement;
             const failed = document.createElement("i");
             failed.textContent = `Save failed: ${err instanceof Error ? err.message : String(err)}`;
             status.replaceChildren(failed);

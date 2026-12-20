@@ -1,4 +1,6 @@
 <script module lang="ts">
+    import type { ModalButton, ModalHandle, ModalOptions } from "./componentTypes.js";
+
     // window.modals registry: modal.class.ts initialized it at load;
     // ??= so a still-loaded classic copy is not wiped during the
     // transition.
@@ -7,42 +9,17 @@
         window.modals ??= {};
     }
 
-    export type ModalButton = { label: string; action?: () => unknown };
-    export type ModalOptions = {
-        type: string;
-        title?: string;
-        titleHtml?: string;
-        message?: string;
-        messageHtml?: string;
-        html?: string;
-        buttons?: ModalButton[];
-    };
-    // Imperative instance shape, identical to the old Modal class
-    // instance: callers and window.modals hold this object.
-    export type ModalHandle = {
-        type: string;
-        id: string;
-        title: string;
-        message: string;
-        onclose: (() => void) | undefined;
-        classes: string;
-        close: () => void;
-        focus: () => void;
-        unfocus: () => void;
-    };
+    export type { ModalButton, ModalHandle, ModalOptions };
 </script>
 
 <script lang="ts">
     import type { Snippet } from "svelte";
     import { generateId } from "../../lib/generateId.js";
 
-    // Renderer globals produced elsewhere (see _renderer.ts /
+    // Renderer globals produced elsewhere (see context.ts /
     // types/globals.d.ts); structural local view so this component
     // typechecks without depending on declaration merge order.
-    const w = window as unknown as {
-        modals: Record<string, ModalHandle>;
-        audioManager: Record<string, { play: () => void }>;
-    };
+    const w = window;
 
     // Svelte port of classes/modal.class.ts. Markup is byte-equivalent
     // to the DOM-API construction: div#modal_<id>.modal_popup appended
@@ -131,7 +108,16 @@
         return element ?? (document.getElementById(`modal_${id}`) as HTMLElement);
     }
 
+    let closed = false;
+
     function close(): void {
+        // Idempotent: a second close (double click, teardown
+        // racing the button) must not re-blink, re-play the
+        // denied sound, schedule a second removal, or re-fire
+        // onclose (which unmounts children / re-attaches input).
+        if (closed) return;
+        closed = true;
+        handle.closed = true;
         const el = modalElement();
         el.setAttribute("class", "modal_popup " + type + " blink");
         w.audioManager.denied!.play();
@@ -141,12 +127,16 @@
             if (onRemoved) onRemoved();
         }, 100);
 
-        if (typeof onclose === "function") {
-            onclose();
+        // Read off the handle, not the captured prop: callers may
+        // assign/replace onclose after construction (e.g. to unmount
+        // a child component mounted into this modal).
+        if (typeof handle.onclose === "function") {
+            handle.onclose();
         }
     }
 
     function focus(): void {
+        if (closed) return;
         modalElement().setAttribute("class", classes + " focus");
         Object.keys(w.modals).forEach((otherId) => {
             if (otherId === id) return;
@@ -155,6 +145,9 @@
     }
 
     function unfocus(): void {
+        // A closing modal keeps its blink class until removal;
+        // another modal's focus sweep must not strip it.
+        if (closed) return;
         modalElement().setAttribute("class", classes);
     }
 
@@ -167,6 +160,7 @@
     handle.message = message;
     handle.onclose = onclose;
     handle.classes = classes;
+    handle.closed = false;
     handle.close = close;
     handle.focus = focus;
     handle.unfocus = unfocus;

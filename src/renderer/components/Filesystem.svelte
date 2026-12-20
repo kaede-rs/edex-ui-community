@@ -1,7 +1,7 @@
 <script lang="ts">
     // Svelte shell for the filesystem display. Markup is the exact
     // skeleton classes/filesystem.class.ts built via innerHTML into
-    // section#filesystem (which _renderer buildShell created with
+    // section#filesystem (which initUI buildShell created with
     // the same id/style/classes); all row rendering, watcher, tick
     // and click dispatch stay imperative in filesystemState.ts
     // (see its header for why). No <style>: assets/css/filesystem.css

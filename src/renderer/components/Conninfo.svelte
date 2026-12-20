@@ -1,7 +1,8 @@
 <script lang="ts">
     import { onDestroy, onMount } from "svelte";
     import { formatNetworkBytes } from "../../lib/formatBytes.js";
-    import { loadScriptOnce, pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
+    import { pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
 
     // Minimal shapes of the lazily loaded smoothie.js objects.
     type TimeSeriesLike = {
@@ -32,14 +33,7 @@
         maxValue?: number;
     };
     type NetworkStat = { tx_sec: number; rx_sec: number; tx_bytes: number; rx_bytes: number };
-    type RendererGlobals = {
-        si: { networkStats: (iface: string) => Promise<NetworkStat[]> };
-        theme: { r: number; g: number; b: number };
-        mods: { netstat: { offline: boolean; iface: string | null } };
-        TimeSeries: new () => TimeSeriesLike;
-        SmoothieChart: new (options: ChartOptions) => SmoothieChartLike;
-    };
-    const w = window as unknown as RendererGlobals;
+    const w = window;
 
     // networkStats reports bytes/sec; the chart/labels show Mb/s.
     const BYTES_PER_MEGABIT = 125000;

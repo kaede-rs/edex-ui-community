@@ -8,6 +8,7 @@
     // bundling/minifying it produced the __require ReferenceError).
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
 
     type GlobePin = { remove: () => void };
     type GlobeMarker = { remove: () => void };
@@ -23,8 +24,6 @@
         addMarker: (lat: number, lon: number, label: string, flag?: boolean, scale?: number) => GlobeMarker;
         addConstellation: (constellation: { lat: number; lon: number; altitude: number }[]) => void;
     };
-    type EncomLike = { Globe: new (width: number, height: number, options: Record<string, unknown>) => GlobeLike };
-
     const w = window;
 
     let container: HTMLElement;
@@ -32,7 +31,7 @@
     let headerInfo: HTMLElement;
     let rootEl: HTMLElement;
 
-    let ENCOM: EncomLike = w.ENCOM as unknown as EncomLike;
+    let ENCOM = w.ENCOM;
     let globe: GlobeLike | undefined;
     let lastgeo: { latitude?: number; longitude?: number } = {};
     let conns: { ip: string; pin: GlobePin }[] = [];
@@ -50,18 +49,15 @@
     let animateTimer: ReturnType<typeof setTimeout> | undefined;
     let rafId = 0;
 
-    const encomReady: Promise<void> = ENCOM
-        ? Promise.resolve()
-        : new Promise<void>((resolve, reject) => {
-              const script = document.createElement("script");
-              script.src = "assets/vendor/encom-globe.js";
-              script.onload = () => {
-                  ENCOM = w.ENCOM as unknown as EncomLike;
-                  resolve();
-              };
-              script.onerror = (e) => reject(e);
-              document.head.appendChild(script);
-          });
+    // Via loadScriptOnce: a failed/hung load is evicted, so the
+    // build retry below re-fetches instead of re-awaiting a
+    // cached rejection and leaving the globe dead all session.
+    async function loadEncom(): Promise<void> {
+        if (ENCOM) return;
+        await loadScriptOnce("assets/vendor/encom-globe.js");
+        ENCOM = w.ENCOM;
+        if (!ENCOM) throw new Error("encom-globe.js loaded without publishing ENCOM");
+    }
 
     function animate(): void {
         if (destroyed) return;
@@ -81,15 +77,22 @@
         }, 1000 / 30);
     }
 
-    async function addConn(ip: string): Promise<void> {
+    async function addConn(ip: string, count = 1): Promise<void> {
         let geo: { latitude?: number | string; longitude?: number | string } | null = null;
         try {
             geo = (await w.mods.netstat.geoLookup(ip)) as { latitude?: number | string; longitude?: number | string } | null;
         } catch {
             // do nothing
         }
+        // Offline/destroy may have landed during the lookup;
+        // updateLoc already removed every pin, do not revive one.
+        if (destroyed || offlineShown || w.mods.netstat.offline) return;
         if (geo && geo.latitude && geo.longitude && globe) {
-            conns.push({ ip, pin: globe.addPin(Number(geo.latitude), Number(geo.longitude), "", 1.2) });
+            // One lookup per IP per update, however many
+            // connections share it; pin count is unchanged.
+            for (let i = 0; i < count; i++) {
+                conns.push({ ip, pin: globe.addPin(Number(geo.latitude), Number(geo.longitude), "", 1.2) });
+            }
         }
     }
 
@@ -110,6 +113,7 @@
 
     export async function addTemporaryConnectedMarker(ip: string): Promise<void> {
         const geo = ((await w.mods.netstat.geoLookup(ip)) || {}) as { latitude?: number | string; longitude?: number | string };
+        if (destroyed || offlineShown || w.mods.netstat.offline) return;
         if (geo.latitude && geo.longitude && globe) {
             const lat = Number(geo.latitude);
             const lon = Number(geo.longitude);
@@ -148,13 +152,13 @@
             }
         } else {
             offlineShown = false;
-            updateConOnlineConnection()
-                .then(() => {
-                    if (rootEl.getAttribute("class") !== "") rootEl.setAttribute("class", "");
-                })
-                .catch(() => {
-                    headerInfo.innerText = "UNKNOWN";
-                });
+            // Online again: clear the overlay now, like Conninfo,
+            // not after the geo lookup — a geo failure (catch
+            // below) left OFFLINE painted over a live connection.
+            if (rootEl.getAttribute("class") !== "") rootEl.setAttribute("class", "");
+            updateConOnlineConnection().catch(() => {
+                headerInfo.innerText = "UNKNOWN";
+            });
         }
     }
 
@@ -179,23 +183,42 @@
 
     export function updateConns(): boolean | undefined {
         if (!globe || w.mods.netstat.offline) return false;
-        w.si.networkConnections().then((list: { peeraddress: string; state: string }[]) => {
-            const newconns: string[] = [];
-            list.forEach((conn) => {
-                const ip = conn.peeraddress;
-                if (conn.state === "ESTABLISHED" && ip !== "0.0.0.0" && ip !== "127.0.0.1" && ip !== "::") {
-                    newconns.push(ip);
+        w.si
+            .networkConnections()
+            .then((list: { peeraddress: string; state: string }[]) => {
+                // Went offline/destroyed while listing: pins were
+                // already cleared, do not resurrect them.
+                if (destroyed || offlineShown || w.mods.netstat.offline || !globe) return;
+                // Multiplicity counts, not a list scanned with
+                // indexOf+splice per existing conn (O(n^2) on a busy
+                // host, every 3s poll). Duplicate IPs keep one pin
+                // per connection, as before.
+                const wanted = new Map<string, number>();
+                for (const conn of list) {
+                    const ip = conn.peeraddress;
+                    if (conn.state === "ESTABLISHED" && ip !== "0.0.0.0" && ip !== "127.0.0.1" && ip !== "::") {
+                        wanted.set(ip, (wanted.get(ip) ?? 0) + 1);
+                    }
                 }
-            });
-            conns.slice().forEach((conn) => {
-                if (newconns.indexOf(conn.ip) !== -1) {
-                    newconns.splice(newconns.indexOf(conn.ip), 1);
-                } else {
-                    removeConn(conn.ip);
+                const kept: typeof conns = [];
+                for (const conn of conns) {
+                    const count = wanted.get(conn.ip) ?? 0;
+                    if (count > 0) {
+                        wanted.set(conn.ip, count - 1);
+                        kept.push(conn);
+                    } else {
+                        conn.pin.remove();
+                    }
                 }
+                conns = kept;
+                for (const [ip, count] of wanted) {
+                    if (count > 0) void addConn(ip, count);
+                }
+            })
+            .catch(() => {
+                // si hiccup: next poll retries; an unhandled
+                // rejection here killed nothing but spammed.
             });
-            newconns.forEach((ip) => addConn(ip));
-        });
     }
 
     // Imperative surface other code reaches via window.mods.globe
@@ -229,14 +252,20 @@
         const buildGlobe = async (attempt: number): Promise<void> => {
             let geodata;
             try {
-                await encomReady;
+                await loadEncom();
                 // grid.json ships in the view staging; fetching it
                 // directly avoids parsing 1.8MB in main and cloning
                 // the object over RPC on every boot.
                 geodata = await (await fetch("assets/misc/grid.json")).json();
             } catch (e) {
-                console.warn("LocationGlobe: failed to load grid.json", e);
-                w.edex.log.log("error", `LocationGlobe: failed to load grid.json: ${String(e)}`);
+                console.warn("LocationGlobe: failed to load globe assets", e);
+                w.edex.log.log("error", `LocationGlobe: failed to load globe assets: ${String(e)}`);
+                // Same one retry as construction failure: the
+                // loader evicted the failed script, so this
+                // re-fetches instead of dying for the session.
+                if (attempt < 2 && !destroyed && placeholder.isConnected) {
+                    buildTimer = setTimeout(() => void buildGlobe(attempt + 1), 3000);
+                }
                 return;
             }
             if (destroyed) return;

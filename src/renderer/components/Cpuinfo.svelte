@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, onMount, tick } from "svelte";
-    import { loadScriptOnce, pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
+    import { pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
 
     // Minimal shapes of the lazily loaded smoothie.js objects.
     type TimeSeriesLike = { append: (time: number, value: number) => void };
@@ -10,20 +11,7 @@
         stop: () => void;
         start: () => void;
     };
-    type RendererGlobals = {
-        si: {
-            cpu: () => Promise<{ cores: number; manufacturer: string; brand: string }>;
-            currentLoad: () => Promise<{ cpus?: { load: number }[] }>;
-            cpuTemperature: () => Promise<{ max: number }>;
-            cpuCurrentSpeed: () => Promise<{ avg: number; max: number }>;
-            processesCount: () => Promise<{ all: number }>;
-        };
-        theme: { r: number; g: number; b: number };
-        edexAppInfo: { platform: string };
-        TimeSeries: new () => TimeSeriesLike;
-        SmoothieChart: new (options: unknown) => SmoothieChartLike;
-    };
-    const w = window as unknown as RendererGlobals;
+    const w = window;
 
     const isWin = w.edexAppInfo.platform === "win32";
 
@@ -82,9 +70,10 @@
     }
     export function updateCPUtemp(): void {
         w.si.cpuTemperature().then((data) => {
-            // max: null (no sensor) renders "null°C" as before;
-            // only a missing field keeps the placeholder.
-            temp = data.max === undefined ? "--°C" : `${data.max}°C`;
+            // max: null means no temperature sensor (common on
+            // macOS/VMs): keep the "--°C" placeholder instead of
+            // rendering "null°C".
+            temp = data.max === null || data.max === undefined ? "--°C" : `${data.max}°C`;
         });
     }
     export function updateCPUspeed(): void {

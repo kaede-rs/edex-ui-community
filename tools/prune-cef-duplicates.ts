@@ -1,20 +1,13 @@
 #!/usr/bin/env bun
-// Electrobun postBuild: drop the CEF resource duplicates.
-//
-// The bundled-CEF layout ships every CEF resource twice: once in
-// bin/ (where the helper executables live, and where CEF actually
-// loads resources.pak / icudtl.dat / locales from) and once in
-// bin/cef/ (the download staging dir, kept for the .cef-complete
-// marker and the libcef.so symlink target). The cef/ copies of
-// the resource files (~85MB: locales 50M, resources.pak 24M,
-// icudtl.dat 11M, chrome paks, v8 snapshot) are never read at
-// runtime — verified by launching a pruned dev build to
-// Connected under Xvfb, and by the stable install check.
-//
-// Only files whose bin/ counterpart exists with identical size
-// are removed, so a future Electrobun layout change degrades to
-// a no-op instead of a broken bundle. .cef-complete and the .so
-// files (symlink targets) always stay.
+// Electrobun postBuild: drop CEF resource duplicates. Every CEF resource ships twice — bin/
+// (where CEF loads resources.pak/icudtl.dat/locales) and bin/cef/ (staging, kept for the
+// .cef-complete marker + libcef.so symlink). cef/ copies (~85MB) are never read at runtime
+// (verified: pruned dev build launched to Connected under Xvfb + stable install check). Only
+// files with an identical-size bin/ counterpart are removed, so a layout change degrades to
+// no-op; .cef-complete and .so files always stay. Linux x64 only: other layouts (macOS .app,
+// Windows, arm64) were never launch-verified, so their copies must not be pruned on assumption;
+// widen only after a pruned build of that target actually launches. Scan enters only
+// build-output/<env>-linux-x64, making other builds no-op.
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -66,6 +59,8 @@ let totalRemoved = 0;
 if (fs.existsSync(buildOutput)) {
     for (const envDir of fs.readdirSync(buildOutput, { withFileTypes: true })) {
         if (!envDir.isDirectory()) continue;
+        // <env>-<os>-<arch>: prune linux-x64 targets only (see header).
+        if (!/(^|-)linux-x64(-|$)/.test(envDir.name)) continue;
         const envPath = path.join(buildOutput, envDir.name);
         for (const appDir of fs.readdirSync(envPath, { withFileTypes: true })) {
             if (!appDir.isDirectory()) continue;

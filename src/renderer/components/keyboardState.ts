@@ -1,8 +1,5 @@
-// Shared keyboard state + composition tables for Keyboard.svelte.
-// The api singleton is what window.keyboard points at; the component
-// registers its live fields/functions here on mount so existing
-// callers (detach/attach/container/linkedToTerm/keydownHandler/
-// togglePasswordMode) keep working unchanged.
+// Shared keyboard state/tables for Keyboard.svelte. The api singleton is window.keyboard; the
+// component registers live fields/functions on mount so existing callers keep working.
 
 export type KeyObj = Record<string, string>;
 export type KeyboardLayout = Record<string, KeyObj[]>;
@@ -30,43 +27,73 @@ export interface KeyboardApi {
     keydownHandler: (e: KeyboardEvent) => void;
 }
 
+// Detach is reference-counted: overlapping modals (settings over
+// shortcuts help, fuzzy finder over either) each detach on open
+// and attach on close, so the first close must not re-link the
+// keyboard to the terminal while another modal still owns it.
+let detachCount = 0;
+export function detachKeyboard(): void {
+    detachCount++;
+    keyboardApi.linkedToTerm = false;
+}
+export function attachKeyboard(): void {
+    detachCount = Math.max(0, detachCount - 1);
+    if (detachCount === 0) keyboardApi.linkedToTerm = true;
+}
+// Fresh keyboard mount/remake starts linked — unless a modal
+// still holds a detach across the remake: clearing the count
+// would re-link typing to the terminal under the open modal,
+// and its close-time attach could no longer balance.
+export function resetKeyboardLink(): void {
+    keyboardApi.linkedToTerm = detachCount === 0;
+}
+
+// Pre-mount/remake-gap container: callers read
+// window.keyboard.container.dataset (modifier state) before the
+// component registers its section, and the old section is
+// detached during remake. Serve a dataset-bearing stub until a
+// connected section exists instead of undefined/stale modifiers.
+let liveContainer: HTMLElement | null = null;
+let stubContainer: HTMLElement | null = null;
+function containerStub(): HTMLElement {
+    if (!stubContainer) {
+        stubContainer = (
+            typeof document !== "undefined" ? document.createElement("section") : { dataset: {} }
+        ) as HTMLElement;
+    }
+    return stubContainer;
+}
+
 export const keyboardApi: KeyboardApi = {
-    container: undefined as unknown as HTMLElement,
+    get container(): HTMLElement {
+        return liveContainer?.isConnected ? liveContainer : containerStub();
+    },
+    set container(node: HTMLElement) {
+        liveContainer = node;
+    },
     linkedToTerm: true,
-    detach: () => {
-        keyboardApi.linkedToTerm = false;
-    },
-    attach: () => {
-        keyboardApi.linkedToTerm = true;
-    },
+    detach: detachKeyboard,
+    attach: attachKeyboard,
     togglePasswordMode: () => "false",
     pressKey: () => undefined,
     keydownHandler: () => {},
 };
 
-// Layout fetch via the edex bridge, mirroring initKeyboard in
-// _renderer.ts: on failure warn, pin settings.keyboard to en-US
-// and load that instead (unless fallback is disabled, as in
-// remakeKeyboard which lets the error propagate).
+// Layout fetch via bridge: on failure warn, pin settings.keyboard to en-US and load that
+// (unless fallback disabled, as in remakeKeyboard which propagates the error).
 export async function loadKeyboardLayout(name: string, opts: { fallback?: boolean } = {}): Promise<KeyboardLayout> {
-    const w = window as unknown as {
-        edex: { assets: { getKeyboardLayout: (n: string) => Promise<KeyboardLayout> } };
-        settings: { keyboard: string };
-    };
     try {
-        return await w.edex.assets.getKeyboardLayout(name);
+        return await window.edex.assets.getKeyboardLayout(name);
     } catch (err) {
         if (opts.fallback === false) throw err;
         console.warn(`Keyboard layout "${name}" failed to load (${(err as Error).message}); using "en-US".`);
-        w.settings.keyboard = "en-US";
-        return w.edex.assets.getKeyboardLayout("en-US");
+        window.settings.keyboard = "en-US";
+        return window.edex.assets.getKeyboardLayout("en-US");
     }
 }
 
-// Diacritic/Greek composition tables: input char -> composed char.
-// Unmapped input (including multi-char and non-string) is returned
-// unchanged. Parity with the original switch implementations is
-// pinned exhaustively by tests/unit/keyboardDiacritics.test.mjs.
+// Diacritic/Greek composition tables: unmapped input (incl. multi-char/non-string) unchanged.
+// Parity with the original switches pinned exhaustively by keyboardDiacritics.test.
 export const DIACRITIC_TABLES = {
     addCircum: new Map([
         ["0", "⁰"],

@@ -9,30 +9,39 @@ declare global {
     }
 }
 
-// Drop-in replacement for classes/modal.class.ts: same constructor
-// signature, same instance shape, same window.Modal publication.
-// The Svelte component is mounted on document.body, so
-// div#modal_<id> stays a direct body child; unmount runs after the
-// close blink removes the element, cleaning up anchor comments.
+// Drop-in for modal.class.ts: same constructor/instance shape/window.Modal. Mounted on body so
+// div#modal_<id> stays a direct body child; unmount after the close blink cleans anchor comments.
 export class Modal {
     declare type: string;
     declare id: string;
     declare title: string;
     declare message: string;
-    declare onclose: (() => void) | undefined;
     declare classes: string;
 
     private _handle: ModalHandle;
+
+    // Forwarded to the handle Modal.svelte reads at close time, so
+    // post-construction assignment actually takes effect.
+    get onclose(): (() => void) | undefined {
+        return this._handle.onclose;
+    }
+    set onclose(fn: (() => void) | undefined) {
+        this._handle.onclose = fn;
+    }
+
+    // True from the first close() call, including the blink
+    // window where the element is still connected.
+    get closed(): boolean {
+        return this._handle.closed;
+    }
 
     constructor(options: ModalOptions, onclose?: () => void) {
         if (!options || !options.type) throw new Error("Missing parameters");
 
         const handle = {} as ModalHandle;
         this._handle = handle;
-        // flushSync(mount): handle fields, registry entry, DOM,
-        // focus class and listeners are all in place before the
-        // constructor returns, as with the class version (callers
-        // query the modal's DOM immediately, e.g. FuzzyFinder's
+        // flushSync(mount): handle fields, registry, DOM, focus and listeners in place before the
+        // constructor returns, as with the class (callers query modal DOM immediately, e.g. FuzzyFinder
         // input; Svelte actions otherwise flush on a microtask).
         const instance = flushSync(() =>
             mount(ModalComponent, {
@@ -52,7 +61,6 @@ export class Modal {
         this.id = handle.id;
         this.title = handle.title;
         this.message = handle.message;
-        this.onclose = handle.onclose;
         this.classes = handle.classes;
     }
 

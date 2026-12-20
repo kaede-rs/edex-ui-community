@@ -1,60 +1,17 @@
 <script module lang="ts">
-    // Minimal shape of the xterm.js instance (UMD global
-    // window.Terminal, loaded lazily by _renderer; see below).
-    export type XTermLike = {
-        cols: number;
-        rows: number;
-        options: { fontSize: number };
-        modes?: { bracketedPasteMode: boolean };
-        loadAddon: (addon: unknown) => void;
-        open: (element: HTMLElement | null) => void;
-        focus: () => void;
-        attachCustomKeyEventHandler: (handler: (e: KeyboardEvent) => boolean) => void;
-        resize: (cols: number, rows: number) => void;
-        writeln: (data: string) => void;
-        scrollLines: (amount: number) => void;
-        hasSelection: () => boolean;
-        getSelection: () => string;
-        clearSelection: () => void;
-    };
-    export type TerminalClientOptions = {
-        role: string;
-        parentId: string;
-        port?: number;
-        retryConnect?: boolean;
-    };
-    // Imperative instance shape, identical to the old TerminalClient
-    // class instance: window.term[0..4] holds these objects and
-    // callers assign oncwdchange/onprocesschange/onclose after
-    // creation, so the component reads them off the handle at call
-    // time.
-    export type TerminalClientHandle = {
-        xTerm: new (options: Record<string, unknown>) => XTermLike;
-        term: XTermLike;
-        port: number;
-        cwd: string;
-        socket: WebSocket | null;
-        oncwdchange: (cwd: string | null) => void;
-        onprocesschange: ((process: string) => void) | undefined;
-        onclose: ((e: unknown) => void) | undefined;
-        fit: () => void;
-        resize: (cols: number, rows: number) => void;
-        write: (cmd: string) => void;
-        writelr: (cmd: string) => void;
-        resendCWD: () => void;
-        clipboard: {
-            copy: () => Promise<boolean | undefined>;
-            paste: () => Promise<void>;
-            didCopy: boolean;
-        };
-    };
+    import type { TerminalClientHandle, TerminalClientOptions, XTermLike } from "./componentTypes.js";
+
+    export type { TerminalClientHandle, TerminalClientOptions, XTermLike };
 </script>
 
 <script lang="ts">
-    import { loadScriptOnce } from "../../lib/pollWhileVisible.js";
+    import { onDestroy } from "svelte";
     import { sanitizePasteText } from "../../lib/pasteSanitize.js";
     import { terminalFitCorrection } from "../../lib/terminalFit.js";
     import { terminalFontSize } from "../../lib/terminalFontSize.js";
+    import { shouldLoadLigatures } from "../../lib/terminalLigatures.js";
+    import { sameWindowSize, windowSizeSnapshot, type WindowSize } from "../../lib/resizeThrottle.js";
+    import { formatTerminalDimension } from "../../lib/terminalSize.js";
 
     // Svelte port of classes/terminalClient.class.ts. This component
     // renders no markup of its own: xterm imperatively owns the
@@ -68,66 +25,22 @@
     // svelte-ignore state_referenced_locally -- handle/props settled at mount, never reassigned
     const { options: opts, handle } = props;
 
-    // Renderer globals produced elsewhere (see _renderer.ts /
+    // Renderer globals produced elsewhere (see context.ts /
     // types/globals.d.ts); structural local view, resolved at call
     // time as in the classic-script layout.
-    const w = window as unknown as {
-        Terminal: new (options: Record<string, unknown>) => XTermLike;
-        AttachAddon: { AttachAddon: new (socket: WebSocket) => unknown };
-        FitAddon: { FitAddon: new () => { proposeDimensions: () => { cols: number; rows: number } | undefined } };
-        WebglAddon: { WebglAddon: new () => { onContextLoss: (cb: () => void) => void; dispose: () => void } };
-        theme: {
-            terminal: Record<string, string | number | boolean | undefined> & {
-                fontSize?: number;
-                cursorBlink?: boolean;
-                cursorStyle?: string;
-                allowTransparency?: boolean;
-                fontFamily?: string;
-                fontWeight?: string;
-                fontWeightBold?: string;
-                letterSpacing?: number;
-                lineHeight?: number;
-                foreground?: string;
-                background?: string;
-                cursor?: string;
-                cursorAccent?: string;
-                selection?: string;
-            };
-            colors: Record<string, string | undefined>;
-        };
-        settings: {
-            termFontSize: number;
-            allowWindowed?: boolean;
-            experimentalGlobeFeatures?: boolean;
-        };
-        termColors: Record<string, string> | undefined;
-        keyboard?: { keydownHandler: (e: KeyboardEvent) => void };
-        passwordMode: string;
-        audioManager: Record<string, { play: () => void }>;
-        mods: { globe: { addTemporaryConnectedMarker: (ip: string) => void } };
-        toggleFullScreen: () => void;
-        edex: {
-            terminal: {
-                send: (port: number, ...args: unknown[]) => void;
-                onMessage: (port: number, handler: (...args: string[]) => void) => () => void;
-                getConnection: (port: number) => Promise<{ port: number; token: string }>;
-            };
-            app: { getAppInfo: () => Promise<{ terminalPort: number }> };
-            clipboard: {
-                readText: () => Promise<string>;
-                writeText: (text: string) => Promise<unknown>;
-            };
-        };
-    };
+    const w = window;
 
     if (opts.role !== "client") throw new Error("Unknown purpose");
     if (!opts.parentId) throw new Error("Missing options");
 
-    // UMD browser builds loaded via <script> in ui.html:
-    // xterm sets window.Terminal directly; the addons set
-    // namespace objects (window.FitAddon.FitAddon, ...).
+    // initUI publishes the xterm ESM export as window.Terminal
+    // and loads fit as a UMD classic script, which sets a
+    // namespace object (window.FitAddon.FitAddon). The socket is
+    // wired manually instead of AttachAddon so each term.write()
+    // callback can ack parsed output to the server (flow control:
+    // server holds output past 1MiB unacked instead of piling it
+    // into xterm's parse queue).
     const xTerm = w.Terminal;
-    const { AttachAddon } = w.AttachAddon;
     const { FitAddon } = w.FitAddon;
 
     let port = opts.port || 3000;
@@ -138,15 +51,11 @@
     handle.oncwdchange = () => {};
 
     function sendSizeToServer(): void {
-        let cols = term.cols.toString();
-        let rows = term.rows.toString();
-        while (cols.length < 3) {
-            cols = "0" + cols;
-        }
-        while (rows.length < 3) {
-            rows = "0" + rows;
-        }
-        w.edex.terminal.send(port, "Resize", cols, rows);
+        // Clamp to the bridge's 1-1000 range (parseTerminalResize):
+        // past 999 cols/rows the old unbounded string was dropped
+        // by bridge validation and the PTY kept a stale size.
+        const clamp = (value: number): string => formatTerminalDimension(Math.trunc(value) || 1);
+        w.edex.terminal.send(port, "Resize", clamp(term.cols), clamp(term.rows));
     }
 
     // Terminal palette: computed in main (edex.terminal
@@ -210,21 +119,46 @@
     // page loads it sandboxed. Failure is a quiet
     // no-op, not a warning on every terminal creation.
     (async () => {
-        try {
-            const { LigaturesAddon } = await import(
-                "./node_modules/@xterm/addon-ligatures/lib/addon-ligatures.mjs"
-            );
-            term.loadAddon(new LigaturesAddon());
-        } catch {
-            // Ligatures unavailable; terminal works without.
+        // Start both imports now (fetch/parse in parallel); the
+        // loadAddon order below stays ligatures-then-WebGL, and
+        // each failure keeps its old handling (ligatures quiet,
+        // WebGL warns) at the same point in the sequence.
+        // No-ligature fonts (Fira Mono default) skip the ~195KB
+        // addon import; unknown fonts load it. Theme/font change
+        // reloads the page (themeChanger), so the gate re-runs.
+        const ligaturesImport = shouldLoadLigatures(
+            typeof w.theme.terminal.fontFamily === "string" ? w.theme.terminal.fontFamily : "Fira Mono"
+        )
+            ? import("./node_modules/@xterm/addon-ligatures/lib/addon-ligatures.mjs").then(
+                  (module) => module.LigaturesAddon,
+                  () => null
+              )
+            : Promise.resolve(null);
+        // ESM build (127KB vs the UMD build's 248KB),
+        // dynamic-imported by path like ligatures above.
+        const webglImport = import("./node_modules/@xterm/addon-webgl/lib/addon-webgl.mjs").then(
+            (module) => ({ WebglAddon: module.WebglAddon, error: null }),
+            (error: unknown) => ({ WebglAddon: null, error })
+        );
+        const LigaturesAddon = await ligaturesImport;
+        if (LigaturesAddon) {
+            try {
+                term.loadAddon(new LigaturesAddon());
+            } catch {
+                // Ligatures unavailable; terminal works without.
+            }
         }
-        try {
-            await loadScriptOnce("node_modules/@xterm/addon-webgl/lib/addon-webgl.js");
-            const webglAddon = new w.WebglAddon.WebglAddon();
-            webglAddon.onContextLoss(() => webglAddon.dispose());
-            term.loadAddon(webglAddon);
-        } catch (e) {
-            console.warn("WebGL renderer unavailable, using the DOM renderer.", e);
+        const { WebglAddon, error } = await webglImport;
+        if (WebglAddon) {
+            try {
+                const webglAddon = new WebglAddon();
+                webglAddon.onContextLoss(() => webglAddon.dispose());
+                term.loadAddon(webglAddon);
+            } catch (e) {
+                console.warn("WebGL renderer unavailable, using the DOM renderer.", e);
+            }
+        } else {
+            console.warn("WebGL renderer unavailable, using the DOM renderer.", error);
         }
     })();
     term.attachCustomKeyEventHandler((e) => {
@@ -247,7 +181,11 @@
     // (bind-conflict retry in main), so cwd/process updates
     // follow the socket to the new channel.
     let unsubscribeMessages: (() => void) | null = null;
+    // Set by destroy() (below): stops re-subscription and any
+    // in-flight connect retry from resurrecting a torn-down tab.
+    let destroyed = false;
     function announceToServer(): void {
+        if (destroyed) return;
         if (unsubscribeMessages) unsubscribeMessages();
         w.edex.terminal.send(port, "Renderer startup");
         unsubscribeMessages = w.edex.terminal.onMessage(port, (...args: string[]) => {
@@ -283,6 +221,23 @@
     // so other local processes / web pages cannot get a shell.
     let socket: WebSocket | null = null;
     handle.socket = null;
+    // term.onData/onBinary subscriptions, registered once on first
+    // socket open (input goes through write(), which queues while
+    // disconnected, exactly like handle.write).
+    let ioSubscriptions: { dispose: () => void }[] = [];
+    function wireTerminalIo(): void {
+        if (ioSubscriptions.length) return;
+        ioSubscriptions = [
+            term.onData((data) => write(data)),
+            term.onBinary((data) => {
+                if (socket && socket.readyState === WebSocket.OPEN) {
+                    const bytes = new Uint8Array(data.length);
+                    for (let i = 0; i < data.length; i++) bytes[i] = data.charCodeAt(i) & 0xff;
+                    socket.send(bytes);
+                }
+            }),
+        ];
+    }
     let socketQueue: string[] = [];
     let socketQueueBytes = 0;
     // onclose fires exactly once: the socket close event and
@@ -292,10 +247,15 @@
     function notifyClose(e: unknown): void {
         if (closeNotified) return;
         closeNotified = true;
+        // Release listeners/subscription/socket before the tab
+        // teardown in onclose wipes the container: extra tabs
+        // previously leaked all three per close.
+        if (handle.destroy) handle.destroy();
         if (handle.onclose) handle.onclose(e);
     }
     async function connectOnce(): Promise<void> {
         const connection = await w.edex.terminal.getConnection(port);
+        if (destroyed) throw new Error("terminal destroyed");
         // Token in the subprotocol header, not the URL.
         const newSocket = new WebSocket(`ws://127.0.0.1:${connection.port}/`, ["edex-terminal", connection.token]);
         socket = newSocket;
@@ -305,8 +265,7 @@
             let opened = false;
             newSocket.onopen = () => {
                 opened = true;
-                const attachAddon = new AttachAddon(newSocket);
-                term.loadAddon(attachAddon);
+                wireTerminalIo();
                 for (const queued of socketQueue) newSocket.send(queued);
                 socketQueue = [];
                 socketQueueBytes = 0;
@@ -336,6 +295,7 @@
         const attempts = opts.retryConnect ? 40 : 1;
         let lastError: Error | null = null;
         for (let attempt = 0; attempt < attempts; attempt++) {
+            if (destroyed) return;
             if (opts.retryConnect) {
                 try {
                     const info = await w.edex.app.getAppInfo();
@@ -352,6 +312,7 @@
                 await connectOnce();
                 return;
             } catch (err) {
+                if (destroyed) return;
                 lastError = err as Error;
             }
             if (attempt + 1 < attempts) {
@@ -363,14 +324,31 @@
 
     let lastSoundFX = Date.now();
     let lastRefit = Number.NaN; // unset until first fit(), as in the class
+    let lastFitSize: WindowSize | null = null;
     function onSocketMessage(e: MessageEvent): void {
+        // Output -> xterm, acking parsed chars back to the server
+        // (prefix literal must match terminalServer.ts). Acks for
+        // a socket that closed mid-parse are dropped with it; the
+        // server resets its window on disconnect/timeout.
+        if (typeof e.data === "string" && e.data) {
+            const ackSocket = socket;
+            const ackChars = e.data.length;
+            term.write(e.data, () => {
+                if (ackSocket && ackSocket.readyState === WebSocket.OPEN) {
+                    ackSocket.send(`\0edex-ack:${ackChars}`);
+                }
+            });
+        }
         const d = Date.now();
 
         if (d - lastSoundFX > 100) {
             if (w.passwordMode === "false") w.audioManager.stdout!.play();
             lastSoundFX = d;
         }
-        if (d - lastRefit > 10000) {
+        // Periodic refit only when the window actually changed
+        // since the last fit (resize path fits promptly; this is
+        // the backstop for a missed resize, not a 10s layout tax).
+        if (d - lastRefit > 10000 && !sameWindowSize(windowSizeSnapshot(window), lastFitSize)) {
             fit();
         }
 
@@ -397,37 +375,84 @@
         notifyClose(e);
     });
 
-    parent.addEventListener("wheel", (e) => {
+    // Named handlers so destroy() can remove them: anonymous
+    // listeners on the reused tab container accumulated per
+    // extra-terminal open/close cycle.
+    const onWheel = (e: WheelEvent): void => {
         term.scrollLines(Math.round(e.deltaY / 10));
-    });
+    };
+    parent.addEventListener("wheel", onWheel);
     let lastTouchY: number | null = null;
-    parent.addEventListener("touchstart", (e) => {
+    const onTouchStart = (e: TouchEvent): void => {
         lastTouchY = e.targetTouches[0]!.screenY;
-    });
-    parent.addEventListener("touchmove", (e) => {
+    };
+    const onTouchMove = (e: TouchEvent): void => {
         if (lastTouchY) {
             const y = e.changedTouches[0]!.screenY;
             const deltaY = y - lastTouchY;
             lastTouchY = y;
             term.scrollLines(-Math.round(deltaY / 10));
         }
-    });
-    parent.addEventListener("touchend", () => {
+    };
+    const onTouchEnd = (): void => {
         lastTouchY = null;
-    });
-    parent.addEventListener("touchcancel", () => {
-        lastTouchY = null;
-    });
+    };
+    parent.addEventListener("touchstart", onTouchStart);
+    parent.addEventListener("touchmove", onTouchMove);
+    parent.addEventListener("touchend", onTouchEnd);
+    parent.addEventListener("touchcancel", onTouchEnd);
 
-    (parent.querySelector(".xterm-helper-textarea") as HTMLElement).addEventListener("keydown", (e) => {
+    const helperTextarea = parent.querySelector(".xterm-helper-textarea") as HTMLElement;
+    const onHelperKeydown = (e: KeyboardEvent): void => {
         if (e.key === "F11" && w.settings.allowWindowed) {
             e.preventDefault();
             w.toggleFullScreen();
         }
-    });
+    };
+    helperTextarea.addEventListener("keydown", onHelperKeydown);
+
+    // Single teardown for everything this component registered
+    // outside xterm itself (term.dispose stays with the tab
+    // teardown in initUI's onclose). Idempotent; called from
+    // notifyClose, onDestroy, or directly via the handle.
+    // Contract: handle.onclose fires exactly once however the
+    // terminal ends — socket close, failed connect, or destroy()
+    // at any point, including while a connect attempt is still
+    // in flight (getConnection pending, or socket created but
+    // not yet open: those paths used to swallow the close, so
+    // the tab teardown behind onclose never ran). destroy()
+    // therefore ends in notifyClose; its closeNotified guard
+    // keeps the socket's own close event (fired by the close()
+    // below) and a late connect rejection from re-firing it.
+    function destroy(): void {
+        if (destroyed) return;
+        destroyed = true;
+        if (unsubscribeMessages) unsubscribeMessages();
+        unsubscribeMessages = null;
+        parent.removeEventListener("wheel", onWheel);
+        parent.removeEventListener("touchstart", onTouchStart);
+        parent.removeEventListener("touchmove", onTouchMove);
+        parent.removeEventListener("touchend", onTouchEnd);
+        parent.removeEventListener("touchcancel", onTouchEnd);
+        helperTextarea.removeEventListener("keydown", onHelperKeydown);
+        socketQueue = [];
+        socketQueueBytes = 0;
+        for (const subscription of ioSubscriptions) subscription.dispose();
+        ioSubscriptions = [];
+        if (socket) {
+            socket.removeEventListener("message", onSocketMessage);
+            socket.close();
+            socket = null;
+            handle.socket = null;
+        }
+        notifyClose(new Error("terminal destroyed"));
+    }
+    handle.destroy = destroy;
+    onDestroy(destroy);
 
     function fit(): void {
         lastRefit = Date.now();
+        lastFitSize = windowSizeSnapshot(window);
         // Re-derive on every fit so moving the window to an
         // output with a different scale keeps physical size.
         const effectiveFontSize = terminalFontSize(configuredFontSize, window.devicePixelRatio);

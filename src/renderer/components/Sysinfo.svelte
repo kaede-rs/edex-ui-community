@@ -73,10 +73,16 @@
         }
         monthDay = month + " " + time.getDate();
 
-        const timeToNewDay = (23 - time.getHours()) * 3600000 + (59 - time.getMinutes()) * 60000;
+        // Exact ms to next midnight. The old hours/minutes-only
+        // formula hit 0 for the whole 23:59 minute (seconds
+        // ignored), so updateDate rescheduled itself at 0ms in a
+        // busy loop until the day actually rolled over.
+        const nextDay = new Date(time);
+        nextDay.setHours(24, 0, 0, 0);
+        if (dateTimer !== undefined) clearTimeout(dateTimer);
         dateTimer = setTimeout(() => {
             updateDate();
-        }, timeToNewDay);
+        }, nextDay.getTime() - time.getTime());
     }
 
     export async function updateUptime(): Promise<void> {

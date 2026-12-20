@@ -1,15 +1,7 @@
 <script module lang="ts">
-    import type { ModalHandle } from "./Modal.svelte";
+    import type { FuzzyFinderHandle, ModalHandle } from "./componentTypes.js";
 
-    // Imperative instance shape, identical to the old FuzzyFinder
-    // class instance (window.activeFuzzyFinder holds this object).
-    export type FuzzyFinderHandle = {
-        disp: ModalHandle;
-        input: HTMLInputElement;
-        results: HTMLElement;
-        search: (text: string) => void;
-        submit: () => Promise<void>;
-    };
+    export type { FuzzyFinderHandle };
 </script>
 
 <script lang="ts">
@@ -30,18 +22,9 @@
     type CwdFile = { name: string; type: string };
     type ResultRow = { id?: string; label: string; selected: boolean };
 
-    // Renderer globals produced elsewhere (see _renderer.ts);
+    // Renderer globals produced elsewhere (see boot.ts/context.ts);
     // structural local view, resolved at call time as before.
-    const w = window as unknown as {
-        keyboard: { detach: () => void; attach: () => void };
-        activeFuzzyFinder: FuzzyFinderHandle;
-        term: Record<number, { term: { focus: () => void }; write: (cmd: string) => void } | null | undefined>;
-        currentTerm: number;
-        fsDisp: { cwd: CwdFile[]; dirpath: string };
-        edex: { fs: { resolvePath: (base: string, file: string) => Promise<string> } };
-        edexAppInfo: { platform: string };
-        settings: { shell: string };
-    };
+    const w = window;
 
     const blocked = Boolean(document.getElementById("fuzzyFinder") || document.getElementById("settingsEditor"));
 
@@ -57,39 +40,44 @@
     ]);
     let input: HTMLInputElement;
 
+    // Lowercased names cached per listing (cwd array identity:
+    // readFS replaces it wholesale): re-lowering 20k names per
+    // keystroke was the search tax when few names match.
+    let lowerCacheFiles: CwdFile[] | null = null;
+    let lowerCache: string[] = [];
+
     function search(text: string): void {
         const files = w.fsDisp.cwd;
-        let i = 0;
-        const results = files.filter((file: CwdFile) => {
-            if (i >= 5 || file.type === "showDisks" || file.type === "up") {
-                return;
-            } else if (file.name.toLowerCase().includes(text.toLowerCase())) {
-                i++;
-                return true;
+        const needle = text.toLowerCase();
+        if (files !== lowerCacheFiles) {
+            lowerCacheFiles = files;
+            lowerCache = files.map((file) => file.name.toLowerCase());
+        }
+        // First five matches in cwd order, then stop: filter()
+        // walked the whole listing (20k entries) on every
+        // keystroke even after the cap was reached. The lowercase
+        // name rides along so the prefix sort allocates nothing.
+        const results: { file: CwdFile; lower: string }[] = [];
+        for (let i = 0; i < files.length; i++) {
+            const file = files[i] as CwdFile;
+            if (file.type === "showDisks" || file.type === "up") continue;
+            const lower = lowerCache[i] as string;
+            if (lower.includes(needle)) {
+                results.push({ file, lower });
+                if (results.length >= 5) break;
             }
-        });
-
-        results.sort((a: CwdFile, b: CwdFile) => {
-            if (
-                a.name.toLowerCase().startsWith(text.toLowerCase()) &&
-                !b.name.toLowerCase().startsWith(text.toLowerCase())
-            ) {
-                return -1;
-            } else if (
-                !a.name.toLowerCase().startsWith(text.toLowerCase()) &&
-                b.name.toLowerCase().startsWith(text.toLowerCase())
-            ) {
-                return 1;
-            } else {
-                return 0;
-            }
-        });
+        }
+        // Prefix matches first; sort is stable, so cwd order is
+        // kept inside each group, as before.
+        results.sort(
+            (a, b) => Number(b.lower.startsWith(needle)) - Number(a.lower.startsWith(needle))
+        );
 
         const next: ResultRow[] = [];
         if (results.length === 0) {
             next.push({ label: "No results", selected: true });
         }
-        results.forEach((file: CwdFile, index: number) => {
+        results.forEach(({ file }, index: number) => {
             next.push({ id: `fuzzyFinderMatch-${index}`, label: file.name, selected: index === 0 });
         });
         for (let index = Math.max(results.length, 1); index < 5; index++) {
@@ -108,7 +96,7 @@
         const filePath = await w.edex.fs.resolvePath(w.fsDisp.dirpath, file);
 
         try {
-            w.term[w.currentTerm]!.write(quoteShellArg(filePath, w.edexAppInfo.platform, w.settings.shell));
+            w.term[w.currentTerm]!.write(quoteShellArg(filePath, w.edexAppInfo.platform, w.edexAppInfo.resolvedShell ?? w.settings.shell));
         } catch (err) {
             // Control-char filename: refuse to type it.
             console.warn(err);
@@ -129,7 +117,7 @@
     }
 
     function onInput(e: Event): void {
-        const ev = e as unknown as { inputType?: string; detail?: string };
+        const ev = e as Event & { inputType?: string; detail?: string };
         if ((ev.inputType && ev.inputType.startsWith("delete")) || (ev.detail && ev.detail.startsWith("delete"))) {
             input.value = "";
             search("");

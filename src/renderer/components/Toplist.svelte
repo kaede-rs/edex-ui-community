@@ -2,33 +2,8 @@
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
 
-    type Proc = {
-        pid: number;
-        name: string;
-        user: string;
-        cpu: number;
-        mem: number;
-        state: string;
-        started: string;
-        runtime: Date;
-    };
-    type RendererGlobals = {
-        si: {
-            processesTop: () => Promise<{ list: Proc[] }>;
-            processesAggTop: () => Promise<{ list: Proc[] }>;
-            processes: () => Promise<{ list: Proc[] }>;
-        };
-        settings: { excludeThreadsFromToplist?: boolean };
-        keyboard: { detach: () => void; attach: () => void };
-        term: Record<number, { term: { focus: () => void } }>;
-        currentTerm: number;
-        _escapeHtml: (text: unknown) => string;
-        Modal: new (
-            options: { type: string; title: string; html: string },
-            onClose: () => void
-        ) => unknown;
-    };
-    const w = window as unknown as RendererGlobals;
+    type Proc = SiProcess;
+    const w = window;
 
     let rows = $state<Proc[]>([]);
 

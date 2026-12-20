@@ -1,7 +1,5 @@
-// Bundle the sysinfo worker: Hutch bundles only the main
-// entrypoint, so the Bun Worker file must ship as its own
-// self-contained bundle (systeminformation included), copied to
-// Resources/app/bun/siWorker.js by electrobun.config.ts.
+// Bundle the sysinfo worker: Hutch bundles only the main entry, so the Worker ships as its own
+// self-contained bundle (si included), copied to Resources/app/bun/siWorker.js by config.
 import path from "node:path";
 
 const root = path.join(import.meta.dirname, "..");

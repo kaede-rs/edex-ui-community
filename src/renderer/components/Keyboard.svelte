@@ -10,23 +10,18 @@
     // should point at keyboardApi from keyboardState.ts.
     import { onDestroy } from "svelte";
     import {
+        attachKeyboard,
+        detachKeyboard,
         DIACRITIC_TABLES,
         keyboardApi,
+        resetKeyboardLink,
         type KeyElement,
         type KeyObj,
         type KeyboardLayout,
         type Shortcut,
     } from "./keyboardState.js";
 
-    interface KeyboardWindow {
-        shortcuts: Shortcut[];
-        term: Array<{ term: { focus: () => void }; write: (s: string) => void; writelr: (s: string) => void }>;
-        currentTerm: number;
-        audioManager: Record<string, { play: () => void }>;
-        useAppShortcut: (action: string) => void;
-        passwordMode: string;
-    }
-    const w = window as unknown as KeyboardWindow;
+    const w = window;
 
     let {
         layout,
@@ -61,10 +56,10 @@
     let container: HTMLElement;
 
     export function detach(): void {
-        keyboardApi.linkedToTerm = false;
+        detachKeyboard();
     }
     export function attach(): void {
-        keyboardApi.linkedToTerm = true;
+        attachKeyboard();
     }
     export function getContainer(): HTMLElement {
         return container;
@@ -83,19 +78,33 @@
         Alt: [],
         Shift: [],
     };
-    w.shortcuts.forEach((scut: Shortcut) => {
+    // shortcuts.json is user-editable: skip entries that cannot
+    // dispatch (non-string trigger/action, unknown or duplicated
+    // modifier, empty key) instead of throwing during mount.
+    (Array.isArray(w.shortcuts) ? w.shortcuts : []).forEach((scut: Shortcut) => {
+        if (!scut || typeof scut.trigger !== "string" || typeof scut.action !== "string") return;
         const cut = Object.assign({}, scut);
         const mods = cut.trigger.split("+");
         cut.trigger = mods.pop() as string;
+        if (!cut.trigger) return;
 
         const order = ["Ctrl", "Alt", "Shift"];
+        // shortcuts.json is hand-edited: modifier case is not
+        // significant ("ctrl+t" == "Ctrl+T"; dispatch already
+        // lowercases the key part). Normalise before the
+        // unknown/duplicate checks so "Ctrl+ctrl+T" is a
+        // duplicate, not two distinct modifiers.
+        const canonical: Record<string, string> = { ctrl: "Ctrl", alt: "Alt", shift: "Shift" };
+        for (let i = 0; i < mods.length; i++) mods[i] = canonical[mods[i]!.trim().toLowerCase()] ?? mods[i]!;
+        if (mods.some((mod) => !order.includes(mod)) || new Set(mods).size !== mods.length) return;
         mods.sort((a: string, b: string) => {
             return order.indexOf(a) - order.indexOf(b);
         });
 
         const cat = mods.join("");
+        if (!(cat in _shortcuts)) return;
 
-        if (cut.type === "app" && cut.action === "TAB_X" && cut.trigger === "X") {
+        if (cut.type === "app" && cut.action === "TAB_X" && cut.trigger.toUpperCase() === "X") {
             for (let i = 1; i <= 5; i++) {
                 const ncut = Object.assign({}, cut);
                 ncut.trigger = `${i}`;
@@ -146,7 +155,7 @@
             kind = "enter";
         }
         let icon = "";
-        if ((keyObj.name as string).startsWith("ESCAPED|-- ICON: ")) {
+        if (typeof keyObj.name === "string" && keyObj.name.startsWith("ESCAPED|-- ICON: ")) {
             keyObj.name = (keyObj.name as string).slice(17);
             icon = iconSvg(keyObj.name);
             kind = "icon";
@@ -172,24 +181,65 @@
         };
     }
 
-    // Layout is fixed per mount; remakeKeyboard remounts.
+    // Layout is fixed per mount; remakeKeyboard remounts. The
+    // layout file is user-editable JSON, so non-array rows and
+    // keys without all-string fields are skipped, not thrown on
+    // (wholly unusable layouts fall back to en-US in keyboard.ts).
     // svelte-ignore state_referenced_locally -- layout snapshot at mount; remake remounts the component
-    const rows = Object.keys(layout).map((row) => ({
-        name: row,
-        keys: layout[row]!.map(prepareKey),
-    }));
+    const rows = (layout && typeof layout === "object" && !Array.isArray(layout) ? Object.keys(layout) : [])
+        .filter((row) => Array.isArray(layout[row]))
+        .map((row) => ({
+            name: row,
+            keys: layout[row]!
+                .filter(
+                    (key) =>
+                        key !== null &&
+                        typeof key === "object" &&
+                        Object.values(key).every((value) => typeof value === "string")
+                )
+                .map(prepareKey),
+        }));
+
+    // Key element cache for findKey: keydown/keyup used to run
+    // up to four document.querySelector scans per event. bindKey
+    // registers each element under its dataset commands as the
+    // layout mounts (first in DOM order wins, matching
+    // querySelector) and unregisters on destroy, so a remount
+    // with a new layout rebuilds the cache from scratch.
+    const keyElements = new Map<string, HTMLElement>();
+    const enterKeyElements: HTMLElement[] = [];
+    const KEY_ATTRS = ["cmd", "shift_cmd", "ctrl_cmd", "alt_cmd"] as const;
+    function registerKey(el: HTMLElement, kind: PreparedKey["kind"]): void {
+        for (const attr of KEY_ATTRS) {
+            const value = el.dataset[attr];
+            if (value !== undefined && !keyElements.has(`${attr}\0${value}`)) {
+                keyElements.set(`${attr}\0${value}`, el);
+            }
+        }
+        if (kind === "enter") enterKeyElements.push(el);
+    }
+    function unregisterKey(el: HTMLElement): void {
+        for (const attr of KEY_ATTRS) {
+            const cacheKey = `${attr}\0${el.dataset[attr]}`;
+            if (keyElements.get(cacheKey) === el) keyElements.delete(cacheKey);
+        }
+        const enterIndex = enterKeyElements.indexOf(el);
+        if (enterIndex !== -1) enterKeyElements.splice(enterIndex, 1);
+    }
+    function cachedKey(attr: string, value: string): HTMLElement | null {
+        return keyElements.get(`${attr}\0${value}`) ?? null;
+    }
 
     // Handler-property assignment identical to the class version:
     // touch/blur handlers invoke key.onmousedown/onmouseup
     // directly, so these must stay properties, not listeners.
     function bindKey(node: HTMLElement, key: PreparedKey) {
         const el = node as KeyElement;
+        registerKey(el, key.kind);
         if (key.kind === "enter") {
             // The enter key is divided in two dom elements, so we
-            // bind their animations here. Queried lazily (the
-            // class version captured the NodeList after building
-            // all keys; same set either way).
-            const enterElements = () => document.querySelectorAll(".keyboard_enter");
+            // bind their animations together via the cache above.
+            const enterElements = () => enterKeyElements;
             el.onmousedown = (e) => {
                 pressKey(el);
                 el.holdTimeout = setTimeout(() => {
@@ -279,6 +329,7 @@
 
         return {
             destroy() {
+                unregisterKey(el);
                 clearTimeout(el.holdTimeout);
                 clearInterval(el.holdInterval);
                 el.onmousedown = null;
@@ -289,57 +340,44 @@
     }
 
     // Bind actual keyboard actions to on-screen animations (for
-    // use without a touchscreen)
-    function findKey(e: KeyboardEvent) {
-        // Fix incorrect querySelector error
-        let physkey: string;
-        e.key === '"' ? (physkey = `\\"`) : (physkey = e.key);
-
-        // Find basic keys (typically letters, upper and lower-case)
-        let key: Element | NodeListOf<Element> | null = document.querySelector(
-            'div.keyboard_key[data-cmd="' + physkey + '"]'
-        );
-        if (key === null) key = document.querySelector('div.keyboard_key[data-shift_cmd="' + physkey + '"]');
-
-        // Find special keys (shift, control, arrows, etc.)
-        if (key === null && e.code === "ShiftLeft")
-            key = document.querySelector('div.keyboard_key[data-cmd="ESCAPED|-- SHIFT: LEFT"]');
-        if (key === null && e.code === "ShiftRight")
-            key = document.querySelector('div.keyboard_key[data-cmd="ESCAPED|-- SHIFT: RIGHT"]');
-        if (key === null && e.code === "ControlLeft")
-            key = document.querySelector('div.keyboard_key[data-cmd="ESCAPED|-- CTRL: LEFT"]');
-        if (key === null && e.code === "ControlRight")
-            key = document.querySelector('div.keyboard_key[data-cmd="ESCAPED|-- CTRL: RIGHT"]');
-        if (key === null && e.code === "AltLeft")
-            key = document.querySelector('div.keyboard_key[data-cmd="ESCAPED|-- FN: ON"]');
-        if (key === null && e.code === "AltRight")
-            key = document.querySelector('div.keyboard_key[data-cmd="ESCAPED|-- ALT: RIGHT"]');
-        if (key === null && e.code === "CapsLock")
-            key = document.querySelector('div.keyboard_key[data-cmd="ESCAPED|-- CAPSLCK: ON"]');
-        if (key === null && e.code === "Escape") key = document.querySelector('div.keyboard_key[data-cmd="\u001b"]');
-        if (key === null && e.code === "Backspace") key = document.querySelector('div.keyboard_key[data-cmd="\b"]');
-        if (key === null && e.code === "ArrowUp") key = document.querySelector('div.keyboard_key[data-cmd="\u001bOA"]');
-        if (key === null && e.code === "ArrowLeft")
-            key = document.querySelector('div.keyboard_key[data-cmd="\u001bOD"]');
-        if (key === null && e.code === "ArrowDown")
-            key = document.querySelector('div.keyboard_key[data-cmd="\u001bOB"]');
-        if (key === null && e.code === "ArrowRight")
-            key = document.querySelector('div.keyboard_key[data-cmd="\u001bOC"]');
-        if (key === null && e.code === "Enter") key = document.querySelectorAll("div.keyboard_key.keyboard_enter");
-
-        // Find "rare" keys (ctrl and alt symbols)
-        if (key === null) key = document.querySelector('div.keyboard_key[data-ctrl_cmd="' + e.key + '"]');
-        if (key === null) key = document.querySelector('div.keyboard_key[data-alt_cmd="' + e.key + '"]');
-
+    // use without a touchscreen). Lookup order unchanged: basic
+    // cmd/shift_cmd, special keys by code, then ctrl/alt symbols.
+    // Map keys are raw dataset values, so quote/backslash keys
+    // need no selector escaping (the old querySelector threw on
+    // a backslash key).
+    const SPECIAL_KEY_CMDS: Record<string, string> = {
+        ShiftLeft: "ESCAPED|-- SHIFT: LEFT",
+        ShiftRight: "ESCAPED|-- SHIFT: RIGHT",
+        ControlLeft: "ESCAPED|-- CTRL: LEFT",
+        ControlRight: "ESCAPED|-- CTRL: RIGHT",
+        AltLeft: "ESCAPED|-- FN: ON",
+        AltRight: "ESCAPED|-- ALT: RIGHT",
+        CapsLock: "ESCAPED|-- CAPSLCK: ON",
+        Escape: "\u001b",
+        Backspace: "\b",
+        ArrowUp: "\u001bOA",
+        ArrowLeft: "\u001bOD",
+        ArrowDown: "\u001bOB",
+        ArrowRight: "\u001bOC",
+    };
+    function findKey(e: KeyboardEvent): HTMLElement | HTMLElement[] | null {
+        let key = cachedKey("cmd", e.key) ?? cachedKey("shift_cmd", e.key);
+        if (key === null && e.code === "Enter" && enterKeyElements.length > 0) {
+            return enterKeyElements;
+        }
+        if (key === null && SPECIAL_KEY_CMDS[e.code]) {
+            key = cachedKey("cmd", SPECIAL_KEY_CMDS[e.code] as string);
+        }
+        if (key === null) key = cachedKey("ctrl_cmd", e.key);
+        if (key === null) key = cachedKey("alt_cmd", e.key);
         return key;
     }
 
     export function keydownHandler(e: KeyboardEvent): void {
-        // See #330
+        // See #330. A layout without a left-ctrl key has nothing
+        // to reset; the old querySelector! threw there.
         if (e.getModifierState("AltGraph") && e.code === "AltRight") {
-            document
-                .querySelector('div.keyboard_key[data-cmd="ESCAPED|-- CTRL: LEFT"]')!
-                .setAttribute("class", "keyboard_key");
+            cachedKey("cmd", "ESCAPED|-- CTRL: LEFT")?.setAttribute("class", "keyboard_key");
         }
 
         // See #440
@@ -348,19 +386,26 @@
         if (e.code === "ShiftLeft" || e.code === "ShiftRight")
             container.dataset.isShiftOn = "true";
         if (e.code === "AltLeft" || e.code === "AltRight") container.dataset.isAltOn = "true";
-        if (e.code === "CapsLock" && container.dataset.isCapsLckOn !== "true")
-            container.dataset.isCapsLckOn = "true";
-        if (e.code === "CapsLock" && container.dataset.isCapsLckOn === "true")
-            container.dataset.isCapsLckOn = "false";
+        // Physical CapsLock: mirror the OS modifier state (the
+        // keydown already carries the toggled state, and holding
+        // the key repeats keydown without re-toggling). The old
+        // pair of ifs set "true" then immediately back to "false".
+        if (e.code === "CapsLock")
+            container.dataset.isCapsLckOn =
+                typeof e.getModifierState === "function"
+                    ? String(e.getModifierState("CapsLock"))
+                    : container.dataset.isCapsLckOn === "true"
+                      ? "false"
+                      : "true";
 
         const key = findKey(e);
         if (key === null) return;
-        if ((key as NodeListOf<Element>).length) {
-            (key as NodeListOf<Element>).forEach((enterElement) => {
+        if (Array.isArray(key)) {
+            key.forEach((enterElement) => {
                 enterElement.setAttribute("class", "keyboard_key active keyboard_enter");
             });
         } else {
-            (key as Element).setAttribute("class", "keyboard_key active");
+            key.setAttribute("class", "keyboard_key active");
         }
 
         // See #516
@@ -389,19 +434,19 @@
 
         const key = findKey(e);
         if (key === null) return;
-        if ((key as NodeListOf<Element>).length) {
-            (key as NodeListOf<Element>).forEach((enterElement) => {
+        if (Array.isArray(key)) {
+            key.forEach((enterElement) => {
                 enterElement.setAttribute("class", "keyboard_key blink keyboard_enter");
             });
             setTimeout(() => {
-                (key as NodeListOf<Element>).forEach((enterElement) => {
+                key.forEach((enterElement) => {
                     enterElement.setAttribute("class", "keyboard_key keyboard_enter");
                 });
             }, 100);
         } else {
-            (key as Element).setAttribute("class", "keyboard_key blink");
+            key.setAttribute("class", "keyboard_key blink");
             setTimeout(() => {
-                (key as Element).setAttribute("class", "keyboard_key");
+                key.setAttribute("class", "keyboard_key");
             }, 100);
         }
 
@@ -477,10 +522,14 @@
         // string stays byte-identical to the class version's.
         node.setAttribute("style", initialStyle);
         keyboardApi.container = node;
-        keyboardApi.linkedToTerm = true;
+        resetKeyboardLink();
         keyboardApi.togglePasswordMode = togglePasswordMode;
         keyboardApi.pressKey = pressKey;
         keyboardApi.keydownHandler = keydownHandler;
+        // TerminalClient gates stdout audio on window.passwordMode;
+        // sync the initial dataset value (togglePasswordMode keeps
+        // the two in step afterwards).
+        w.passwordMode = node.dataset.passwordMode ?? "false";
 
         node.addEventListener("touchstart", touchStartHandler);
         node.addEventListener("touchend", dropKeyTouchHandler);

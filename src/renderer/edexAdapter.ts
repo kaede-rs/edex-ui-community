@@ -1,11 +1,6 @@
-// Installs window.edex, implemented over Electrobun RPC
-// envelopes (src/shared/rpcSchema.ts). The object is checked
-// against EdexBridgeContract, so every namespace method's params
-// and response are typed at the call site; only the transport
-// envelope itself is untyped (main validates payloads at
-// runtime). Renderer code calls
-// window.edex.<namespace>.<method>(...) unchanged from the
-// Electron preload era.
+// Installs window.edex over Electrobun RPC envelopes (shared/rpcSchema.ts), checked against
+// EdexBridgeContract so params/responses are typed at call sites; only the envelope is untyped
+// (main validates payloads). Renderer calls window.edex.<ns>.<method> as in the preload era.
 import { Electroview } from "electrobun/view";
 import type { AppRPC, EdexBridgeContract } from "../shared/rpcSchema.js";
 
@@ -148,10 +143,8 @@ export const edex: EdexBridgeContract = {
         unwatch: () => invoke("fs", "unwatch"),
         exists: (path: string) => invoke("fs", "exists", path),
         readFile: (path: string, encoding: string) => invoke("fs", "readFile", path, encoding),
-        // RPC is JSON-only: main returns a single-use loopback URL
-        // marker (main/fileBytesServer); fetch it into the
-        // Uint8Array the old IPC bridge returned (docReader hands
-        // it straight to pdf.js as `data`).
+        // RPC is JSON-only: main returns a single-use loopback URL marker; fetch into the Uint8Array
+        // the old IPC bridge returned (docReader hands it to pdf.js as `data`).
         readFileBytes: async (path: string): Promise<Uint8Array> => {
             const marker = (await invoke("fs", "readFileBytes", path)) as {
                 __edexBytesUrl?: unknown;
@@ -182,7 +175,8 @@ export const edex: EdexBridgeContract = {
 export type EdexAdapter = typeof edex;
 
 export function installEdexAdapter(): EdexAdapter {
-    (window as unknown as { edex: unknown }).edex = edex;
+    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
+    window.edex = edex;
     return edex;
 }
 

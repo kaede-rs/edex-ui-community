@@ -54,6 +54,13 @@
         pdfjsLib.GlobalWorkerOptions.workerSrc = assetUrl("legacy/build/pdf.worker.min.mjs");
         const data = await w.edex.fs.readFileBytes(path);
         if (destroyed) return;
+        // Hardened for untrusted PDFs: pdfjs-dist 6.5 has no
+        // isEvalSupported option (removed; no eval path) and
+        // scripting lives in the annotation layer, which this
+        // reader never instantiates. XFA stays off explicitly and
+        // image size is capped at the canvas pixel cap below
+        // (16.7Mpx, ~64MiB decoded) so a crafted page cannot
+        // allocate unbounded pixels (default maxImageSize is -1).
         loadingTask = pdfjsLib.getDocument({
             data,
             standardFontDataUrl: assetUrl("standard_fonts/"),
@@ -61,6 +68,8 @@
             cMapPacked: true,
             wasmUrl: assetUrl("wasm/"),
             iccUrl: assetUrl("iccs/"),
+            enableXfa: false,
+            maxImageSize: 16_777_216,
         });
         pdfDoc = await loadingTask.promise;
         if (destroyed) return;
@@ -84,9 +93,32 @@
         pageRendering = true;
         try {
             const page = await pdfDoc.getPage(num);
-            const viewport = page.getViewport({ scale });
-            canvas.height = viewport.height;
-            canvas.width = viewport.width;
+            const fullViewport = page.getViewport({ scale });
+            if (
+                !Number.isFinite(fullViewport.width) ||
+                !Number.isFinite(fullViewport.height) ||
+                fullViewport.width <= 0 ||
+                fullViewport.height <= 0
+            ) {
+                throw new Error("invalid PDF page size");
+            }
+            // A crafted page box must not allocate an unbounded
+            // canvas: cap the backing store (8192px per side,
+            // 16M pixels) and keep the on-screen size via CSS, so
+            // layout is unchanged and only huge pages render
+            // softer. Ordinary pages take the exact old path.
+            const MAX_CANVAS_DIMENSION = 8192;
+            const MAX_CANVAS_PIXELS = 16_777_216;
+            const shrink = Math.min(
+                1,
+                MAX_CANVAS_DIMENSION / Math.max(fullViewport.width, fullViewport.height),
+                Math.sqrt(MAX_CANVAS_PIXELS / (fullViewport.width * fullViewport.height))
+            );
+            const viewport = shrink < 1 ? page.getViewport({ scale: scale * shrink }) : fullViewport;
+            canvas.height = Math.max(1, Math.floor(viewport.height));
+            canvas.width = Math.max(1, Math.floor(viewport.width));
+            canvas.style.width = shrink < 1 ? `${fullViewport.width}px` : "";
+            canvas.style.height = shrink < 1 ? `${fullViewport.height}px` : "";
             await page.render({ canvasContext: canvas.getContext("2d"), viewport }).promise;
         } catch (err) {
             if (!destroyed) console.warn("DocReader: render failed", err);

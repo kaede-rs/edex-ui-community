@@ -4,7 +4,7 @@
 
     // Svelte port of classes/netstat.class.ts. Markup, ids, child
     // order (positional CSS selectors), 2s poll and update logic
-    // identical, including its fall-through quirks; global CSS
+    // identical; global CSS
     // untouched. Other panels read window.mods.netstat.offline /
     // .iface / .ipinfo and call .geoLookup(), so onMount publishes
     // a compat object with live getters there.
@@ -32,6 +32,10 @@
     let lastPing: number | undefined;
     let lastPingOffline = false;
     let infoUpdater: PollHandle | undefined;
+    // Generation token: overlapping updateInfo runs (slow
+    // external-IP/ping vs the 2s poll) resolve out of order;
+    // only the latest run may write shared state/display.
+    let updateToken = 0;
 
     export function getIface(): string | null {
         return iface;
@@ -57,16 +61,41 @@
         }
     }
 
+    // The one offline display: no interface, OFFLINE, placeholder
+    // IPv4/PING. (A failed ping with a live interface keeps the
+    // interface name instead, so it does not go through here.)
+    function showOffline(): void {
+        iface = null;
+        iname = "Interface: (offline)";
+        offline = true;
+        stateText = "OFFLINE";
+        ipv4Text = "--.--.--.--";
+        pingText = "--ms";
+    }
+
     export async function updateInfo(): Promise<void> {
         if (document.hidden) return;
+        const token = ++updateToken;
+        const isCurrent = (): boolean => token === updateToken;
         // The GeoIP DB loads lazily in main; poll its readiness until
         // the first successful check, exactly like the old
         // geolite2.open() callback set lastconn.finished.
         if (!lastconn.finished) {
-            lastconn.finished = await window.edex.geo.ready();
+            const ready = await window.edex.geo.ready();
+            if (!isCurrent()) return;
+            lastconn.finished = ready;
         }
         window.si.networkInterfaces().then(async (data: NetworkInterface[]) => {
+            if (!isCurrent()) return;
             let offlineNow = false;
+
+            // No interfaces at all: data[0] is undefined and
+            // the selection loops below would throw on it,
+            // freezing the panel on its last state.
+            if (!data || data.length === 0) {
+                showOffline();
+                return;
+            }
 
             let net = data[0] as NetworkInterface;
             let netID = 0;
@@ -91,14 +120,11 @@
                         net = data[netID] as NetworkInterface;
                     } else {
                         // No external connection!
-                        iface = null;
-                        iname = "Interface: (offline)";
-
-                        offline = true;
-                        stateText = "OFFLINE";
-                        ipv4Text = "--.--.--.--";
-                        pingText = "--ms";
-                        break;
+                        showOffline();
+                        // Return, not break: falling through
+                        // would re-label this dead interface
+                        // as the active one and ping from it.
+                        return;
                     }
                 }
             }
@@ -117,29 +143,41 @@
                 ) {
                     try {
                         const ip = await window.edex.net.getExternalIp(net.ip4);
+                        if (!isCurrent()) return;
                         const geo = await geoLookup(ip);
+                        if (!isCurrent()) return;
                         // A null geo (private/IPv6-without-record IP)
                         // is not an error: show the IP anyway and back
                         // off like a success, instead of throwing and
                         // retrying (and logging) every poll.
                         ipinfo = { ip, geo };
 
-                        // The IPv4 cell fits 15 chars; an IPv6
-                        // external address would overflow into
-                        // PING. Show two segments plus ellipsis
-                        // (<=11 chars) so a gap remains before
-                        // PING. Label only - ipinfo keeps the
-                        // full address for geo/globe.
-                        ipv4Text = ip.length > 15 ? ip.split(":").slice(0, 2).join(":") + ":…" : ip;
+                        // The cell is labelled IPv4: an IPv6
+                        // external address does not belong in it
+                        // (truncated or otherwise), so fall back
+                        // to the empty placeholder. Label only -
+                        // ipinfo keeps the full address for
+                        // geo/globe.
+                        ipv4Text = /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : "--.--.--.--";
 
                         runsBeforeGeoIPUpdate = 10;
                     } catch (e) {
+                        if (!isCurrent()) return;
                         const attempts = (failedAttempts[String(e)] || 0) + 1;
                         failedAttempts[String(e)] = attempts;
-                        if (attempts > 2) return false;
-                        console.warn(e);
-                        window.edex.log.log("note", "NetStat: Error parsing data from myexternalip.com");
-                        window.edex.log.log("debug", `Error: ${e}`);
+                        // Log the first failures only, but never
+                        // return here: that skipped the ping
+                        // below, and with runsBeforeGeoIPUpdate
+                        // still 0 every later poll retried the
+                        // lookup and returned again, freezing
+                        // STATE/PING forever. Back off like a
+                        // success and fall through to ping.
+                        if (attempts <= 2) {
+                            console.warn(e);
+                            window.edex.log.log("note", "NetStat: Error parsing data from myexternalip.com");
+                            window.edex.log.log("debug", `Error: ${e}`);
+                        }
+                        runsBeforeGeoIPUpdate = 10;
                     }
                 } else if (runsBeforeGeoIPUpdate !== 0) {
                     runsBeforeGeoIPUpdate = runsBeforeGeoIPUpdate - 1;
@@ -158,6 +196,7 @@
                     p = (await window.edex.net.ping(window.settings.pingAddr || "1.1.1.1", 80, net.ip4).catch(() => {
                         offlineNow = true;
                     })) as number | undefined;
+                    if (!isCurrent()) return;
                     lastPing = p;
                     lastPingOffline = offlineNow;
                 }
@@ -172,6 +211,13 @@
                     pingText = Math.round(p as number) + "ms";
                 }
             }
+        })
+        .catch(() => {
+            if (!isCurrent()) return;
+            // si call itself failed: same offline display as
+            // an empty interface list, retried next poll,
+            // instead of an unhandled rejection per poll.
+            showOffline();
         });
     }
 
@@ -199,6 +245,7 @@
         }, 2000);
     });
     onDestroy(() => {
+        updateToken++;
         infoUpdater?.clear();
     });
 </script>

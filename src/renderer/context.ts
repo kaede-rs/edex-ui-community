@@ -1,8 +1,5 @@
-// Shared renderer-shell context: window publication types, the
-// security/escape helpers published on window, the edexState
-// home, and the boot-time runtime holder (paths/app info).
-// Split out of boot.ts so panels/keyboard/initUI can import the
-// shared surface without a cycle back into the boot sequence.
+// Shared shell context: window publication types, escape helpers, edexState home, boot runtime
+// holder. Split from boot.ts so panels/keyboard/initUI import it without a cycle into boot.
 import type { WindowState } from "../lib/settingsSchema.js";
 import type {
     EdexAppInfo,
@@ -83,10 +80,8 @@ type SafeCssColor = {
     (value: unknown, fallback: string | undefined): string | undefined;
 };
 
-// Window publications owned by the renderer shell modules
-// (producer side). src/types/globals.d.ts only declares the
-// globals no single module owns (si proxy, modal registry, UMD
-// constructors, passwordMode).
+// Window publications owned by shell modules (producer side); globals.d.ts declares only what
+// no single module owns (si proxy, modal registry, UMD constructors, passwordMode).
 declare global {
     interface Window {
         edex: EdexBridge;
@@ -109,7 +104,7 @@ declare global {
         termColors: Record<string, string> | undefined;
         edexErrorsModals: Modal[];
         openSettings: () => Promise<void>;
-        writeFile: (path: string) => Promise<void>;
+        writeFile: (path: string, editor: HTMLTextAreaElement, status: HTMLElement) => Promise<void>;
         writeSettingsFile: () => Promise<void>;
         term: Record<number, TerminalClientHandle | null | undefined>;
         currentTerm: number;
@@ -145,17 +140,13 @@ declare global {
     }
 }
 
-// Single interim home for shared renderer state. settings
-// (boot), theme (_loadTheme) and mods (initPanels) are mirrored
-// here at assignment; skipAnimation is the intro-skip flag.
+// Single home for shared renderer state: settings/theme/mods mirrored at assignment;
+// skipAnimation is the intro-skip flag.
 // eslint-disable-next-line no-restricted-syntax -- the edexState home itself
 window.edexState = window.edexState || { skipAnimation: false };
 
-// Disable eval()
-// (Upstream also assigned global.eval, but the sandboxed renderer has
-// no Node `global` — that assignment threw ReferenceError at load and
-// killed this whole file before boot() ran. window.eval is the only
-// eval in this context.)
+// Disable eval(). (Upstream also assigned global.eval, but the sandboxed renderer has no Node
+// `global` — that threw at load and killed this file before boot(). window.eval is the only one.)
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
 window.eval = function () {
     throw new Error("eval() is disabled for security reasons.");
@@ -180,21 +171,34 @@ window._purifyCSS = (str: unknown): string => {
     if (typeof str !== "string") {
         str = (str as { toString: () => string }).toString();
     }
-    // Theme CSS is a user-installed customization feature, but it must
-    // not break out of the <style> element or pull remote resources.
-    // Repeat until stable: one pass can re-form a removed token from
-    // the halves around it ("<st<styleyle" -> "<style").
-    // No "<" survives at all: CSS has no "<" token outside strings,
-    // and without it no </style> breakout can be re-formed.
+    // Theme CSS must not break out of <style> or pull remote resources. Repeat until stable: one
+    // pass can re-form a removed token from its halves ("<st<styleyle" -> "<style"). No "<"
+    // survives: CSS has no "<" outside strings, and without it no </style> breakout re-forms.
+    // Keywords match through CSS escapes (u\72l(, @\69mport, \75 rl() are the same tokens to
+    // the CSS parser): each letter may be literal, backslash-escaped, or a hex escape with its
+    // optional whitespace terminator.
+    const keyword = (word: string): string =>
+        [...word]
+            .map((ch) => {
+                const hex = ch.codePointAt(0)!.toString(16);
+                return `(?:${ch}|\\\\${ch}|\\\\0{0,4}${hex}(?:\\r\\n|[ \\t\\n\\r\\f])?)`;
+            })
+            .join("");
+    const importRule = new RegExp(`@${keyword("import")}(?:[^;]*;|[^;{}]*$)`, "gi");
+    const urlFn = new RegExp(`${keyword("url")}\\s*\\([^)]*\\)`, "gi");
+    const imageSetFn = new RegExp(`${keyword("image-set")}\\s*\\([^)]*\\)`, "gi");
+    const expressionFn = new RegExp(`${keyword("expression")}\\s*\\([^)]*\\)`, "gi");
+    const javascriptScheme = new RegExp(`${keyword("javascript")}\\s*:`, "gi");
     let purified = (str as string).replace(/</g, "");
     let previous: string;
     do {
         previous = purified;
         purified = purified
-            .replace(/@import[^;]+;/gi, "")
-            .replace(/url\s*\([^)]*\)/gi, "")
-            .replace(/expression\s*\([^)]*\)/gi, "")
-            .replace(/javascript\s*:/gi, "");
+            .replace(importRule, "")
+            .replace(urlFn, "")
+            .replace(imageSetFn, "")
+            .replace(expressionFn, "")
+            .replace(javascriptScheme, "");
     } while (purified !== previous);
     return purified;
 };
@@ -230,10 +234,8 @@ export const _delay = (ms: number): Promise<void> => {
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
 window._delay = _delay;
 
-// Boot timing honesty: report the real first contentful
-// paint; main's did-finish-load stamp is "frontend loaded", which is
-// neither first paint nor terminal-visible. Main stamps arrival on
-// its process.uptime origin; performance.now() rides along.
+// Report the real first contentful paint; main's did-finish-load is "frontend loaded", neither
+// first paint nor terminal-visible. Main stamps arrival on process.uptime; performance.now rides.
 try {
     new PerformanceObserver((list) => {
         for (const entry of list.getEntries()) {
@@ -255,23 +257,16 @@ window.onerror = (msg: string | Event, path?: string, line?: number, col?: numbe
     bootScreen.append(document.createTextNode(`==> at ${path}  ${line}:${col}`));
 };
 
-// Bridge bootstrap: config, paths and app info come from main
-// via window.edex (edexAdapter); nothing in the renderer requires
-// Node anymore. window.settings / window.shortcuts /
-// window.lastWindowState are plain in-memory copies, loaded in
-// boot() and persisted via the bridge.
-// Assigned in boot() before any use; the null initial values are
-// the classic script's, kept so pre-boot reads fail identically.
+// Bridge bootstrap: config/paths/app info from main via window.edex; nothing requires Node.
+// settings/shortcuts/lastWindowState are in-memory copies loaded in boot(), persisted via
+// bridge. Null initials are the classic script's, so pre-boot reads fail identically.
 export const runtime: { paths: EdexPaths; appInfo: EdexAppInfo } = {
     paths: null as unknown as EdexPaths,
     appInfo: null as unknown as EdexAppInfo,
 };
 
-// Any key/click while the intro/initUI animation runs skips the
-// remaining animation (delays resolve immediately, boot log jumps
-// to the title screen) and lands on the identical final UI.
-// Removed once the terminal is revealed + focused, so normal
-// typing/clicking afterwards is untouched.
+// Any key/click during intro/initUI skips remaining animation (delays resolve, boot log jumps
+// to title) landing on identical final UI. Removed once terminal is revealed+focused.
 export function installIntroSkip(): void {
     const skip = () => {
         window.edexState.skipAnimation = true;

@@ -4,11 +4,8 @@ declare global {
     }
 }
 
-// Systeminformation proxy: panel polls answer from main-pushed
-// values, falling back to IPC invoke. Split out of _renderer.js;
-// loaded before it; initSystemInformationProxy is published on
-// window below until _renderer.js imports this module.
-// A proxy function used to add multithreading to systeminformation calls - see backend process manager @ _multithread.js
+// Systeminformation proxy: panel polls answer from main-pushed values, falling back to IPC
+// invoke. boot.ts imports initSystemInformationProxy; also published on window for compat.
 const SI_FALLBACKS: Record<string, () => unknown> = {
     processes: () => ({ list: [], all: 0, running: 0, blocked: 0, sleeping: 0, unknown: 0 }),
     processesTop: () => ({ list: [], all: 0 }),
@@ -17,6 +14,7 @@ const SI_FALLBACKS: Record<string, () => unknown> = {
     mem: () => ({ total: 0, free: 0, used: 0, active: 0, available: 0, swapused: 0, swaptotal: 0 }),
     networkInterfaces: () => [{ iface: "", operstate: "down", internal: true, ip4: "", mac: "" }],
     blockDevices: () => [],
+    fsSize: () => [],
     networkConnections: () => [],
     battery: () => ({}),
     cpu: () => ({ manufacturer: "", brand: "", cores: 0, physicalCores: 0, speed: 0 }),
@@ -42,12 +40,9 @@ const SI_PROXY_TTL_MS: Record<string, number> = {
 };
 export function initSystemInformationProxy(): void {
     const proxyCache = new Map<string, { expires: number; promise: Promise<unknown> }>();
-    // Aggregated polling: main pushes changed values
-    // on a schedule while visible; panel polls answer from here
-    // with no IPC invoke. A pushed value expires after
-    // max(3x its interval, 45s) — main heartbeats unchanged values
-    // every 30s, so expiry means the poller is actually gone and
-    // the invoke fallback below takes over.
+    // Aggregated polling: main pushes changed values while visible; polls answer here, no IPC.
+    // Pushed value expires after max(3x interval, 45s) — main heartbeats unchanged every 30s, so
+    // expiry means the poller is gone and invoke fallback takes over.
     const pushedValues = new Map<string, { value: unknown; expires: number }>();
     let pushedIface: string | null = null;
     window.edex.sysinfo.onUpdate((updates: Record<string, { value: unknown; intervalMs: number }>) => {
@@ -85,10 +80,8 @@ export function initSystemInformationProxy(): void {
                         ? (args[args.length - 1] as (value: unknown) => void)
                         : null;
                 const callArgs = callback ? args.slice(0, -1) : args;
-                // Pushed value first: no invoke.
-                // networkStats is keyed by interface; a new
-                // iface is reported to main and this call falls
-                // through to invoke while the poller catches up.
+                // Pushed value first, no invoke. networkStats is iface-keyed; a new iface is reported to main
+                // and this call falls through to invoke while the poller catches up.
                 if (prop === "networkStats" && typeof callArgs[0] === "string" && callArgs[0] !== pushedIface) {
                     pushedIface = callArgs[0];
                     window.edex.sysinfo.setIface(pushedIface);
@@ -117,14 +110,9 @@ export function initSystemInformationProxy(): void {
                         return res;
                     })
                     .catch((err: Error) => {
-                        // Worker timeout/exit rejects: panels must keep
-                        // polling with a shape-safe fallback
-                        // instead of freezing on an unhandled
-                        // rejection. The fallback must not stay
-                        // cached: cpu's TTL is 1h, so one transient
-                        // timeout at startup otherwise pins
-                        // cores: 0 (and a broken CPU panel) for the
-                        // whole session.
+                        // Worker timeout/exit rejects: panels keep polling with a shape-safe fallback instead of
+                        // freezing on unhandled rejection. Fallback must not stay cached: cpu TTL is 1h, so one
+                        // transient startup timeout otherwise pins cores: 0 (broken CPU panel) all session.
                         console.warn(`sysinfo ${String(prop)} failed:`, err.message);
                         if (cacheKey && proxyCache.get(cacheKey)?.promise === promise) {
                             proxyCache.delete(cacheKey);

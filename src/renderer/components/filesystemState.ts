@@ -1,25 +1,17 @@
-// Filesystem display state/logic, ported 1:1 from
-// classes/filesystem.class.ts for the Svelte component in
-// Filesystem.svelte. The component owns only the static skeleton
-// (section/h3/#fs_disp_container/#fs_space_bar); rows stay
-// imperative on purpose:
-// - planRowDiff keyed reuse: an identical listing must touch no
-//   DOM (scroll/hover survive watcher refreshes), which a reactive
-//   {#each} re-render cannot guarantee;
-// - the reveal is a sequential await loop (30ms + folder sound
-//   per new row, capped at 40) toggling .animationWait, with a
-//   render token aborting superseded renders mid-reveal;
-// - row content is icon SVG injected via innerHTML with escaped
-//   name/type/size/date, byte-identical to the class version.
-// Public API matches the class instance _renderer/fuzzyFinder
-// used: cwd, dirpath, followTab(), toggleListview(),
-// toggleHidedotfiles() (plus readFS/readDevices/openFile/openMedia).
-import { flushSync, mount } from "svelte";
+// Filesystem display state, ported 1:1 from filesystem.class.ts; component owns only the static
+// skeleton, rows stay imperative: planRowDiff keyed reuse (identical listing touches no DOM,
+// scroll/hover survive refreshes — reactive {#each} cannot guarantee), sequential reveal loop
+// (30ms + sound per new row, cap 40, render token aborts superseded renders), icon SVG via
+// innerHTML with escaped fields, byte-identical to the class. API matches the class instance.
+import { flushSync, mount, unmount } from "svelte";
 import { planRowDiff } from "../../lib/fsRowDiff.js";
 import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
 import { formatDiskSize } from "../../lib/formatBytes.js";
-import { quoteShellArg } from "../../lib/shellQuote.js";
+import { cdShellCommand, quoteShellArg, relativeCdCommand } from "../../lib/shellQuote.js";
+import { ICON_CACHE_MAX, pruneIconCache } from "../../lib/fileIcons.js";
+import { isAbsoluteMountPath, longestMountMatch } from "../../lib/diskMount.js";
 import { Modal } from "./modalApi.js";
+import { FS_ENTRY_KIND } from "../../shared/rpcSchema.js";
 // DocReader/MediaPlayer are dynamic-imported at open time
 // (modal-only surfaces; keeps pdf/media UI out of the boot bundle).
 
@@ -47,14 +39,104 @@ type FsRow = {
     html: string;
     className: string;
     action: string;
-    innerHTML: string;
+    // Inner HTML built lazily from these fields (shared builder
+    // below, no per-row closure): only create/changed rows (or
+    // mid-reveal leftovers) set innerHTML, so an identical listing
+    // must not pay for 20000 closures or icon-SVG markup.
+    icon: Icon;
+    name: string;
+    type: string;
+    size: number | string | undefined;
+    lastAccessed: number | string | undefined;
     blockIndex: number;
 };
 
-// file-icons.json is 3.1MB in main: the renderer never receives
-// the whole object. It fetches the fixed UI icons once (shared
-// promise across instances) and, per listing, only the icon
-// objects matchIcons named that it does not already hold.
+// Reused across listings: constructing Intl objects per entry
+// (date) / per comparison (name sort) dominated large dirs.
+// Defaults match the old toLocaleString()/localeCompare() calls.
+const NAME_COLLATOR = new Intl.Collator();
+const DATE_FORMAT = new Intl.DateTimeFormat();
+
+function buildRowInnerHTML(
+    row: FsRow,
+    iconcolor: string,
+    formatBytes: (bytes: number, decimals?: number) => string
+): string {
+    return `<svg viewBox="0 0 ${row.icon.width} ${row.icon.height}" fill="${iconcolor}">
+                                ${row.icon.svg}
+                            </svg>
+                            <h3>${window._escapeHtml(row.name)}</h3>
+                            <h4>${window._escapeHtml(row.type)}</h4>
+                            <h4>${window._escapeHtml(typeof row.size === "number" ? formatBytes(row.size) : "--")}</h4>
+                            <h4>${window._escapeHtml(typeof row.lastAccessed === "number" ? DATE_FORMAT.format(row.lastAccessed) : "--")}</h4>`;
+}
+
+// Frame yield for sliced DOM work (20000-row listings): rAF so
+// slices land between paints, timer fallback where rAF is absent.
+const nextFrame = (): Promise<void> =>
+    new Promise((resolve) => {
+        if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
+        else setTimeout(resolve, 0);
+    });
+
+const ENTRY_ORDERING: Record<string, number> = { dir: 0, symlink: 1, file: 2, other: 3 };
+
+// Category-then-name sort, frame-sliced past 4096 entries: a sync
+// Intl.Collator sort of 20000 blocked the renderer ~25ms (measured);
+// sorted 2048-runs merged pairwise on the same 8ms budget cap the
+// block at one slice, order identical (stable, left run wins ties).
+async function sortEntriesSliced(entries: FsEntry[]): Promise<FsEntry[]> {
+    const compare = (a: FsEntry, b: FsEntry): number =>
+        ENTRY_ORDERING[a.category as string]! - ENTRY_ORDERING[b.category as string]! ||
+        NAME_COLLATOR.compare(a.name, b.name);
+    if (entries.length <= 4096) {
+        entries.sort(compare);
+        return entries;
+    }
+    let sliceStart = performance.now();
+    const maybeYield = async (): Promise<void> => {
+        if (performance.now() - sliceStart < 8) return;
+        await nextFrame();
+        sliceStart = performance.now();
+    };
+    let runs: FsEntry[][] = [];
+    for (let i = 0; i < entries.length; i += 2048) {
+        const run = entries.slice(i, i + 2048);
+        run.sort(compare);
+        runs.push(run);
+        await maybeYield();
+    }
+    while (runs.length > 1) {
+        const next: FsEntry[][] = [];
+        for (let i = 0; i < runs.length; i += 2) {
+            const left = runs[i] as FsEntry[];
+            const right = runs[i + 1];
+            if (!right) {
+                next.push(left);
+                continue;
+            }
+            const out = new Array<FsEntry>(left.length + right.length);
+            let x = 0;
+            let y = 0;
+            let k = 0;
+            while (x < left.length && y < right.length) {
+                out[k++] =
+                    compare(left[x] as FsEntry, right[y] as FsEntry) <= 0
+                        ? (left[x++] as FsEntry)
+                        : (right[y++] as FsEntry);
+                if (k % 512 === 0) await maybeYield();
+            }
+            while (x < left.length) out[k++] = left[x++] as FsEntry;
+            while (y < right.length) out[k++] = right[y++] as FsEntry;
+            next.push(out);
+        }
+        runs = next;
+    }
+    return runs[0] as FsEntry[];
+}
+
+// file-icons.json is 3.1MB in main; renderer never receives it whole. Fixed UI icons fetched once
+// (shared promise), per listing only the icon objects matchIcons named that it does not hold.
 let sharedFixedIconsPromise: Promise<Record<string, Icon>> | null = null;
 const FIXED_ICON_NAMES = [
     "showDisks",
@@ -79,55 +161,46 @@ const FIXED_ICON_NAMES = [
 ];
 
 export class FilesystemState {
-    declare container: HTMLElement;
-    declare spaceBarEl: HTMLElement;
-    declare cwd: FsEntry[];
-    declare cwd_path: string | null;
-    declare iconcolor: string;
-    declare _formatBytes: (bytes: number, decimals?: number) => string;
-    declare icons: Record<string, Icon> | null;
-    declare _ensureIcons: () => Promise<void>;
-    declare edexIcons: Record<string, Icon>;
-    declare filesContainer: HTMLElement;
-    declare space_bar: { text: HTMLElement; bar: HTMLProgressElement };
-    declare fsBlock: FsBlock | null;
-    declare dirpath: string;
-    declare failed: boolean;
-    declare _noTracking: boolean;
-    declare _runNextTick: boolean;
-    declare _reading: boolean;
-    declare _isDiskView: boolean;
-    declare _renderedList: FsEntry[];
-    declare _rowEls: Map<string, HTMLElement>;
-    declare _rowSigs: Map<string, string>;
-    declare _renderToken: number;
-    declare _iconNamesCache: { key: string | null; names: string[] | null };
-    declare _timer: PollHandle;
-    declare _deferred: boolean;
-    declare _started: boolean;
-    declare _unsubscribeFsChanged: (() => void) | null;
-    declare _onFilesClick: (e: Event) => void;
-    declare _onSpaceBarClick: () => void;
-    declare _subscribeAndPoll: () => void;
-    declare setFailedState: () => void;
-    declare followTab: () => boolean | undefined;
-    declare watchFS: (dir: string) => void;
-    declare _handleFsClick: (blockIndex: number, action: string | undefined) => Promise<void>;
-    declare _dispatchFsClick: (entry: FsEntry, action: string | undefined, blockIndex: number) => Promise<void>;
-    declare toggleHidedotfiles: () => void;
-    declare toggleListview: () => void;
-    declare readFS: (dir: string) => Promise<boolean | undefined>;
-    declare readDevices: () => Promise<boolean | undefined>;
-    declare render: (originBlockList: FsEntry[], isDiskView?: boolean) => Promise<boolean | undefined>;
-    declare reCalculateDiskUsage: (path: string) => Promise<void>;
-    declare renderDiskUsage: (fsBlock: FsBlock | null) => Promise<void>;
-    declare openFile: (name: number | string) => Promise<void>;
-    declare openMedia: (name: number | string, path?: string, type?: string) => Promise<void>;
+    container!: HTMLElement;
+    spaceBarEl!: HTMLElement;
+    cwd: FsEntry[] = [];
+    cwd_path: string | null = null;
+    iconcolor!: string;
+    private _formatBytes: (bytes: number, decimals?: number) => string = formatDiskSize;
+    icons: Record<string, Icon> | null = null;
+    edexIcons!: Record<string, Icon>;
+    filesContainer!: HTMLElement;
+    space_bar!: { text: HTMLElement; bar: HTMLProgressElement };
+    fsBlock: FsBlock | null = null;
+    dirpath = "";
+    failed = false;
+    private _noTracking = false;
+    private _runNextTick = false;
+    private _reading = false;
+    private _pendingReadDir: string | null = null;
+    private _diskUsageToken = 0;
+    private _isDiskView = false;
+    private _renderedList: FsEntry[] = [];
+    private _rowEls = new Map<string, HTMLElement>();
+    private _rowSigs = new Map<string, string>();
+    private _renderToken = 0;
+    private _readToken = 0;
+    // Rows placed with animationWait not yet revealed (a superseded
+    // render can leave some): JS-side so the identical-listing early
+    // return needs no querySelector scan to know reveal is pending.
+    private _pendingReveal = false;
+    private _detachedRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    private _iconNamesCache: { names: string[] | null; iconNames: string[] | null } = {
+        names: null,
+        iconNames: null,
+    };
+    private _timer!: PollHandle;
+    private _deferred = false;
+    private _started = false;
+    private _unsubscribeFsChanged: (() => void) | null = null;
 
-    // refs: elements rendered by Filesystem.svelte. deferred=true
-    // mounts the skeleton early (buildShell) but postpones the
-    // watcher subscription, 1s tick, followTab and initial listing
-    // until start() at the old FilesystemDisplay construction point.
+    // refs: Filesystem.svelte elements. deferred=true mounts the skeleton early (buildShell) but
+    // postpones watcher/1s tick/followTab/initial listing until start() at the old construction point.
     attach(
         refs: {
             container: HTMLElement;
@@ -148,24 +221,10 @@ export class FilesystemState {
         this.cwd = [];
         this.cwd_path = null;
         this.iconcolor = `rgb(${window.theme.r}, ${window.theme.g}, ${window.theme.b})`;
-        this._formatBytes = formatDiskSize;
         // File icons (file-icons.json) and the icon matcher live in main
         // now (edex.assets); loaded lazily and cached — render() is
         // async, so the first render awaits them deterministically.
         this.icons = null;
-        this._ensureIcons = async () => {
-            if (!this.icons) {
-                if (!sharedFixedIconsPromise) {
-                    sharedFixedIconsPromise = window.edex.assets.getIcons(FIXED_ICON_NAMES).catch((err: unknown) => {
-                        sharedFixedIconsPromise = null;
-                        throw err;
-                    });
-                }
-                // Copy: per-listing icons merge into this.icons,
-                // and instances must not share that mutation.
-                this.icons = { ...(await sharedFixedIconsPromise) };
-            }
-        };
         this.edexIcons = {
             theme: {
                 width: 24,
@@ -200,8 +259,10 @@ export class FilesystemState {
         this._noTracking = false;
         this._runNextTick = false;
         this._reading = false;
+        this._pendingReadDir = null;
+        this._diskUsageToken = 0;
         this._isDiskView = false;
-        // The list render() last displayed (a clone of this.cwd, or the
+        // The list render() last displayed (this.cwd, or the
         // devices array in disk view) — the delegated click listener
         // below reads path/name from it by index.
         this._renderedList = [];
@@ -210,217 +271,311 @@ export class FilesystemState {
         this._rowEls = new Map();
         this._rowSigs = new Map();
         this._renderToken = 0;
-        this._iconNamesCache = { key: null, names: null };
+        this._readToken = 0;
+        this._pendingReveal = false;
+        this._detachedRetryTimer = null;
+        this._iconNamesCache = { names: null, iconNames: null };
 
-        // One delegated click listener for the file blocks (no onclick
-        // code strings — the renderer has no eval after the bridge flip):
-        // each block carries data-fs-index + data-fs-action, set in
-        // render(). The space bar re-renders the file list in disk view.
-        this._onFilesClick = (e: Event) => {
-            const block = (e.target as HTMLElement).closest("[data-fs-index]") as HTMLElement | null;
-            if (!block) return;
-            this._handleFsClick(Number(block.dataset.fsIndex), block.dataset.fsAction);
-        };
+        // One delegated click listener (no onclick strings; no eval after the bridge flip): blocks carry
+        // data-fs-index + data-fs-action from render(). Space bar re-renders the list in disk view.
         this.filesContainer.addEventListener("click", this._onFilesClick);
-        this._onSpaceBarClick = () => {
-            if (this._isDiskView) this.render(this.cwd);
-        };
         this.spaceBarEl.addEventListener("click", this._onSpaceBarClick);
-        // Directory watcher lives in main (edex.fs.watchDir); changes
-        // arrive here and set the 1-second refresh flag, as before.
-        // Deferred until start() when the component mounts early
-        // (buildShell time) so no listing/sound happens during intro.
-        this._subscribeAndPoll = () => {
-            this._unsubscribeFsChanged = window.edex.fs.onFsChanged((eventType: string) => {
-                if (eventType !== "change") {
-                    // #758 - Don't refresh file view if only file contents have changed.
-                    this._runNextTick = true;
-                }
-            });
-
-            this._timer = pollWhileVisible(() => {
-                if (document.hidden) return;
-                if (this._runNextTick === true) {
-                    this._runNextTick = false;
-                    this.readFS(this.dirpath);
-                }
-            }, 1000);
-        };
+        // Skip/nointro: the first listing can beat main's 1500ms
+        // warm-up (fileIconsLoader) and pay matcher require +
+        // icons parse (~35ms) on the listing path. Fire both
+        // loads now, unawaited, so they overlap initUI's remaining
+        // keyboard/terminal work instead of delaying startup;
+        // render() awaits the same cached loads. An empty
+        // matchIcons still loads the matcher in main. Failure is
+        // swallowed here: render() retries exactly as before.
+        // (Skip after attach needs no path: the intro already
+        // outlasted the warm-up by then.)
+        if (
+            (window.edexState && window.edexState.skipAnimation) ||
+            window.settings.nointro ||
+            window.settings.nointroOverride
+        ) {
+            this._ensureIcons().catch(() => {});
+            window.edex.assets.matchIcons([]).catch(() => {});
+        }
         if (!this._deferred) this._subscribeAndPoll();
+        if (!this._deferred) this.followTab();
+        // Start indexing beginning CWD (#365), except hot-reloading, which this can mess up (#392).
+        if (
+            !this._deferred &&
+            ((window.performance.getEntriesByType("navigation")[0] || {}) as { type?: string }).type !== "reload"
+        ) {
+            this.readFS((window.term[window.currentTerm]!.cwd || window.settings.cwd) as string);
+        }
+    }
 
-        this.setFailedState = () => {
-            this.failed = true;
-            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-            this.container.innerHTML = `
-            <h3 class="title"><p>FILESYSTEM</p><p id="fs_disp_title_dir">EXECUTION FAILED</p></h3>
-            <h2 id="fs_disp_error">CANNOT ACCESS CURRENT WORKING DIRECTORY</h2>`;
-        };
+    private async _ensureIcons(): Promise<void> {
+        if (!this.icons) {
+            if (!sharedFixedIconsPromise) {
+                sharedFixedIconsPromise = window.edex.assets.getIcons(FIXED_ICON_NAMES).catch((err: unknown) => {
+                    sharedFixedIconsPromise = null;
+                    throw err;
+                });
+            }
+            // Copy: per-listing icons merge into this.icons,
+            // and instances must not share that mutation.
+            this.icons = { ...(await sharedFixedIconsPromise) };
+        }
+    }
 
-        this.followTab = () => {
-            // Don't follow tabs when running in detached mode, see #432
+    // Undo the failed-state chrome below (space bar, title,
+    // container display) on recovery. Title-dir text itself
+    // is repainted by render()/readFS right after.
+    private _clearFailedState(): void {
+        if (this.failed) this.filesContainer.replaceChildren();
+        this.failed = false;
+        // Recovered: the detached-mode retry scheduled at
+        // failure time must not fire a stray readFS later.
+        if (this._detachedRetryTimer) clearTimeout(this._detachedRetryTimer);
+        this._detachedRetryTimer = null;
+        this.spaceBarEl.style.display = "";
+        this.filesContainer.style.display = "";
+        const title = document.querySelector("section#filesystem > h3.title > p:first-of-type");
+        if (title) {
+            title.textContent = this._noTracking
+                ? "FILESYSTEM - TRACKING FAILED, RUNNING DETACHED FROM TTY"
+                : "FILESYSTEM";
+        }
+    }
+
+    private _onFilesClick = (e: Event): void => {
+        const block = (e.target as HTMLElement).closest("[data-fs-index]") as HTMLElement | null;
+        if (!block) return;
+        this._handleFsClick(Number(block.dataset.fsIndex), block.dataset.fsAction);
+    };
+
+    private _onSpaceBarClick = (): void => {
+        if (this._isDiskView) this.render(this.cwd);
+    };
+
+    // Watcher lives in main (edex.fs.watchDir); changes set the 1s refresh flag. Deferred until
+    // start() when mounted early, so no listing/sound happens during intro.
+    private _subscribeAndPoll(): void {
+        this._unsubscribeFsChanged = window.edex.fs.onFsChanged((eventType: string) => {
+            if (eventType !== "change") {
+                // #758 - Don't refresh file view if only file contents have changed.
+                this._runNextTick = true;
+            }
+        });
+
+        this._timer = pollWhileVisible(() => {
+            if (document.hidden) return;
+            if (this._runNextTick === true) {
+                this._runNextTick = false;
+                this.readFS(this.dirpath);
+            }
+        }, 1000);
+    }
+
+    setFailedState(): void {
+        this.failed = true;
+        // Invalidate in-flight renders/reads: a pre-failure render must not paint over the error, and a
+        // stale readDevices/readFS completion must not clear the failure it predates.
+        this._renderToken++;
+        this._readToken++;
+        // Keep the skeleton (title/files/space-bar + refs) intact: replacing container.innerHTML
+        // destroyed it, so no later readFS could recover. Only title-dir + file list show the failure.
+        const titleDir = document.getElementById("fs_disp_title_dir");
+        if (titleDir) titleDir.innerText = "EXECUTION FAILED";
+        const title = document.querySelector("section#filesystem > h3.title > p:first-of-type");
+        if (title) title.textContent = "FILESYSTEM";
+        this._rowEls.clear();
+        this._rowSigs.clear();
+        this._renderedList = [];
+        this._pendingReveal = false;
+        this.filesContainer.setAttribute("class", "");
+        // Old layout: full-width error block (h2 padding-top:12vh), no space bar. In the grid container
+        // it would clip into one 8.5vh cell, so container goes block and the h2 un-clips inline (CSS
+        // untouched), shifted back by the container's top:1.5vh/left:0.35vw to the old centred spot
+        // (width:auto = 43vw section width); cursor/row blink cancelled inline too. Recovery drops the
+        // h2 and _clearFailedState undoes the rest.
+        this.filesContainer.style.display = "block";
+        this.spaceBarEl.style.display = "none";
+        // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
+        this.filesContainer.innerHTML =
+            `<h2 id="fs_disp_error" style="display:block;width:auto;height:auto;overflow:visible;` +
+            `position:relative;top:-1.5vh;left:-0.35vw;cursor:default;animation-name:none;">` +
+            `CANNOT ACCESS CURRENT WORKING DIRECTORY</h2>`;
+    }
+
+    followTab(): boolean | undefined {
+        // Don't follow tabs when running in detached mode, see #432
+        if (this._noTracking) return false;
+
+        const num = window.currentTerm;
+
+        window.term[num]!.oncwdchange = (cwd: string | null) => {
+            // See #501
             if (this._noTracking) return false;
 
-            const num = window.currentTerm;
-
-            window.term[num]!.oncwdchange = (cwd: string | null) => {
-                // See #501
-                if (this._noTracking) return false;
-
-                if (cwd && cwd !== this.cwd_path && window.currentTerm === num) {
-                    this.cwd_path = cwd;
-                    if (cwd.startsWith("FALLBACK |-- ")) {
-                        this.readFS(cwd.slice(13));
-                        this._noTracking = true;
-                        window.edex.fs.unwatch();
-                    } else {
-                        this.readFS(cwd);
-                        this.watchFS(cwd);
-                    }
-                }
-            };
-        };
-        if (!this._deferred) this.followTab();
-
-        // Main replaces any previous watcher when watching a new dir.
-        this.watchFS = (dir: string) => {
-            window.edex.fs.watchDir(dir);
-        };
-
-        // Click dispatch for the file blocks (render() sets data-fs-action
-        // per entry; the Ctrl/Shift prefix behaviour from the old
-        // generated onclick strings lives here). showDisks and up have no
-        // Ctrl/Shift prefix, exactly as before.
-        this._handleFsClick = async (blockIndex: number, action: string | undefined) => {
-            const entry = this._renderedList[blockIndex];
-            if (!entry) return;
-            try {
-                await this._dispatchFsClick(entry, action, blockIndex);
-            } catch (err) {
-                // e.g. shellQuote refusing a control-char filename:
-                // no-op instead of typing keystrokes.
-                console.warn(err);
-            }
-        };
-
-        this._dispatchFsClick = async (entry: FsEntry, action: string | undefined, blockIndex: number) => {
-            if (action === "show-disks") {
-                this.readDevices();
-                return;
-            }
-            if (action === "up") {
-                if (this._noTracking) {
-                    this.readFS(await window.edex.fs.getParentDir(this.dirpath));
+            if (cwd && cwd !== this.cwd_path && window.currentTerm === num) {
+                this.cwd_path = cwd;
+                if (cwd.startsWith("FALLBACK |-- ")) {
+                    this.readFS(cwd.slice(13));
+                    this._noTracking = true;
+                    window.edex.fs.unwatch();
                 } else {
-                    window.term[window.currentTerm]!.writelr("cd ..");
+                    this.readFS(cwd);
+                    this.watchFS(cwd);
                 }
-                return;
-            }
-            if (window.keyboard.container.dataset.isCtrlOn === "true") {
-                await window.edex.shell.openPath(entry.path as string);
-                await window.edex.window.minimize();
-                return;
-            }
-            if (window.keyboard.container.dataset.isShiftOn === "true") {
-                window.term[window.currentTerm]!.write(
-                    quoteShellArg(entry.path as string, window.edexAppInfo.platform, window.settings.shell)
-                );
-                return;
-            }
-            switch (action) {
-                case "cd-dir":
-                    if (this._noTracking) {
-                        this.readFS(entry.path as string);
-                    } else {
-                        window.term[window.currentTerm]!.writelr(
-                            `cd ${quoteShellArg(entry.name, window.edexAppInfo.platform, window.settings.shell)}`
-                        );
-                    }
-                    break;
-                case "cd-disk":
-                    if (this._noTracking) {
-                        // Detached mode has no terminal cwd grant:
-                        // picking the mount in disk view asks main
-                        // to confirm the grant; on
-                        // cancel stay in disk view.
-                        try {
-                            await window.edex.fs.grantMount(entry.path as string);
-                        } catch {
-                            return;
-                        }
-                        this.readFS(entry.path as string);
-                    } else if (window.edexAppInfo.platform === "win32") {
-                        // Drive letter alone switches drives in cmd;
-                        // PowerShell needs Set-Location with a quoted path.
-                        window.term[window.currentTerm]!.writelr(
-                            /^[A-Za-z]:\\?$/.test(entry.path as string)
-                                ? (entry.path as string)
-                                : `cd ${quoteShellArg(entry.path as string, window.edexAppInfo.platform, window.settings.shell)}`
-                        );
-                    } else {
-                        window.term[window.currentTerm]!.writelr(
-                            `cd ${quoteShellArg(entry.path as string, window.edexAppInfo.platform, window.settings.shell)}`
-                        );
-                    }
-                    break;
-                case "write-path":
-                    window.term[window.currentTerm]!.write(
-                        quoteShellArg(entry.path as string, window.edexAppInfo.platform, window.settings.shell)
-                    );
-                    break;
-                case "open-file":
-                    this.openFile(blockIndex);
-                    break;
-                case "open-media":
-                    this.openMedia(blockIndex);
-                    break;
-                case "theme":
-                    window.themeChanger(entry.name.slice(0, -5));
-                    break;
-                case "kblayout":
-                    window.remakeKeyboard(entry.name.slice(0, -5));
-                    break;
-                case "settings":
-                    window.openSettings();
-                    break;
-                case "shortcuts":
-                    window.openShortcutsHelp();
-                    break;
-                default:
-                    // "none" (system entries): no action.
-                    break;
             }
         };
+    }
 
-        this.toggleHidedotfiles = () => {
-            if (window.settings.hideDotfiles) {
-                this.container.classList.remove("hideDotfiles");
-                window.settings.hideDotfiles = false;
-            } else {
-                this.container.classList.add("hideDotfiles");
-                window.settings.hideDotfiles = true;
-            }
-        };
+    // Main replaces any previous watcher when watching a new dir.
+    watchFS(dir: string): void {
+        window.edex.fs.watchDir(dir);
+    }
 
-        this.toggleListview = () => {
-            if (window.settings.fsListView) {
-                this.container.classList.remove("list-view");
-                window.settings.fsListView = false;
-            } else {
-                this.container.classList.add("list-view");
-                window.settings.fsListView = true;
-            }
-        };
+    // Click dispatch (render sets data-fs-action; Ctrl/Shift prefix behaviour from the old onclick
+    // strings lives here). showDisks/up have no prefix, exactly as before.
+    private async _handleFsClick(blockIndex: number, action: string | undefined): Promise<void> {
+        const entry = this._renderedList[blockIndex];
+        if (!entry) return;
+        try {
+            await this._dispatchFsClick(entry, action, blockIndex);
+        } catch (err) {
+            // e.g. shellQuote refusing a control-char filename:
+            // no-op instead of typing keystrokes.
+            console.warn(err);
+        }
+    }
 
-        this.readFS = async (dir: string) => {
-            if (this.failed === true || this._reading) return false;
-            this._reading = true;
-
-            (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText = this.dirpath;
-            this.filesContainer.setAttribute("class", "");
+    private async _dispatchFsClick(entry: FsEntry, action: string | undefined, blockIndex: number): Promise<void> {
+        // Quote for the shell main actually spawned (fallback/
+        // symlink/wrapper resolved), not raw settings.shell:
+        // the two differ exactly when quoting rules would too.
+        const quoteShell = window.edexAppInfo.resolvedShell ?? window.settings.shell;
+        if (action === "show-disks") {
+            this.readDevices();
+            return;
+        }
+        if (action === "up") {
             if (this._noTracking) {
-                (document.querySelector("section#filesystem > h3.title > p:first-of-type") as HTMLElement).innerText =
-                    "FILESYSTEM - TRACKING FAILED, RUNNING DETACHED FROM TTY";
+                this.readFS(await window.edex.fs.getParentDir(this.dirpath));
+            } else {
+                window.term[window.currentTerm]!.writelr("cd ..");
             }
+            return;
+        }
+        if (window.keyboard.container.dataset.isCtrlOn === "true") {
+            await window.edex.shell.openPath(entry.path as string);
+            await window.edex.window.minimize();
+            return;
+        }
+        if (window.keyboard.container.dataset.isShiftOn === "true") {
+            window.term[window.currentTerm]!.write(
+                quoteShellArg(entry.path as string, window.edexAppInfo.platform, quoteShell)
+            );
+            return;
+        }
+        switch (action) {
+            case "cd-dir":
+                if (this._noTracking) {
+                    this.readFS(entry.path as string);
+                } else {
+                    window.term[window.currentTerm]!.writelr(
+                        relativeCdCommand(entry.name, window.edexAppInfo.platform, quoteShell)
+                    );
+                }
+                break;
+            case "cd-disk":
+                if (this._noTracking) {
+                    // Detached mode has no terminal cwd grant: picking the mount asks main to confirm the grant;
+                    // on cancel stay in disk view.
+                    try {
+                        await window.edex.fs.grantMount(entry.path as string);
+                    } catch {
+                        return;
+                    }
+                    this.readFS(entry.path as string);
+                } else {
+                    // quoteShell is the resolved shell main
+                    // spawned, so cdShellCommand can branch on
+                    // cmd vs PowerShell for drive roots.
+                    window.term[window.currentTerm]!.writelr(
+                        cdShellCommand(entry.path as string, window.edexAppInfo.platform, quoteShell)
+                    );
+                }
+                break;
+            case "write-path":
+                window.term[window.currentTerm]!.write(
+                    quoteShellArg(entry.path as string, window.edexAppInfo.platform, quoteShell)
+                );
+                break;
+            case "open-file":
+                this.openFile(blockIndex);
+                break;
+            case "open-media":
+                this.openMedia(blockIndex);
+                break;
+            case "theme":
+                window.themeChanger(entry.name.slice(0, -5));
+                break;
+            case "kblayout":
+                window.remakeKeyboard(entry.name.slice(0, -5));
+                break;
+            case "settings":
+                window.openSettings();
+                break;
+            case "shortcuts":
+                window.openShortcutsHelp();
+                break;
+            default:
+                // "none" (system entries): no action.
+                break;
+        }
+    }
+
+    toggleHidedotfiles(): void {
+        if (window.settings.hideDotfiles) {
+            this.container.classList.remove("hideDotfiles");
+            window.settings.hideDotfiles = false;
+        } else {
+            this.container.classList.add("hideDotfiles");
+            window.settings.hideDotfiles = true;
+        }
+    }
+
+    toggleListview(): void {
+        if (window.settings.fsListView) {
+            this.container.classList.remove("list-view");
+            window.settings.fsListView = false;
+        } else {
+            this.container.classList.add("list-view");
+            window.settings.fsListView = true;
+        }
+    }
+
+    async readFS(dir: string): Promise<boolean | undefined> {
+        // No failed guard: a retry (cwd change, detached timer, disk pick) is how the panel recovers.
+        // A call during an in-flight read is not dropped: remember the latest dir and re-run for it
+        // when the current read finishes, so fast cd cd cannot leave the panel on the older dir.
+        if (this._reading) {
+            this._pendingReadDir = dir;
+            return false;
+        }
+        this._reading = true;
+        // Latest read wins: a readDevices (or failure) that
+        // starts after this read supersedes its completion.
+        const readToken = ++this._readToken;
+        try {
+            // While failed, keep the error chrome until this
+            // retry actually succeeds or fails again.
+            if (!this.failed) {
+                (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText = this.dirpath;
+                if (this._noTracking) {
+                    (
+                        document.querySelector("section#filesystem > h3.title > p:first-of-type") as HTMLElement
+                    ).innerText = "FILESYSTEM - TRACKING FAILED, RUNNING DETACHED FROM TTY";
+                }
+            }
+            this.filesContainer.setAttribute("class", "");
 
             if (window.edexAppInfo.platform === "win32" && dir.endsWith(":")) dir = dir + "\\";
             const tcwd = dir;
@@ -431,33 +586,53 @@ export class FilesystemState {
                 content = await window.edex.fs.listDir(tcwd);
             } catch (err) {
                 console.warn(err);
+                // Superseded while listing: the newer read (or
+                // its failure state) owns the panel now.
+                if (readToken !== this._readToken) return false;
+                this.setFailedState();
                 if (this._noTracking === true && this.dirpath) {
-                    // #262
-                    this.setFailedState();
-                    setTimeout(() => {
+                    // #262: retry once the detached cwd may be back;
+                    // readFS no longer refuses while failed.
+                    // Tracked so recovery cancels it (above).
+                    if (this._detachedRetryTimer) clearTimeout(this._detachedRetryTimer);
+                    this._detachedRetryTimer = setTimeout(() => {
+                        this._detachedRetryTimer = null;
                         this.readFS(this.dirpath);
                     }, 1000);
-                } else {
-                    this.setFailedState();
                 }
+                return false;
             }
+            if (readToken !== this._readToken) return false;
+            // Successful listing clears a previous failure (skeleton kept intact, render repaints). Drop the
+            // error node first: render only reconciles rows and would leave it behind.
+            this._clearFailedState();
 
             this.reCalculateDiskUsage(tcwd);
 
-            this.cwd = [];
+            // Local until sorted: the sliced sort yields, and a
+            // superseding read/failure must not find a half-built
+            // cwd (or be overwritten by this stale listing).
+            const entries: FsEntry[] = [];
 
             if (content) {
+                // listDir entries are direct children and carry no
+                // path on the wire; rebuild dirpath + name (disk
+                // view entries are built locally with mount paths
+                // and never pass through here).
+                const sep = window.edexAppInfo.platform === "win32" ? "\\" : "/";
+                const dirPrefix = tcwd.endsWith(sep) ? tcwd : tcwd + sep;
                 for (const entry of content) {
                     const file = entry.name;
                     const e: FsEntry = {
                         name: file,
-                        path: entry.path,
+                        path: entry.path ?? dirPrefix + file,
                         type: "other",
                         category: "other",
                         hidden: false,
                     };
 
-                    if (entry.lstatFailed) {
+                    const kind = entry.kind ?? 0;
+                    if (kind & FS_ENTRY_KIND.lstatFailed) {
                         // lstat failed (EPERM/EBUSY, ...): hidden system
                         // entry, exactly as the old fstat-undefined path.
                         e.type = "system";
@@ -465,7 +640,7 @@ export class FilesystemState {
                     } else {
                         e.lastAccessed = entry.mtimeMs;
 
-                        if (entry.isDirectory) {
+                        if (kind & FS_ENTRY_KIND.directory) {
                             e.category = "dir";
                             e.type = "dir";
                         }
@@ -474,12 +649,12 @@ export class FilesystemState {
                         if (e.category === "dir" && tcwd === window.edexPaths.userData && file === "keyboards")
                             e.type = "edex-kblayoutsDir";
 
-                        if (entry.isSymbolicLink) {
+                        if (kind & FS_ENTRY_KIND.symlink) {
                             e.category = "symlink";
                             e.type = "symlink";
                         }
 
-                        if (entry.isFile) {
+                        if (kind & FS_ENTRY_KIND.file) {
                             e.category = "file";
                             e.type = "file";
                             e.size = entry.size;
@@ -497,24 +672,13 @@ export class FilesystemState {
 
                     if (file.startsWith(".")) e.hidden = true;
 
-                    this.cwd.push(e);
+                    entries.push(e);
                 }
             }
 
-            if (this.failed) return false;
-
-            const ordering: Record<string, number> = {
-                dir: 0,
-                symlink: 1,
-                file: 2,
-                other: 3,
-            };
-
-            this.cwd.sort((a, b) => {
-                return (
-                    ordering[a.category as string]! - ordering[b.category as string]! || a.name.localeCompare(b.name)
-                );
-            });
+            const sorted = await sortEntriesSliced(entries);
+            if (readToken !== this._readToken) return false;
+            this.cwd = sorted;
 
             this.cwd.splice(0, 0, {
                 name: "Show disks",
@@ -529,489 +693,708 @@ export class FilesystemState {
             }
 
             this.dirpath = tcwd;
-            this.render(this.cwd);
+            // Fire-and-forget as before (reveal animation must not
+            // hold _reading), but a render failure is logged, not
+            // an unhandled rejection.
+            this.render(this.cwd).catch((err: unknown) => console.warn(err));
+        } finally {
             this._reading = false;
-        };
+            const pendingDir = this._pendingReadDir;
+            this._pendingReadDir = null;
+            if (pendingDir !== null) void this.readFS(pendingDir);
+        }
+    }
 
-        this.readDevices = async () => {
-            if (this.failed === true) return false;
-
+    async readDevices(): Promise<boolean | undefined> {
+        // Disk view is a recovery path out of failed state, so no failed guard. Serialized latest-wins
+        // with readFS/setFailedState via _readToken: a probe predating a newer read/failure must not
+        // clear/overwrite it; overlapping probes resolve in favour of the last started.
+        const readToken = ++this._readToken;
+        // Disk view is the latest intent: a read queued behind
+        // an in-flight readFS must not repaint over it.
+        this._pendingReadDir = null;
+        const devices: FsEntry[] = [];
+        try {
             const blocks = await window.si.blockDevices();
-            const devices: FsEntry[] = [];
+            const candidates: Array<{ block: (typeof blocks)[number]; mount: string }> = [];
             for (const block of blocks) {
-                if (await window.edex.fs.exists(block.mount)) {
-                    let type = block.type === "rom" ? "rom" : "disk";
-                    if (block.removable && block.type !== "rom") {
-                        type = "usb";
-                    }
-
-                    devices.push({
-                        name: block.label !== "" ? `${block.label} (${block.name})` : `${block.mount} (${block.name})`,
-                        type,
-                        path: block.mount,
-                    });
-                }
+                // si reports Windows drive mounts as "C:" (no backslash); normalize to drive root before the
+                // absolute check, or every Windows disk is filtered out.
+                const mount =
+                    window.edexAppInfo.platform === "win32" && /^[A-Za-z]:$/.test(block.mount)
+                        ? `${block.mount}\\`
+                        : block.mount;
+                // Unmounted devices report ""/relative mounts;
+                // offering one would send a non-absolute path
+                // to the bridge (and cd to nonsense).
+                if (!isAbsoluteMountPath(mount, window.edexAppInfo.platform)) continue;
+                candidates.push({ block, mount });
             }
-
-            this.render(devices, true);
-        };
-
-        this.render = async (originBlockList: FsEntry[], isDiskView?: boolean) => {
-            // Work on a clone of the blocklist to avoid altering fsDisp.cwd
-            const blockList = originBlockList.map((e) => ({ ...e }));
-
-            if (this.failed === true) return false;
-
-            // Overlapping renders (watcher + cd) must not interleave
-            // their DOM reconciliation/animation.
-            const token = ++this._renderToken;
-            await this._ensureIcons();
-            // One round-trip for all icon matches (main owns the
-            // matcher), skipped when the name list is unchanged.
-            const namesKey = blockList.map((e) => e.name).join("\0");
-            let iconNames: string[];
-            if (this._iconNamesCache.key === namesKey) {
-                iconNames = this._iconNamesCache.names as string[];
-            } else {
-                iconNames = await window.edex.assets.matchIcons(blockList.map((e) => e.name));
-                this._iconNamesCache = { key: namesKey, names: iconNames };
-            }
-            // Fetch only the matched icon objects not already held.
-            const missingIcons = [...new Set(iconNames.filter((n) => n && !(this.icons as Record<string, Icon>)[n]))];
-            if (missingIcons.length) {
-                Object.assign(this.icons as Record<string, Icon>, await window.edex.assets.getIcons(missingIcons));
-            }
-            if (token !== this._renderToken) return false;
-            this._isDiskView = !!isDiskView;
-            this._renderedList = blockList;
-
-            if (isDiskView) {
-                (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText =
-                    "Showing available block devices";
-                this.filesContainer.setAttribute("class", "disks");
-            } else {
-                (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText = this.dirpath;
-                this.filesContainer.setAttribute("class", "");
-            }
-            if (this._noTracking) {
-                (document.querySelector("section#filesystem > h3.title > p:first-of-type") as HTMLElement).innerText =
-                    "FILESYSTEM - TRACKING FAILED, RUNNING DETACHED FROM TTY";
-            }
-
-            const rows: FsRow[] = [];
-            blockList.forEach((e, blockIndex) => {
-                const hidden = e.hidden ? " hidden" : "";
-
-                // Click action for this entry, dispatched by the delegated
-                // listener in the constructor (_handleFsClick). This
-                // replaces the generated onclick code strings: the
-                // Ctrl/Shift prefix behaviour lives in _handleFsClick,
-                // and showDisks/up have no prefix, exactly as before.
-                let action: string;
-                if (e.type === "showDisks") {
-                    action = "show-disks";
-                } else if (e.type === "up") {
-                    action = "up";
-                } else if (e.type === "dir" || e.type.endsWith("Dir")) {
-                    action = "cd-dir";
-                } else if (e.type === "disk" || e.type === "rom" || e.type === "usb") {
-                    action = "cd-disk";
-                } else if (e.type === "file") {
-                    action = "open-file";
-                } else if (e.type === "system") {
-                    action = "none";
-                } else if (e.type === "edex-theme") {
-                    action = "theme";
-                } else if (e.type === "edex-kblayout") {
-                    action = "kblayout";
-                } else if (e.type === "edex-settings") {
-                    action = "settings";
-                } else if (e.type === "edex-shortcuts") {
-                    action = "shortcuts";
-                } else {
-                    action = "write-path";
+            // exists() probes in parallel (serial stacked up on many-disk machines). allSettled + stop at
+            // first rejection keeps the serial outcome exactly: earlier devices render, failure logged,
+            // later devices skipped.
+            const probes = await Promise.allSettled(candidates.map(({ mount }) => window.edex.fs.exists(mount)));
+            for (let i = 0; i < candidates.length; i++) {
+                const probe = probes[i] as PromiseSettledResult<boolean>;
+                if (probe.status === "rejected") throw probe.reason;
+                if (!probe.value) continue;
+                const { block, mount } = candidates[i] as (typeof candidates)[number];
+                let type = block.type === "rom" ? "rom" : "disk";
+                if (block.removable && block.type !== "rom") {
+                    type = "usb";
                 }
-
-                let icon: Icon;
-                let type = "";
-                switch (e.type) {
-                    case "showDisks":
-                        icon = (this.icons as Record<string, Icon>).showDisks as Icon;
-                        type = "--";
-                        e.category = "showDisks";
-                        break;
-                    case "up":
-                        icon = (this.icons as Record<string, Icon>).up as Icon;
-                        type = "--";
-                        e.category = "up";
-                        break;
-                    case "symlink":
-                        icon = (this.icons as Record<string, Icon>).symlink as Icon;
-                        break;
-                    case "disk":
-                        icon = (this.icons as Record<string, Icon>).disk as Icon;
-                        break;
-                    case "rom":
-                        icon = (this.icons as Record<string, Icon>).rom as Icon;
-                        break;
-                    case "usb":
-                        icon = (this.icons as Record<string, Icon>).usb as Icon;
-                        break;
-                    case "edex-theme":
-                        icon = this.edexIcons.theme as Icon;
-                        type = "eDEX-UI theme";
-                        break;
-                    case "edex-kblayout":
-                        icon = this.edexIcons.kblayout as Icon;
-                        type = "eDEX-UI keyboard layout";
-                        break;
-                    case "edex-settings":
-                    case "edex-shortcuts":
-                        icon = this.edexIcons.settings as Icon;
-                        type = "eDEX-UI config file";
-                        break;
-                    case "system":
-                        icon = this.edexIcons.settings as Icon;
-                        break;
-                    case "edex-themesDir":
-                        icon = this.edexIcons.themesDir as Icon;
-                        type = "eDEX-UI themes folder";
-                        break;
-                    case "edex-kblayoutsDir":
-                        icon = this.edexIcons.kblayoutsDir as Icon;
-                        type = "eDEX-UI keyboards folder";
-                        break;
-                    default: {
-                        const iconName = iconNames[blockIndex];
-                        icon = (this.icons as Record<string, Icon>)[iconName as string] as Icon;
-                        if (typeof icon === "undefined") {
-                            if (e.type === "file") icon = (this.icons as Record<string, Icon>).file as Icon;
-                            if (e.type === "dir") {
-                                icon = (this.icons as Record<string, Icon>).dir as Icon;
-                                type = "folder";
-                            }
-                            if (typeof icon === "undefined") icon = (this.icons as Record<string, Icon>).other as Icon;
-                        } else if (e.category !== "dir") {
-                            type = (iconName as string).replace("icon-", "");
-                        } else {
-                            type = "special folder";
-                        }
-                        break;
-                    }
-                }
-
-                if (type === "") type = e.type;
-                e.type = type;
-
-                // Handle displayable media
-                if (e.type === "video" || e.type === "audio" || e.type === "image") {
-                    this.cwd[blockIndex]!.type = e.type;
-                    action = "open-media";
-                }
-
-                if (typeof e.size === "number") {
-                    e.size = this._formatBytes(e.size);
-                } else {
-                    e.size = "--";
-                }
-                if (typeof e.lastAccessed === "number") {
-                    e.lastAccessed = new Date(e.lastAccessed).toLocaleString();
-                } else {
-                    e.lastAccessed = "--";
-                }
-
-                const safeTypeClass = String(e.type).replace(/[^A-Za-z0-9_-]/g, "-");
-                const className = `fs_disp_${safeTypeClass}${hidden}`;
-                const innerHTML = `<svg viewBox="0 0 ${icon.width} ${icon.height}" fill="${this.iconcolor}">
-                                    ${icon.svg}
-                                </svg>
-                                <h3>${window._escapeHtml(e.name)}</h3>
-                                <h4>${window._escapeHtml(type)}</h4>
-                                <h4>${window._escapeHtml(e.size)}</h4>
-                                <h4>${window._escapeHtml(e.lastAccessed)}</h4>`;
-                rows.push({
-                    // Identity across renders: action + path (name
-                    // for the path-less showDisks/up entries).
-                    // Signature is the field tuple, not the built
-                    // HTML (which embeds the whole icon SVG).
-                    key: `${action}:${e.path || e.name}`,
-                    html: [
-                        className,
-                        action,
-                        e.name,
-                        type,
-                        e.size,
-                        e.lastAccessed,
-                        iconNames[blockIndex] || "",
-                        this.iconcolor,
-                    ].join("\0"),
-                    className,
-                    action,
-                    innerHTML,
-                    blockIndex,
+                devices.push({
+                    name: block.label !== "" ? `${block.label} (${block.name})` : `${mount} (${block.name})`,
+                    type,
+                    path: mount,
                 });
-            });
-
-            // Row reuse/diff (lib/fsRowDiff.js): identical
-            // listing touches no DOM; a one-file change updates one
-            // row instead of rebuilding + re-animating the whole
-            // list. Unchanged rows keep their element (scroll and
-            // hover survive watcher refreshes).
-            const plan = planRowDiff(this._rowSigs, rows);
-            const animateKeys = new Set([...plan.create, ...plan.changed]);
-            // Identical listing: no DOM work — unless a superseded
-            // render left rows mid-reveal (animationWait), which
-            // this render must finish revealing.
-            const pendingReveal = this.filesContainer.querySelector(".animationWait");
-            if (!animateKeys.size && !plan.remove.length && !pendingReveal && this.filesContainer.childNodes.length) {
-                return;
             }
-            for (const key of plan.remove) {
-                const el = this._rowEls.get(key);
-                if (el) el.remove();
+        } catch (err) {
+            // Disk view is the recovery path: a failed probe renders what was collected (possibly empty)
+            // instead of an unhandled rejection leaving the failed state on screen.
+            console.warn(err);
+        }
+
+        if (readToken !== this._readToken) return false;
+        this._clearFailedState();
+        this.render(devices, true).catch((err: unknown) => console.warn(err));
+    }
+
+    async render(blockList: FsEntry[], isDiskView?: boolean): Promise<boolean | undefined> {
+        // No clone: display type/category stay in locals below, so
+        // fsDisp.cwd entries are not altered (media type aside,
+        // which openMedia reads back off cwd).
+
+        if (this.failed === true) return false;
+
+        // Overlapping renders (watcher + cd) must not interleave
+        // their DOM reconciliation/animation.
+        const token = ++this._renderToken;
+        // Identical listing: field-compare against the last fully
+        // placed list and return before icon matching/fetching,
+        // title writes and rows/diff (the whole 20000-row cost) —
+        // unless a superseded render left the DOM incomplete or
+        // mid-reveal (_pendingReveal), which must finish below.
+        // Chrome already matches: same view kind, and identical
+        // entry paths mean the same dirpath title. Media entries
+        // compare equal across file<->image/video/audio: render
+        // stamps the media type onto cwd, a fresh listing carries
+        // "file" again for the same row.
+        const prevList = this._renderedList;
+        if (
+            this._isDiskView === !!isDiskView &&
+            prevList.length === blockList.length &&
+            this._rowSigs.size === blockList.length &&
+            this.filesContainer.childNodes.length === blockList.length &&
+            !this._pendingReveal &&
+            prevList.every((prev, i) => {
+                const next = blockList[i] as FsEntry;
+                const typeSame =
+                    prev.type === next.type ||
+                    (prev.type !== "file" &&
+                        next.type === "file" &&
+                        (prev.type === "image" || prev.type === "video" || prev.type === "audio"));
+                return (
+                    typeSame &&
+                    prev.name === next.name &&
+                    prev.path === next.path &&
+                    prev.category === next.category &&
+                    prev.hidden === next.hidden &&
+                    prev.size === next.size &&
+                    prev.lastAccessed === next.lastAccessed
+                );
+            })
+        ) {
+            this._renderedList = blockList;
+            return;
+        }
+        await this._ensureIcons();
+        // One round-trip for all icon matches (main owns the matcher), skipped when names unchanged.
+        // Cache key is the previous name array (length, then element compare, early exit): the old
+        // joined-string key allocated/copied every name per render (~0.2ms at 5000) just to compare.
+        const cachedNames = this._iconNamesCache.names;
+        let iconNames: string[];
+        if (
+            cachedNames !== null &&
+            cachedNames.length === blockList.length &&
+            cachedNames.every((name, i) => name === blockList[i]?.name)
+        ) {
+            iconNames = this._iconNamesCache.iconNames as string[];
+        } else {
+            const names = blockList.map((e) => e.name);
+            iconNames = await window.edex.assets.matchIcons(names);
+            // Superseded while matching: do not overwrite the newer
+            // render's icon-name cache with this stale listing's.
+            if (token !== this._renderToken || this.failed) return false;
+            this._iconNamesCache = { names, iconNames };
+        }
+        // Fetch only the matched icon objects not already held.
+        // Dedupe only the missing (usually none), not all 20000.
+        const missingIcons: string[] = [];
+        const seenMissing = new Set<string>();
+        for (const name of iconNames) {
+            if (name && !(this.icons as Record<string, Icon>)[name] && !seenMissing.has(name)) {
+                seenMissing.add(name);
+                missingIcons.push(name);
+            }
+        }
+        if (missingIcons.length) {
+            const fetchedIcons = await window.edex.assets.getIcons(missingIcons);
+            // Superseded while fetching: merging/pruning now could
+            // evict icons the newer listing just cached (prune keeps
+            // only this stale listing's names).
+            if (token !== this._renderToken || this.failed) return false;
+            Object.assign(this.icons as Record<string, Icon>, fetchedIcons);
+        }
+        // Bound retained icons (main's 256 cap): fixed UI icons
+        // and this listing's are never evicted, so display
+        // cannot lose an icon it is about to paint.
+        // Keep-set is a 20000-entry Set; build it only over cap.
+        if (Object.keys(this.icons as Record<string, Icon>).length > ICON_CACHE_MAX) {
+            pruneIconCache(this.icons as Record<string, Icon>, new Set([...FIXED_ICON_NAMES, ...iconNames]));
+        }
+        if (token !== this._renderToken || this.failed) return false;
+        // Painting a listing means not failed: undo failed-state chrome (hidden space bar, block
+        // container) fully even if recovery only cleared the flag.
+        this.spaceBarEl.style.display = "";
+        this.filesContainer.style.display = "";
+        this._isDiskView = !!isDiskView;
+        // _renderedList updates only once placement completes
+        // (below): assigning here let an identical re-render of a
+        // superseded, never-painted listing early-return over the
+        // older DOM still on screen.
+
+        if (isDiskView) {
+            (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText = "Showing available block devices";
+            this.filesContainer.setAttribute("class", "disks");
+        } else {
+            (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText = this.dirpath;
+            this.filesContainer.setAttribute("class", "");
+        }
+        (document.querySelector("section#filesystem > h3.title > p:first-of-type") as HTMLElement).innerText = this
+            ._noTracking
+            ? "FILESYSTEM - TRACKING FAILED, RUNNING DETACHED FROM TTY"
+            : "FILESYSTEM";
+
+        // Frame-sliced work (rows + DOM): creating/placing 20000
+        // rows sync froze the renderer for the whole listing.
+        // Order, diff and reveal cap unchanged; a superseded
+        // render (token moved) aborts mid-slice with _rowSigs
+        // untouched, so the next render re-plans against the last
+        // completed signatures and prunes the partial rows.
+        let sliceStart = performance.now();
+        let sinceCheck = 0;
+        const sliceYield = async (): Promise<boolean> => {
+            // Token first: awaiting this (even unresolved-frame)
+            // yields a microtask, so a newer render can supersede
+            // and finish inside the 8ms budget; a time-first check
+            // would then let this stale render paint over it.
+            if (token !== this._renderToken) return true;
+            if (performance.now() - sliceStart < 8) return false;
+            await nextFrame();
+            sliceStart = performance.now();
+            return token !== this._renderToken;
+        };
+        const rows: FsRow[] = new Array(blockList.length);
+        // Duplicate action:path rows (disk view: several devices on
+        // one mount) need distinct keys or row reuse collapses them
+        // into one element; later duplicates get an ordinal suffix.
+        const seenRowKeys = new Map<string, number>();
+        for (let blockIndex = 0; blockIndex < blockList.length; blockIndex++) {
+            const e = blockList[blockIndex] as FsEntry;
+            const hidden = e.hidden ? " hidden" : "";
+
+            // Click action dispatched by the delegated listener (_handleFsClick), replacing generated
+            // onclick strings; Ctrl/Shift prefix lives there, showDisks/up have none, as before.
+            let action: string;
+            if (e.type === "showDisks") {
+                action = "show-disks";
+            } else if (e.type === "up") {
+                action = "up";
+            } else if (e.type === "dir" || e.type.endsWith("Dir")) {
+                action = "cd-dir";
+            } else if (e.type === "disk" || e.type === "rom" || e.type === "usb") {
+                action = "cd-disk";
+            } else if (e.type === "file") {
+                action = "open-file";
+            } else if (e.type === "system") {
+                action = "none";
+            } else if (e.type === "edex-theme") {
+                action = "theme";
+            } else if (e.type === "edex-kblayout") {
+                action = "kblayout";
+            } else if (e.type === "edex-settings") {
+                action = "settings";
+            } else if (e.type === "edex-shortcuts") {
+                action = "shortcuts";
+            } else {
+                action = "write-path";
+            }
+
+            let icon: Icon;
+            let type = "";
+            switch (e.type) {
+                case "showDisks":
+                    icon = (this.icons as Record<string, Icon>).showDisks as Icon;
+                    type = "--";
+                    break;
+                case "up":
+                    icon = (this.icons as Record<string, Icon>).up as Icon;
+                    type = "--";
+                    break;
+                case "symlink":
+                    icon = (this.icons as Record<string, Icon>).symlink as Icon;
+                    break;
+                case "disk":
+                    icon = (this.icons as Record<string, Icon>).disk as Icon;
+                    break;
+                case "rom":
+                    icon = (this.icons as Record<string, Icon>).rom as Icon;
+                    break;
+                case "usb":
+                    icon = (this.icons as Record<string, Icon>).usb as Icon;
+                    break;
+                case "edex-theme":
+                    icon = this.edexIcons.theme as Icon;
+                    type = "eDEX-UI theme";
+                    break;
+                case "edex-kblayout":
+                    icon = this.edexIcons.kblayout as Icon;
+                    type = "eDEX-UI keyboard layout";
+                    break;
+                case "edex-settings":
+                case "edex-shortcuts":
+                    icon = this.edexIcons.settings as Icon;
+                    type = "eDEX-UI config file";
+                    break;
+                case "system":
+                    icon = this.edexIcons.settings as Icon;
+                    break;
+                case "edex-themesDir":
+                    icon = this.edexIcons.themesDir as Icon;
+                    type = "eDEX-UI themes folder";
+                    break;
+                case "edex-kblayoutsDir":
+                    icon = this.edexIcons.kblayoutsDir as Icon;
+                    type = "eDEX-UI keyboards folder";
+                    break;
+                default: {
+                    const iconName = iconNames[blockIndex];
+                    icon = (this.icons as Record<string, Icon>)[iconName as string] as Icon;
+                    if (typeof icon === "undefined") {
+                        if (e.type === "file") icon = (this.icons as Record<string, Icon>).file as Icon;
+                        if (e.type === "dir") {
+                            icon = (this.icons as Record<string, Icon>).dir as Icon;
+                            type = "folder";
+                        }
+                        if (typeof icon === "undefined") icon = (this.icons as Record<string, Icon>).other as Icon;
+                    } else if (e.category !== "dir") {
+                        type = (iconName as string).replace("icon-", "");
+                    } else {
+                        type = "special folder";
+                    }
+                    break;
+                }
+            }
+
+            if (type === "") type = e.type;
+
+            // Handle displayable media (stamped onto cwd for
+            // openMedia; re-render derives it again from the icon).
+            if (type === "video" || type === "audio" || type === "image") {
+                const cwdEntry = this.cwd[blockIndex];
+                if (cwdEntry) cwdEntry.type = type;
+                action = "open-media";
+            }
+
+            const safeTypeClass = String(type).replace(/[^A-Za-z0-9_-]/g, "-");
+            const className = `fs_disp_${safeTypeClass}${hidden}`;
+            // Size/date stay raw here: formatting 20000 rows just
+            // to diff signatures cost ~10ms per refresh; only
+            // created/changed rows format, in the builder.
+            const baseKey = `${action}:${e.path || e.name}`;
+            const dupCount = seenRowKeys.get(baseKey) ?? 0;
+            seenRowKeys.set(baseKey, dupCount + 1);
+            rows[blockIndex] = {
+                // Identity across renders: action + path (name for path-less showDisks/up). Signature is the
+                // raw field tuple, not built HTML (which embeds the whole icon SVG).
+                key: dupCount === 0 ? baseKey : `${baseKey}#${dupCount}`,
+                html: `${className}\0${action}\0${e.name}\0${type}\0${e.size ?? ""}\0${e.lastAccessed ?? ""}\0${iconNames[blockIndex] || ""}\0${this.iconcolor}`,
+                className,
+                action,
+                icon,
+                name: e.name,
+                type,
+                size: e.size,
+                lastAccessed: e.lastAccessed,
+                blockIndex,
+            };
+            if (++sinceCheck >= 128) {
+                sinceCheck = 0;
+                if (await sliceYield()) return;
+            }
+        }
+
+        // Row reuse/diff (fsRowDiff): identical listing touches no DOM; one-file change updates one row
+        // instead of rebuilding/re-animating all. Unchanged rows keep element (scroll/hover survive).
+        // Sliced on the same budget as the rows loop; null = superseded mid-plan, DOM/_rowSigs
+        // untouched, so the newer render re-plans and prunes any partial rows as before.
+        const plan = await planRowDiff(this._rowSigs, rows, sliceYield);
+        if (!plan) return;
+        const animateKeys = new Set([...plan.create, ...plan.changed]);
+        // Identical listing: no DOM work — unless a superseded
+        // render left rows mid-reveal, which this render must
+        // finish revealing, or the same rows arrived reordered
+        // (plan sees no create/change/remove, placement must run).
+        let orderSame =
+            !animateKeys.size &&
+            !plan.remove.length &&
+            !this._pendingReveal &&
+            this.filesContainer.childNodes.length === rows.length &&
+            rows.length > 0;
+        if (orderSame) {
+            let el: Element | null = this.filesContainer.firstElementChild;
+            for (const row of rows) {
+                if (el !== this._rowEls.get(row.key)) {
+                    orderSame = false;
+                    break;
+                }
+                el = el.nextElementSibling;
+            }
+        }
+        if (orderSame) {
+            this._renderedList = blockList;
+            return;
+        }
+        // No sliceStart reset: the plan's tail slice and the
+        // remove loop share one budget, not 8ms each stacked.
+        sinceCheck = 0;
+        for (const key of plan.remove) {
+            const el = this._rowEls.get(key);
+            if (el) el.remove();
+            this._rowEls.delete(key);
+            if (++sinceCheck >= 128) {
+                sinceCheck = 0;
+                if (await sliceYield()) return;
+            }
+        }
+        // Prune partial rows from a superseded sliced render:
+        // they are in _rowEls/DOM but never reached _rowSigs, so
+        // plan.remove cannot see them and they would linger
+        // beside the newer listing.
+        const nextKeys = plan.nextKeys;
+        for (const [key, el] of this._rowEls) {
+            if (!nextKeys.has(key) && el.parentNode === this.filesContainer) {
+                el.remove();
                 this._rowEls.delete(key);
             }
-            const nextSigs = new Map();
-            const toReveal: HTMLElement[] = [];
-            rows.forEach((row, rowIndex) => {
-                nextSigs.set(row.key, row.html);
-                let el = this._rowEls.get(row.key);
-                if (!el) {
-                    el = document.createElement("div");
-                    this._rowEls.set(row.key, el);
-                }
-                if (animateKeys.has(row.key) || el.classList.contains("animationWait")) {
-                    el.className = `${row.className} animationWait`;
-                    // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                    el.innerHTML = row.innerHTML;
-                    toReveal.push(el);
-                }
-                if (el.dataset.fsIndex !== String(row.blockIndex)) el.dataset.fsIndex = String(row.blockIndex);
-                if (el.dataset.fsAction !== row.action) el.dataset.fsAction = row.action;
-                // Only move rows that are not already in place:
-                // appendChild on every row forces layout work on
-                // large listings even when nothing moved.
-                if (this.filesContainer.children[rowIndex] !== el) {
-                    this.filesContainer.insertBefore(el, this.filesContainer.children[rowIndex] || null);
-                }
-            });
-            this._rowSigs = nextSigs;
-
-            // Reveal animation for new/changed rows only, capped:
-            // the first 40 trickle at 30ms with folder sounds as
-            // before; beyond that rows appear at once instead of a
-            // large directory taking 30ms x N (500 files = ~15s)
-            // to finish rendering.
-            let revealed = 0;
-            for (const el of toReveal) {
-                if (token !== this._renderToken) return;
-                el.classList.remove("animationWait");
-                if (revealed < 40 && (window.settings.hideDotfiles !== true || el.className.indexOf("hidden") === -1)) {
-                    window.audioManager.folder.play();
-                    revealed++;
-                    await window._delay(30);
-                }
+            if (++sinceCheck >= 128) {
+                sinceCheck = 0;
+                if (await sliceYield()) return;
             }
+        }
+        const nextSigs = new Map();
+        const toReveal: HTMLElement[] = [];
+        // Sibling cursor over live children, not children[rowIndex]: indexed access on a live
+        // HTMLCollection walks from the first child, making placement O(n^2) on large listings.
+        // Rows needing placement batch into a DocumentFragment per
+        // slice (one insertBefore per slice/anchor instead of per
+        // row); in-place rows flush it and stay untouched, so
+        // scroll/hover/reveal behave as before. A superseded render
+        // leaves flushed partial rows for the prune above, and any
+        // unflushed rows detached in _rowEls for re-placement.
+        let cursor: Element | null = this.filesContainer.firstElementChild;
+        let fragment: DocumentFragment | null = null;
+        let fragmentAnchor: Element | null = null;
+        const flushFragment = (): void => {
+            if (fragment) this.filesContainer.insertBefore(fragment, fragmentAnchor);
+            fragment = null;
         };
-
-        this.reCalculateDiskUsage = async (path: string) => {
-            this.fsBlock = null;
-            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-            this.space_bar.text.innerHTML = "Calculating available space...";
-            this.space_bar.bar.removeAttribute("value");
-
-            window.si
-                .fsSize()
-                .catch(() => {
-                    // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                    this.space_bar.text.innerHTML = "Could not calculate mountpoint usage.";
-                    this.space_bar.bar.value = 100;
-                })
-                .then((d) => {
-                    (d as FsBlock[]).forEach((fsBlock) => {
-                        if (path.startsWith(fsBlock.mount)) {
-                            this.fsBlock = fsBlock;
-                        }
-                    });
-                    this.renderDiskUsage(this.fsBlock);
-                });
-        };
-
-        this.renderDiskUsage = async (fsBlock: FsBlock | null) => {
-            if (this._isDiskView || fsBlock === null) return;
-
-            const splitter = window.edexAppInfo.platform === "win32" ? "\\" : "/";
-            const displayMount =
-                fsBlock.mount.length < 18
-                    ? fsBlock.mount
-                    : (("..." + splitter + fsBlock.mount.split(splitter).pop()) as string);
-
-            // See #226
-            if (!isNaN(fsBlock.use)) {
+        for (const row of rows) {
+            nextSigs.set(row.key, row.html);
+            let el = this._rowEls.get(row.key);
+            if (!el) {
+                el = document.createElement("div");
+                this._rowEls.set(row.key, el);
+            }
+            if (animateKeys.has(row.key) || el.classList.contains("animationWait")) {
+                el.className = `${row.className} animationWait`;
+                this._pendingReveal = true;
                 // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                this.space_bar.text.innerHTML = `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${Math.round(fsBlock.use)}%</strong>`;
-                this.space_bar.bar.value = Math.round(fsBlock.use);
-            } else if (!isNaN((fsBlock.size / fsBlock.used) * 100)) {
-                const usage = Math.round((fsBlock.size / fsBlock.used) * 100);
-
-                // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                this.space_bar.text.innerHTML = `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${usage}%</strong>`;
-                this.space_bar.bar.value = usage;
+                el.innerHTML = buildRowInnerHTML(row, this.iconcolor, this._formatBytes);
+                toReveal.push(el);
+            }
+            if (el.dataset.fsIndex !== String(row.blockIndex)) el.dataset.fsIndex = String(row.blockIndex);
+            if (el.dataset.fsAction !== row.action) el.dataset.fsAction = row.action;
+            // Only move rows that are not already in place:
+            // appendChild on every row forces layout work on
+            // large listings even when nothing moved.
+            if (cursor === el) {
+                flushFragment();
+                cursor = el.nextElementSibling;
             } else {
+                if (fragment && fragmentAnchor !== cursor) flushFragment();
+                if (!fragment) {
+                    fragment = document.createDocumentFragment();
+                    fragmentAnchor = cursor;
+                }
+                fragment.appendChild(el);
+            }
+            if (++sinceCheck >= 128) {
+                sinceCheck = 0;
+                // Flush before the frame yield so the slice paints
+                // whole; sliceYield yields on the same 8ms budget.
+                if (performance.now() - sliceStart >= 8) flushFragment();
+                if (await sliceYield()) return;
+            }
+        }
+        flushFragment();
+        if (token !== this._renderToken) return;
+        this._rowSigs = nextSigs;
+        this._renderedList = blockList;
+
+        // Reveal for new/changed rows only, capped: first 40 trickle at 30ms with sounds as before;
+        // beyond that rows appear at once instead of 30ms x N (500 files = ~15s), still frame-sliced.
+        let revealed = 0;
+        sliceStart = performance.now();
+        sinceCheck = 0;
+        for (const el of toReveal) {
+            if (token !== this._renderToken) return;
+            el.classList.remove("animationWait");
+            if (revealed < 40 && (window.settings.hideDotfiles !== true || el.className.indexOf("hidden") === -1)) {
+                window.audioManager.folder.play();
+                revealed++;
+                await window._delay(30);
+                sliceStart = performance.now();
+            } else if (++sinceCheck >= 128) {
+                sinceCheck = 0;
+                if (await sliceYield()) return;
+            }
+        }
+        this._pendingReveal = false;
+    }
+
+    async reCalculateDiskUsage(path: string): Promise<void> {
+        // Generation token: fsSize resolutions can arrive out
+        // of order after a fast cd; only the latest path's
+        // result (or failure) may paint the space bar.
+        const token = ++this._diskUsageToken;
+        this.fsBlock = null;
+        // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
+        this.space_bar.text.innerHTML = "Calculating available space...";
+        this.space_bar.bar.removeAttribute("value");
+
+        window.si
+            .fsSize()
+            .then((d) => {
+                if (token !== this._diskUsageToken) return;
+                // Longest mount wins: nested mounts must not
+                // depend on fsSize order ("/" listed last used
+                // to claim every path).
+                this.fsBlock = longestMountMatch(path, d as FsBlock[], window.edexAppInfo.platform);
+                this.renderDiskUsage(this.fsBlock);
+            })
+            .catch(() => {
+                if (token !== this._diskUsageToken) return;
                 // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
                 this.space_bar.text.innerHTML = "Could not calculate mountpoint usage.";
                 this.space_bar.bar.value = 100;
-            }
-        };
+            });
+    }
 
-        // Automatically start indexing supposed beginning CWD
-        // See #365
-        // ...except if we're hot-reloading, in which case this can mess up the rendering
-        // See #392
-        if (
-            !this._deferred &&
-            ((window.performance.getEntriesByType("navigation")[0] || {}) as { type?: string }).type !== "reload"
-        ) {
-            this.readFS((window.term[window.currentTerm]!.cwd || window.settings.cwd) as string);
+    async renderDiskUsage(fsBlock: FsBlock | null): Promise<void> {
+        if (this._isDiskView || this.failed) return;
+        // No matching mount — including siProxy's shape-safe
+        // fsSize fallback [] on a sysinfo failure — is the
+        // old failure display, not a stuck "Calculating...".
+        if (fsBlock === null) {
+            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
+            this.space_bar.text.innerHTML = "Could not calculate mountpoint usage.";
+            this.space_bar.bar.value = 100;
+            return;
         }
 
-        this.openFile = async (name: number | string) => {
-            //Might add text formatting at some point, not now though - Surge
-            let block!: FsEntry;
+        const splitter = window.edexAppInfo.platform === "win32" ? "\\" : "/";
+        const displayMount =
+            fsBlock.mount.length < 18
+                ? fsBlock.mount
+                : (("..." + splitter + fsBlock.mount.split(splitter).pop()) as string);
 
-            if (typeof name === "number") {
-                block = this.cwd[name] as FsEntry;
-                name = block.name;
-            }
+        // See #226
+        if (!isNaN(fsBlock.use)) {
+            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
+            this.space_bar.text.innerHTML = `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${Math.round(fsBlock.use)}%</strong>`;
+            this.space_bar.bar.value = Math.round(fsBlock.use);
+        } else if (!isNaN((fsBlock.size / fsBlock.used) * 100)) {
+            const usage = Math.round((fsBlock.size / fsBlock.used) * 100);
 
-            await this._ensureIcons();
+            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
+            this.space_bar.text.innerHTML = `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${usage}%</strong>`;
+            this.space_bar.bar.value = usage;
+        } else {
+            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
+            this.space_bar.text.innerHTML = "Could not calculate mountpoint usage.";
+            this.space_bar.bar.value = 100;
+        }
+    }
 
-            block!.path = (block!.path as string).replace(/\\/g, "/");
+    async openFile(name: number | string): Promise<void> {
+        //Might add text formatting at some point, not now though - Surge
+        let block!: FsEntry;
 
-            const filetype = await window.edex.fs.lookupMime(
-                (name as string).split(".")[(name as string).split(".").length - 1] as string
-            );
-            switch (filetype) {
-                case "application/pdf": {
-                    // Await the chunk before opening so modal +
-                    // content appear together, as with the static
-                    // import; local views:// chunk, cache after 1st.
-                    const { default: DocReader } = await import("./DocReader.svelte");
-                    const newModal = new Modal({
-                        type: "custom",
-                        title: name,
-                        html: "",
-                    });
-                    // DocReader renders the exact pdf markup the
-                    // html template used to inject, before the
-                    // buttons container.
-                    const modalEl = document.getElementById(`modal_${newModal.id}`) as HTMLElement;
-                    const reader = flushSync(() =>
-                        mount(DocReader, {
-                            target: modalEl,
-                            anchor: modalEl.lastElementChild as HTMLElement,
-                            props: {
-                                path: block.path as string,
-                                icons: this.icons as Record<string, Icon>,
-                                iconcolor: this.iconcolor,
-                            },
-                        })
-                    ) as { destroy: () => Promise<void> };
-                    // Destroy the pdf.js loading task (and its
-                    // worker) when the modal closes; Modal.close()
-                    // calls onclose synchronously at close start.
-                    newModal.onclose = () => reader.destroy();
-                    break;
-                }
-                default:
-                    if (filetype && (await window.edex.fs.getMimeCharset(filetype)) === "UTF-8") {
-                        let data: string | undefined;
-                        try {
-                            data = await window.edex.fs.readFile(block.path as string, "utf-8");
-                        } catch (err) {
-                            new Modal({
-                                type: "info",
-                                title: "Failed to load file: " + (block.path as string),
-                                message: String(err && (err as Error).message ? (err as Error).message : err),
-                            });
-                            console.log(err);
-                        }
-                        window.keyboard.detach();
-                        new Modal(
-                            {
-                                type: "custom",
-                                title: name,
-                                // File data is assigned via the textarea
-                                // value property below, never interpolated
-                                // into HTML: a file containing
-                                // </textarea><img onerror> must stay text
-                                // (critical XSS).
-                                html: `<textarea id="fileEdit" rows="40" cols="150" spellcheck="false"></textarea><p id="fedit-status"></p>`,
-                                buttons: [
-                                    { label: "Save to Disk", action: () => window.writeFile(block.path as string) },
-                                ],
-                            },
-                            () => {
-                                window.keyboard.attach();
-                                window.term[window.currentTerm]!.term.focus();
-                            }
-                        );
-                        (document.getElementById("fileEdit") as HTMLTextAreaElement).value = data as string;
-                        break;
-                    }
-            }
-        };
+        if (typeof name === "number") {
+            block = this.cwd[name] as FsEntry;
+            name = block.name;
+        }
 
-        this.openMedia = async (name: number | string, path?: string, type?: string) => {
-            let block!: FsEntry;
+        await this._ensureIcons();
 
-            if (typeof name === "number") {
-                block = this.cwd[name] as FsEntry;
-                name = block.name;
-            }
+        block!.path = (block!.path as string).replace(/\\/g, "/");
 
-            await this._ensureIcons();
-
-            if (block) block.path = (block.path as string).replace(/\\/g, "/");
-            const targetPath = path || (block.path as string);
-
-            const mediaType = type || block.type;
-            if (mediaType !== "image" && mediaType !== "audio" && mediaType !== "video") {
-                throw new Error("fsDisp media displayer: unknown type " + mediaType);
-            }
-
-            // views:// cannot load an absolute fs path; main
-            // registers the file on the loopback side channel
-            // and hands back a token URL (capability-checked).
-            const mediaSrc = mediaType === "image" ? await window.edex.fs.mediaUrl(targetPath) : "";
-            const MediaPlayer =
-                mediaType === "audio" || mediaType === "video"
-                    ? (await import("./MediaPlayer.svelte")).default
-                    : undefined;
-
-            const newModal = new Modal({
-                type: "custom",
-                title: name,
-                html: mediaType === "image" ? `<img class="fsDisp_mediaDisp" src="${mediaSrc}" draggable="false">` : "",
-            });
-            if ((mediaType === "audio" || mediaType === "video") && MediaPlayer) {
-                // MediaPlayer renders the exact media markup the
-                // html templates used to inject, before the
+        const filetype = await window.edex.fs.lookupMime(
+            (name as string).split(".")[(name as string).split(".").length - 1] as string
+        );
+        switch (filetype) {
+            case "application/pdf": {
+                // Await the chunk before opening so modal +
+                // content appear together, as with the static
+                // import; local views:// chunk, cache after 1st.
+                const { default: DocReader } = await import("./DocReader.svelte");
+                const newModal = new Modal({
+                    type: "custom",
+                    title: name,
+                    html: "",
+                });
+                // DocReader renders the exact pdf markup the
+                // html template used to inject, before the
                 // buttons container.
                 const modalEl = document.getElementById(`modal_${newModal.id}`) as HTMLElement;
-                flushSync(() =>
-                    mount(MediaPlayer, {
+                const reader = flushSync(() =>
+                    mount(DocReader, {
                         target: modalEl,
                         anchor: modalEl.lastElementChild as HTMLElement,
                         props: {
-                            type: mediaType,
-                            path: targetPath,
+                            path: block.path as string,
                             icons: this.icons as Record<string, Icon>,
+                            iconcolor: this.iconcolor,
                         },
                     })
                 );
+                // Unmount on close: DocReader.onDestroy destroys the pdf.js task/worker + listeners; without
+                // this the component/worker leaked per PDF. close() reads onclose off the handle, so this
+                // post-construction assignment takes effect.
+                newModal.onclose = () => {
+                    void unmount(reader);
+                };
+                break;
             }
-        };
+            default:
+                if (filetype && (await window.edex.fs.getMimeCharset(filetype)) === "UTF-8") {
+                    let data: string;
+                    try {
+                        data = await window.edex.fs.readFile(block.path as string, "utf-8");
+                        if (typeof data !== "string") throw new Error("File contents unavailable");
+                    } catch (err) {
+                        // No editor on load failure: opening one
+                        // with value=undefined let Save overwrite
+                        // the file with that literal text.
+                        new Modal({
+                            type: "info",
+                            title: "Failed to load file: " + (block.path as string),
+                            message: String(err && (err as Error).message ? (err as Error).message : err),
+                        });
+                        console.log(err);
+                        break;
+                    }
+                    window.keyboard.detach();
+                    // Per-modal refs handed to writeFile: fixed ids made a second editor save the first editor's
+                    // text into the second file (getElementById first hit).
+                    let editor: HTMLTextAreaElement | null = null;
+                    let status: HTMLElement | null = null;
+                    const editorModal = new Modal(
+                        {
+                            type: "custom",
+                            title: name,
+                            // File data assigned via textarea value property, never interpolated into HTML: a file with
+                            // </textarea><img onerror> must stay text (critical XSS).
+                            html: `<textarea rows="40" cols="150" spellcheck="false"></textarea><p></p>`,
+                            buttons: [
+                                {
+                                    label: "Save to Disk",
+                                    action: () =>
+                                        editor && status
+                                            ? window.writeFile(block.path as string, editor, status)
+                                            : undefined,
+                                },
+                            ],
+                        },
+                        () => {
+                            window.keyboard.attach();
+                            window.term[window.currentTerm]!.term.focus();
+                        }
+                    );
+                    const editorModalEl = document.getElementById(`modal_${editorModal.id}`) as HTMLElement;
+                    editor = editorModalEl.querySelector("textarea");
+                    status = editor ? (editor.nextElementSibling as HTMLElement | null) : null;
+                    if (editor) editor.value = data;
+                    break;
+                }
+        }
+    }
+
+    async openMedia(name: number | string, path?: string, type?: string): Promise<void> {
+        let block!: FsEntry;
+
+        if (typeof name === "number") {
+            block = this.cwd[name] as FsEntry;
+            name = block.name;
+        }
+
+        await this._ensureIcons();
+
+        if (block) block.path = (block.path as string).replace(/\\/g, "/");
+        const targetPath = path || (block.path as string);
+
+        const mediaType = type || block.type;
+        if (mediaType !== "image" && mediaType !== "audio" && mediaType !== "video") {
+            throw new Error("fsDisp media displayer: unknown type " + mediaType);
+        }
+
+        // views:// cannot load an absolute fs path; main
+        // registers the file on the loopback side channel
+        // and hands back a token URL (capability-checked).
+        const mediaSrc = mediaType === "image" ? await window.edex.fs.mediaUrl(targetPath) : "";
+        const MediaPlayer =
+            mediaType === "audio" || mediaType === "video" ? (await import("./MediaPlayer.svelte")).default : undefined;
+
+        const newModal = new Modal({
+            type: "custom",
+            title: name,
+            html: mediaType === "image" ? `<img class="fsDisp_mediaDisp" src="${mediaSrc}" draggable="false">` : "",
+        });
+        if ((mediaType === "audio" || mediaType === "video") && MediaPlayer) {
+            // MediaPlayer renders the exact media markup the
+            // html templates used to inject, before the
+            // buttons container.
+            const modalEl = document.getElementById(`modal_${newModal.id}`) as HTMLElement;
+            const player = flushSync(() =>
+                mount(MediaPlayer, {
+                    target: modalEl,
+                    anchor: modalEl.lastElementChild as HTMLElement,
+                    props: {
+                        type: mediaType,
+                        path: targetPath,
+                        icons: this.icons as Record<string, Icon>,
+                    },
+                })
+            );
+            // Unmount on close: MediaPlayer.onDestroy removes
+            // its document listeners and stops playback;
+            // discarding the mount handle leaked both per open.
+            newModal.onclose = () => {
+                void unmount(player);
+            };
+        }
     }
 
     start(): void {
@@ -1032,6 +1415,10 @@ export class FilesystemState {
         // The class version had no teardown (app-lifetime singleton);
         // this only runs on component unmount.
         this._renderToken++;
+        this._diskUsageToken++;
+        this._pendingReadDir = null;
+        if (this._detachedRetryTimer) clearTimeout(this._detachedRetryTimer);
+        this._detachedRetryTimer = null;
         this._timer?.clear();
         if (this._unsubscribeFsChanged) this._unsubscribeFsChanged();
         this._unsubscribeFsChanged = null;
@@ -1043,6 +1430,6 @@ export class FilesystemState {
     }
 }
 
-// Singleton matching the old window.fsDisp instance; _renderer
+// Singleton matching the old window.fsDisp instance; initUI
 // assigns this to window.fsDisp at integration time.
 export const filesystem = new FilesystemState();
