@@ -24,9 +24,7 @@ function entries(dir, count, extra = {}) {
 test("recordListingChunked yields to the event loop and records identically to sync", async (t) => {
     const base = fs.realpathSync(tmpDir("edex-chunk-"));
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));
-    // Symlink entries take the general recording path; 20000 of
-    // them exceed the ~8ms slice budget on any machine, so the
-    // yield assertion below cannot pass by finishing in one slice.
+    // Symlink entries take the general recording path.
     const list = entries(base, 20000, { isSymbolicLink: true }).map((entry) => ({
         ...entry,
         realPath: entry.path,
@@ -35,15 +33,18 @@ test("recordListingChunked yields to the event loop and records identically to s
     const syncCaps = new FsCapabilities({ seedRoots: [base] });
     syncCaps.recordListing(base, list, true);
 
-    const chunkCaps = new FsCapabilities({ seedRoots: [base] });
-    let ticks = 0;
-    const timer = setInterval(() => ticks++, 1);
-    try {
-        await chunkCaps.recordListingChunked(base, list, true);
-    } finally {
-        clearInterval(timer);
-    }
-    assert.ok(ticks > 0, "event loop turned during chunked recording");
+    // Zero slice budget forces a yield after every slice, so the
+    // assertion cannot depend on machine speed: a fast runner
+    // recorded all 20000 entries inside one ~8ms slice and a
+    // 1ms interval timer never fired (CI #60). The setImmediate
+    // queued before recording only runs if recording yields to
+    // the event loop; a fully sync recording would resolve (and
+    // resume this test) before it.
+    const chunkCaps = new FsCapabilities({ seedRoots: [base], listingSliceBudgetMs: 0 });
+    let turns = 0;
+    setImmediate(() => turns++);
+    await chunkCaps.recordListingChunked(base, list, true);
+    assert.ok(turns > 0, "event loop turned during chunked recording");
     for (const i of [0, 1023, 1024, 19999]) {
         const file = path.join(base, `file-${i}.txt`);
         assert.equal(chunkCaps.canRead(file), syncCaps.canRead(file), `entry ${i} verdict matches sync`);

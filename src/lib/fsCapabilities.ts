@@ -66,6 +66,10 @@ export interface FsCapabilitiesOptions {
     protectedFiles?: string[];
     sealedFiles?: string[];
     protectedDirs?: string[];
+    // Chunked-recording slice budget; injectable so tests can
+    // force a yield per slice instead of depending on how fast
+    // the machine records a fixed entry count.
+    listingSliceBudgetMs?: number;
 }
 
 export interface ListedEntryInput {
@@ -170,6 +174,7 @@ export class FsCapabilities {
     // Dir index for wholesale replacement in recordListing: bucketed by real path + spelled dirname,
     // so re-listing touches only that dir's entries, not every listed entry (up to 50000).
     private readonly listedByDir = new Map<string, Set<string>>();
+    private readonly listingSliceBudgetMs: number;
     private readonly protectedFiles = new Set<string>();
     private readonly sealedFiles = new Set<string>();
     private readonly protectedDirs = new Set<string>();
@@ -185,7 +190,9 @@ export class FsCapabilities {
         protectedFiles = [],
         sealedFiles = [],
         protectedDirs = [],
+        listingSliceBudgetMs = 8,
     }: FsCapabilitiesOptions = {}) {
+        this.listingSliceBudgetMs = Math.max(0, listingSliceBudgetMs);
         this.fs = fsImpl;
         this.path = pathImpl;
         this.platform = platform;
@@ -672,7 +679,7 @@ export class FsCapabilities {
                 const to = Math.min(from + 32, entries.length);
                 this._recordListingSlice(ctx, entries, from, to);
                 from = to;
-                if (from < entries.length && performance.now() - sliceStart >= 8) {
+                if (from < entries.length && performance.now() - sliceStart >= this.listingSliceBudgetMs) {
                     await new Promise<void>((resolve) => setImmediate(resolve));
                     sliceStart = performance.now();
                 }
