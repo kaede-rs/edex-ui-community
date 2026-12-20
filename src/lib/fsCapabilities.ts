@@ -237,6 +237,13 @@ export class FsCapabilities {
         return this.caseInsensitivePaths ? normalized.toLowerCase() : normalized;
     }
 
+    // Real-form equality: on case-insensitive filesystems a hint
+    // may carry typed case while _real re-derives on-disk case;
+    // both name the same file, so compare folded there.
+    private _sameReal(a: string, b: string): boolean {
+        return this.caseInsensitivePaths ? a.toLowerCase() === b.toLowerCase() : a === b;
+    }
+
     // Ungranted UNC in any spelling (\\server\share, \\?\UNC\...,
     // \\?\GLOBALROOT\Device\Mup\...): any sync fs touch is an SMB
     // connection to a renderer-chosen server (NTLM leak, main hang
@@ -610,7 +617,7 @@ export class FsCapabilities {
         // escape target was never recorded (recordListing), and this
         // re-check covers a target swapped after listing.
         const roots = this._roots();
-        if (entry && entry.isDirectory && real === entry.realPath && this._isWithinAny(real, roots)) {
+        if (entry && entry.isDirectory && this._sameReal(real, entry.realPath) && this._isWithinAny(real, roots)) {
             return { ok: true, grant: true };
         }
         if (this._isWithinAny(real, roots)) return { ok: true, grant: true };
@@ -710,9 +717,17 @@ export class FsCapabilities {
         // (grantMount/grantRoot add roots explicitly).
         const dirReal = this._real(dir);
         // The pin may carry another spelling of the same dir
-        // (async realpath's \\?\ form on Windows); compare
-        // canonical forms, not raw strings.
-        if (expectedReal !== undefined && dirReal !== this._normalize(expectedReal)) return null;
+        // (async realpath's \\?\ form on Windows, or plain
+        // realpathSync's 8.3-preserved form); compare canonical
+        // forms, not raw strings. A pin naming a different dir
+        // still mismatches after canonicalization.
+        if (
+            expectedReal !== undefined &&
+            dirReal !== this._normalize(expectedReal) &&
+            dirReal !== this._realOrParent(expectedReal)
+        ) {
+            return null;
+        }
         if (!this._withinRoots(dirReal)) return null;
         this._addBrowsedDir(dirReal);
         this._revokeStaleListing(dir, dirReal);
@@ -862,19 +877,26 @@ export class FsCapabilities {
         // construction (case-sensitive only; realpath may respell
         // case otherwise), else sync realpath. Post-listing swap
         // is caught by canRead/canList re-checking _real.
-        const realPath =
-            typeof entry.realPath === "string"
-                ? this._normalize(entry.realPath)
-                : entry.targetMissing === true
-                  ? isDirectChild
-                      ? ctx.dirRealPrefix + this.path.basename(normalized)
-                      : this._realOrParent(entryPath)
-                  : entry.isSymbolicLink === false && !this.caseInsensitivePaths && isDirectChild
-                    ? this.path.join(ctx.dirReal, this.path.basename(normalized))
-                    : this._real(entryPath);
+        const hinted = typeof entry.realPath === "string";
+        let realPath = hinted
+            ? // A hint in plain-realpath spelling preserves
+              // Windows 8.3 components (RUNNER~1) that roots and
+              // _real carry expanded, so it would fail the escape
+              // prefix check below and go unrecorded. Expand
+              // 8.3-looking hints up front; other alias spellings
+              // canonicalize on escape rejection below. Canonical
+              // hints (the bridge's async form) stay pure CPU.
+              /~\d/.test(entry.realPath as string)
+                ? this._realOrParent(entry.realPath as string)
+                : this._normalize(entry.realPath as string)
+            : entry.targetMissing === true
+              ? isDirectChild
+                  ? ctx.dirRealPrefix + this.path.basename(normalized)
+                  : this._realOrParent(entryPath)
+              : entry.isSymbolicLink === false && !this.caseInsensitivePaths && isDirectChild
+                ? this.path.join(ctx.dirReal, this.path.basename(normalized))
+                : this._real(entryPath);
         const key = this.caseInsensitivePaths ? normalized.toLowerCase() : normalized;
-        const realKey = this.caseInsensitivePaths ? realPath.toLowerCase() : realPath;
-        if (this._isProtectedKeys(key, realKey)) return;
         // Spelled-side sensitivity: a direct child inherits the
         // dir verdict + name checks (no per-entry split/scan);
         // anything else gets the full scan.
@@ -882,42 +904,61 @@ export class FsCapabilities {
             ? ctx.dirSensitive || this._childNameSensitive(ctx, this.path.basename(normalized).toLowerCase())
             : this._isSensitivePath(normalized);
         if (spelledSensitive) return;
-        // Real-side sensitivity, memoized per target: symlink
-        // farms point thousands of names at one target.
-        let realSensitive = realPath === normalized ? false : ctx.sensitiveRealMemo.get(realPath);
-        if (realSensitive === undefined) {
-            realSensitive = this._isSensitivePath(realPath);
-            ctx.sensitiveRealMemo.set(realPath, realSensitive);
-        }
-        if (realSensitive) return;
-        // Pseudo-device check memoized per target dir (one stat
-        // per dir, not per entry). A mountpoint entry inside a
-        // memoized dir can slip recording, but canRead/canList/
-        // canOpen re-run the unmemoized isSensitive before any
-        // access, so nothing is reachable through the record.
-        const realDir = this.path.dirname(realPath);
-        let pseudo = ctx.pseudoDirMemo.get(realDir);
-        if (pseudo === undefined) {
-            pseudo = this._isOnPseudoFs(realPath);
-            ctx.pseudoDirMemo.set(realDir, pseudo);
-        }
-        if (pseudo) return;
-        // Symlink escape: displayed name inside a root, target
-        // outside every grant — recording it would chain out.
-        // Prefix checks (case-folded when needed) instead of
-        // path.relative per root.
-        const withinDir = realKey === ctx.dirRealKey || realKey.startsWith(ctx.realKeyPrefix);
-        if (!withinDir && !ctx.rootExact.has(realKey)) {
-            // Child of a root iff its dir is the root or under it,
-            // so the verdict memoizes per target dir.
-            const realDirKey = this.caseInsensitivePaths ? realDir.toLowerCase() : realDir;
-            let dirWithin = ctx.escapeDirMemo.get(realDirKey);
-            if (dirWithin === undefined) {
-                const dirPrefix = realDirKey.endsWith(this.path.sep) ? realDirKey : realDirKey + this.path.sep;
-                dirWithin = ctx.rootPrefixes.some((prefix) => dirPrefix.startsWith(prefix));
-                ctx.escapeDirMemo.set(realDirKey, dirWithin);
+        // Verdicts run on the hint as spelled first; an escape
+        // rejection retries once on the canonical form (alias
+        // spellings like darwin /var vs /private/var), with every
+        // verdict re-run there, so canonicalization can only
+        // reveal the true target, never launder it.
+        for (let attempt = 0; ; attempt++) {
+            const realKey = this.caseInsensitivePaths ? realPath.toLowerCase() : realPath;
+            if (this._isProtectedKeys(key, realKey)) return;
+            // Real-side sensitivity, memoized per target: symlink
+            // farms point thousands of names at one target.
+            let realSensitive = realPath === normalized ? false : ctx.sensitiveRealMemo.get(realPath);
+            if (realSensitive === undefined) {
+                realSensitive = this._isSensitivePath(realPath);
+                ctx.sensitiveRealMemo.set(realPath, realSensitive);
             }
-            if (!dirWithin) return;
+            if (realSensitive) return;
+            // Pseudo-device check memoized per target dir (one stat
+            // per dir, not per entry). A mountpoint entry inside a
+            // memoized dir can slip recording, but canRead/canList/
+            // canOpen re-run the unmemoized isSensitive before any
+            // access, so nothing is reachable through the record.
+            const realDir = this.path.dirname(realPath);
+            let pseudo = ctx.pseudoDirMemo.get(realDir);
+            if (pseudo === undefined) {
+                pseudo = this._isOnPseudoFs(realPath);
+                ctx.pseudoDirMemo.set(realDir, pseudo);
+            }
+            if (pseudo) return;
+            // Symlink escape: displayed name inside a root, target
+            // outside every grant — recording it would chain out.
+            // Prefix checks (case-folded when needed) instead of
+            // path.relative per root.
+            const withinDir = realKey === ctx.dirRealKey || realKey.startsWith(ctx.realKeyPrefix);
+            if (!withinDir && !ctx.rootExact.has(realKey)) {
+                // Child of a root iff its dir is the root or under it,
+                // so the verdict memoizes per target dir.
+                const realDirKey = this.caseInsensitivePaths ? realDir.toLowerCase() : realDir;
+                let dirWithin = ctx.escapeDirMemo.get(realDirKey);
+                if (dirWithin === undefined) {
+                    const dirPrefix = realDirKey.endsWith(this.path.sep) ? realDirKey : realDirKey + this.path.sep;
+                    dirWithin = ctx.rootPrefixes.some((prefix) => dirPrefix.startsWith(prefix));
+                    ctx.escapeDirMemo.set(realDirKey, dirWithin);
+                }
+                if (!dirWithin) {
+                    if (attempt === 0 && hinted) {
+                        const canonical = this._realOrParent(realPath);
+                        if (canonical !== realPath) {
+                            realPath = canonical;
+                            continue;
+                        }
+                    }
+                    return;
+                }
+            }
+            break;
         }
         this._storeListed(ctx, key, realPath, entry);
     }
@@ -945,7 +986,7 @@ export class FsCapabilities {
         if (!entry || !entry.isFile) return false;
         // The entry must still resolve to what the listing saw; a
         // swapped symlink target is a different file than displayed.
-        return this._real(file) === entry.realPath && this._withinRoots(entry.realPath);
+        return this._sameReal(this._real(file), entry.realPath) && this._withinRoots(entry.realPath);
     }
 
     // Does this opened-handle stat still name the displayed file? canRead checks path resolution,
@@ -955,7 +996,7 @@ export class FsCapabilities {
     matchesListedIdentity(file: string, stat: { dev: number; ino: number }): boolean {
         const entry = this.listedEntries.get(this._key(file));
         if (!entry || !entry.isFile) return false;
-        if (this._real(file) !== entry.realPath || !this._withinRoots(entry.realPath)) return false;
+        if (!this._sameReal(this._real(file), entry.realPath) || !this._withinRoots(entry.realPath)) return false;
         if (!stat.ino) return true;
         try {
             const target = this.fs.statSync(entry.realPath);
@@ -1130,7 +1171,7 @@ export class FsCapabilities {
     // was displayed. Re-check both, like canRead, instead of trusting the row.
     private _listedStillGranted(target: string): boolean {
         const entry = this.listedEntries.get(this._key(target));
-        return !!entry && this._real(target) === entry.realPath && this._withinRoots(entry.realPath);
+        return !!entry && this._sameReal(this._real(target), entry.realPath) && this._withinRoots(entry.realPath);
     }
 
     canOpen(target: string): boolean {

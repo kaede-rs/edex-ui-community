@@ -443,3 +443,76 @@ test("win32 8.3-spelled dir: async-expanded pin/hint record, swapped pin still r
     assert.equal(await plainCaps.recordListingChunked(spelled, entries.slice(0, 1), true, spelled), true);
     assert.equal(plainCaps.canRead(`${spelled}\\a.txt`), true);
 });
+
+test("win32 8.3-spelled hints/pin (plain realpath form) record; spelled escape still refused", async () => {
+    // CI #61 shape: fixtures built hints/pins from plain
+    // realpathSync, whose JS walk preserves RUNNER~1, while roots
+    // and canRead re-derive the native-expanded form. The hint
+    // then failed the escape prefix check against expanded roots
+    // and the unchanged entry went unrecorded (canRead false).
+    // A plain-spelled hint is a legitimate realpath spelling, so
+    // recording canonicalizes it like every other real form;
+    // a spelled hint naming a dir outside the roots must still
+    // be refused after canonicalization.
+    const spelled = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\edex-hint-x";
+    const expanded = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\edex-hint-x";
+    const spelledOther = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\edex-other-x";
+    const expandedOther = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\edex-other-x";
+    const nativeTargets = new Map([
+        [spelled, expanded],
+        [expanded, expanded],
+        [spelledOther, expandedOther],
+        [`${spelled}\\a.txt`, `${expanded}\\a.txt`],
+        [`${spelled}\\link.txt`, `${expanded}\\a.txt`],
+        [`${spelled}\\case.txt`, `${expanded}\\a.txt`],
+        [`${spelled}\\sublink.txt`, `${expanded}\\subdir-long\\file.txt`],
+        [`${expanded}\\SUBDIR~1`, `${expanded}\\subdir-long`],
+        [`${spelled}\\escape.txt`, `${expandedOther}\\secret.txt`],
+    ]);
+    const enoent = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+    const fakeFs = {
+        realpathSync: Object.assign(
+            (p) => {
+                if (nativeTargets.has(p)) return p;
+                throw enoent(p);
+            },
+            {
+                native: (p) => {
+                    const hit = nativeTargets.get(p);
+                    if (hit) return hit;
+                    throw enoent(p);
+                },
+            }
+        ),
+        statSync: () => ({ dev: 1, ino: 1 }),
+    };
+    const caps = new FsCapabilities({ fsImpl: fakeFs, pathImpl: path.win32, platform: "win32", seedRoots: [spelled] });
+    const link = (name, realPath) => ({
+        name,
+        path: `${spelled}\\${name}`,
+        isFile: true,
+        isSymbolicLink: true,
+        realPath,
+    });
+    // Pin in the plain-spelled form, hints likewise; missing.txt's
+    // target does not exist, so only its parent can expand.
+    const recorded = await caps.recordListingChunked(
+        spelled,
+        [
+            link("link.txt", `${spelled}\\a.txt`),
+            link("missing.txt", `${spelled}\\missing.txt`),
+            link("case.txt", `${expanded.toUpperCase()}\\A.TXT`),
+            link("sublink.txt", `${expanded}\\SUBDIR~1\\file.txt`),
+            link("escape.txt", `${spelledOther}\\secret.txt`),
+        ],
+        true,
+        spelled
+    );
+    assert.equal(recorded, true, "plain-spelled pin names the same dir");
+    assert.equal(caps.canRead(`${spelled}\\link.txt`), true, "plain-spelled hint records");
+    assert.equal(caps.canRead(`${spelled}\\missing.txt`), true, "missing-target hint records via parent expansion");
+    assert.equal(caps.canRead(`${spelled}\\case.txt`), true, "case-variant hint matches re-derived real form");
+    assert.equal(caps.canRead(`${spelled}\\sublink.txt`), true, "8.3 component below the root expands");
+    assert.equal(caps.canRead(`${spelled}\\escape.txt`), false, "spelled escape hint still refused");
+    assert.equal(caps.listedEntries.has(`${spelled}\\escape.txt`.toLowerCase()), false, "escape hint unrecorded");
+});
