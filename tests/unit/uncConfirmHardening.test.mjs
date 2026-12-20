@@ -453,10 +453,15 @@ test("hardlink read confirm key carries inode identity", async (t) => {
     fs.linkSync(note, alias);
     await readOnce();
     // Same path, same name count, different inode: no coalescing.
-    fs.unlinkSync(note);
-    fs.unlinkSync(alias);
-    fs.writeFileSync(note, "data");
-    fs.linkSync(note, alias);
+    // Allocate the replacement while the old inode is still alive and
+    // rename over both names: unlink-then-recreate lets the filesystem
+    // reuse the freed inode, making the identity (and key) identical.
+    const next = path.join(home, "next.txt");
+    const nextAlias = path.join(home, "next-alias.txt");
+    fs.writeFileSync(next, "data");
+    fs.linkSync(next, nextAlias);
+    fs.renameSync(next, note);
+    fs.renameSync(nextAlias, alias);
     await readOnce();
     assert.equal(keys.length, 2);
     assert.notEqual(keys[0], keys[1]);
