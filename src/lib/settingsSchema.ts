@@ -1,22 +1,9 @@
-// valibot boundary schema for settings (settings.json load and the
-// bridge saveSettings path): known keys only, strict types/ranges,
-// unknown keys rejected. Replaced the hand-written
-// lib/validateSettings.js; the throwing
-// validateSettings/validateWindowState exports at the bottom are
-// the compatibility surface its callers and tests still use.
-//
-// env/shellArgs normalization (env denylist, shell-arg splitting)
-// lives in settingsNormalize.ts and is reused via rawTransform, so
-// its error messages survive verbatim. Parsing also normalizes:
-// env comes out as a record and shellArgs as string[], the shapes
-// loadSettings already produces by calling
-// normalizeEnv/normalizeShellArgs after validation.
-//
-// Every issue message is set explicitly so no message ever echoes
-// a received value. The maxmindLicenseKey schema additionally
-// redacts issue.input. Callers must still surface issue.message
-// only, never log raw issues: valibot path items carry the parent
-// object, secret included.
+// valibot boundary schema for settings: known keys only, strict types/ranges, unknown rejected.
+// Throwing validateSettings/validateWindowState below are the compatibility surface. env/
+// shellArgs normalization lives in settingsNormalize.ts via rawTransform (messages verbatim);
+// parsing also normalizes env to a record, shellArgs to string[]. Every issue message is
+// explicit so none echoes a received value; maxmindLicenseKey redacts issue.input. Surface
+// issue.message only, never raw issues: valibot path items carry the parent, secret included.
 import * as v from "valibot";
 import { normalizeEnv, normalizeShellArgs } from "./settingsNormalize.js";
 
@@ -63,11 +50,9 @@ const ifaceMessage = "settings.iface must be a string or false";
 const maxmindAccountIdMessage = "settings.maxmindAccountId must be empty or a numeric MaxMind account ID";
 const maxmindLicenseKeyMessage = "settings.maxmindLicenseKey must be empty or a MaxMind license key";
 
-// Per-key schemas, exported so loadSettings can keep its per-field
-// fallback: safeParse one key, keep the default when it fails.
-// env/shellArgs accept undefined/null (normalize* maps both to the
-// empty shape); every other key
-// rejects a present-but-undefined value via exactOptional below.
+// Per-key schemas so loadSettings keeps per-field fallback: safeParse one key, default on fail.
+// env/shellArgs accept undefined/null (normalize* maps to empty); other keys reject present-
+// but-undefined via exactOptional below.
 export const settingSchemas = {
     shell: boundedString("shell", 512),
     shellArgs: v.pipe(
@@ -240,12 +225,9 @@ export function safeParseWindowState(input: unknown) {
     return v.safeParse(windowStateSchema, input);
 }
 
-// Throwing compatibility surface for the deleted
-// lib/validateSettings.js: same verdicts, same messages, and the
-// same first fault — keys are checked in entry order (the whole-
-// object schema reports in schema-definition order instead), so a
-// multi-fault input throws exactly what the hand-written validator
-// threw. Validate only: normalization output is discarded.
+// Throwing compatibility surface for deleted validateSettings.js: same verdicts/messages/first
+// fault — keys checked in entry order (whole-object schema reports in definition order), so a
+// multi-fault input throws what the hand-written validator threw. Normalization discarded.
 export function validateSettings(settings: unknown): void {
     if (typeof settings !== "object" || settings === null || Array.isArray(settings)) {
         throw new Error("settings must be an object");

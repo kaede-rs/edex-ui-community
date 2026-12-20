@@ -84,5 +84,3 @@ export function registerWindowBridge(ctx: BridgeContext): void {
         return true;
     });
 }
-
-export const registerWindow = registerWindowBridge;

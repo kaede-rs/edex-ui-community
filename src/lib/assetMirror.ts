@@ -1,29 +1,16 @@
-// Mirror bundled assets (themes/keyboards/fonts) into userData
-// without clobbering user edits . A manifest in the
-// destination dir records the sha256 of each file as last mirrored
-// from the bundle:
-// - dest missing            -> copy, record hash
-// - dest == last mirrored   -> bundle updated: copy, record hash
-// - dest != last mirrored   -> user edited it: preserve, always
-// - no manifest entry       -> legacy install; a differing dest is
-//   indistinguishable from a user edit, so preserve it (delete the
-//   file to receive the bundled version) and record the bundle
-//   hash so the preserve decision sticks.
-// The old size+mtime heuristic overwrote any same-name theme whose
-// size changed, user edit or not.
-//
-// mirrorAssetsAsync is the boot path: the sync mirror
-// hashed ~750KB on both sides before the window existed (~98ms
-// fresh install, ~6ms warm, measured), so it now runs after window
-// creation and the theme/keyboard bridge handlers await it. The
-// sync version stays for tests and any caller that cannot await.
+// Mirror bundled assets (themes/keyboards/fonts) into userData without clobbering user edits.
+// Manifest records each file's last-mirrored sha256: missing -> copy; dest == mirrored -> bundle
+// updated, copy; dest != mirrored -> user edit, preserve always; no entry (legacy) -> preserve
+// a differing dest and record the bundle hash so the decision sticks. (Old size+mtime heuristic
+// overwrote same-name themes.) Async is the boot path: sync hashing ~750KB cost ~98ms fresh /
+// ~6ms warm before the window existed; bridge handlers await the mirror. Sync stays for tests.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import type { Stats } from "node:fs";
 import * as path from "node:path";
 import { copyFileAtomic, copyFileAtomicSync, writeFileAtomic, writeFileAtomicSync } from "./atomicWrite.js";
 
-export const MANIFEST_NAME = ".edex-mirror-manifest";
+const MANIFEST_NAME = ".edex-mirror-manifest";
 
 function hashBuffer(buf: Buffer): string {
     return crypto.createHash("sha256").update(buf).digest("hex");
@@ -97,11 +84,9 @@ function parseManifest(raw: string): Manifest {
     }
 }
 
-// Manifest v2 entries carry stat fingerprints alongside the
-// hash: when src and dest size+mtime both match the recorded
-// values, the files are unchanged since the last mirror and
-// hashing (~750KB both sides) is skipped entirely. Legacy
-// string entries (hash only) hash once and upgrade in place.
+// Manifest v2 carries stat fingerprints: src+dest size+mtime matching recorded values means
+// unchanged since last mirror, so hashing (~750KB both sides) is skipped. Legacy hash-only
+// entries hash once and upgrade in place.
 function manifestEntry(raw: ManifestEntry | string | undefined): ManifestEntry {
     if (typeof raw === "string") return { hash: raw };
     if (raw && typeof raw === "object" && typeof raw.hash === "string") return raw;

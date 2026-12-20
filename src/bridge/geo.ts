@@ -1,10 +1,6 @@
-// Geo namespace of the window.edex bridge: MaxMind location
-// lookup, explicit opt-in only. GeoIP runs only when
-// geoIpLookup is true AND the user configured their own MaxMind
-// account ID + license key; the database is downloaded from
-// MaxMind directly, never redistributed by this fork. In every
-// other state lookup returns null and ready reports true, so
-// netstat/globe degrade to no pins and nothing is downloaded.
+// Geo bridge: MaxMind lookup, explicit opt-in only (geoIpLookup true AND user's own MaxMind
+// account ID + key; DB downloaded from MaxMind directly, never redistributed). Otherwise
+// lookup returns null and ready true, so netstat/globe degrade to no pins, nothing downloads.
 import * as path from "node:path";
 import * as geoLookup from "../lib/geoLookup.js";
 import { pruneExpiredGeoDb } from "../lib/geoDbDownload.js";
@@ -54,11 +50,8 @@ export function registerGeoBridge(ctx: BridgeContext): void {
     invoke("geo", "lookup", async (ip) => {
         const settings = geoSettings();
         if (!settings) return null;
-        // IPv4 and IPv6 both occur (the external-IP service returns
-        // whichever family the connection used). Private/invalid input
-        // has no MaxMind record: return null quietly instead of rejecting
-        // — netstat polls this and a rejection spammed the log every
-        // cycle on a real machine.
+        // IPv4 and IPv6 both occur. Private/invalid input has no MaxMind record: return null quietly
+        // instead of rejecting — netstat polls this and rejections spammed the log every cycle.
         if (typeof ip !== "string" || !isPublicIp(ip)) return null;
         // lookup() resolves null when the database is unavailable
         // (download failed, expired copy deleted): no pins.
@@ -73,5 +66,3 @@ export function registerGeoBridge(ctx: BridgeContext): void {
         return !settings || geoLookup.isReady({ ...settings, userDataDir });
     });
 }
-
-export const registerGeo = registerGeoBridge;

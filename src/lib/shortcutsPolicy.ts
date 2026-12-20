@@ -1,15 +1,10 @@
-// Shortcut list policy shared by boot (default file) and the
-// bridge (registration cap). The cap is an abuse bound, not a
-// product limit: a user's shortcuts.json may legitimately hold
-// hundreds of custom entries, so it sits far above the default
-// set while still bounding IPC payload and registration work.
+// Shortcut cap shared by boot/bridge: an abuse bound, not a product limit — a user's
+// shortcuts.json may hold hundreds, so it sits far above the default set while bounding IPC
+// payload and registration work.
 export const MAX_SHORTCUTS = 1024;
 
-// An over-cap list is truncated to the first MAX_SHORTCUTS
-// entries, never rejected: the user's shortcuts.json may
-// legitimately exceed the cap, and dropping the excess must
-// not block boot or registration. The warning latches because
-// registration repeats on every window focus.
+// Over-cap lists truncate to MAX_SHORTCUTS, never reject: excess must not block boot or
+// registration. Warning latches because registration repeats on every window focus.
 export function createShortcutsCapper(warn: (message: string) => void): <T>(shortcuts: readonly T[]) => T[] {
     let warned = false;
     return (shortcuts) => {
@@ -20,6 +15,33 @@ export function createShortcutsCapper(warn: (message: string) => void): <T>(shor
         }
         return shortcuts.slice(0, MAX_SHORTCUTS);
     };
+}
+
+// macOS Cmd twin of a Ctrl trigger, or null: non-darwin never changes, no leading Ctrl = no
+// twin, already naming Cmd/Command/Meta/Super = user's own binding. Bridge registers the twin
+// alongside the original (both live) unless the user's list already claims that trigger.
+// System-reserved Cmd combos never get a twin: Cmd+Tab / Cmd+Shift+Tab is the app switcher
+// (the default NEXT_TAB/PREVIOUS_TAB Ctrl triggers would otherwise fight it), Cmd+Space is
+// Spotlight, Cmd+` / Cmd+Shift+` cycles windows. Extra modifiers (Alt etc.) make a different
+// combo the system does not reserve, so those still twin.
+const SYSTEM_RESERVED_CMD_KEYS = new Set(["tab", "`"]);
+
+function isSystemReservedCmdTwin(rest: string): boolean {
+    const parts = rest.toLowerCase().split("+");
+    const key = parts.at(-1) ?? "";
+    const modifiers = parts.slice(0, -1);
+    if (key === "space") return modifiers.length === 0;
+    if (!SYSTEM_RESERVED_CMD_KEYS.has(key)) return false;
+    return modifiers.every((modifier) => modifier === "shift");
+}
+
+export function darwinCmdTrigger(trigger: string, platform: string): string | null {
+    if (platform !== "darwin") return null;
+    if (!/^ctrl\+/i.test(trigger)) return null;
+    if (/(^|\+)(cmd|command|meta|super)\+/i.test(trigger)) return null;
+    const rest = trigger.slice(trigger.indexOf("+") + 1);
+    if (isSystemReservedCmdTwin(rest)) return null;
+    return `Cmd+${rest}`;
 }
 
 export interface Shortcut {

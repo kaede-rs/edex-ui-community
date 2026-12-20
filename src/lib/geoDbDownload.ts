@@ -1,37 +1,20 @@
-// GeoLite2-City database fetch from MaxMind directly, Node builtins
-// only. The fork does not redistribute the database:
-// redistributing GeoLite data requires a MaxMind Commercial
-// Redistribution License, so each user downloads it with their own
-// MaxMind account ID + license key after explicitly opting in
-// (geoIpLookup, default off). The former path — downloading from
-// the upstream author's node-geolite2-redist mirror with no EULA
-// flow — is removed.
-//
-// Lifecycle (GeoLite EULA): attribution is shown in README,
-// THIRD-PARTY-NOTICES.md and the settings editor; the database is
-// refreshed at most once a day (checked when the reader loads);
-// a copy older than 30 days that cannot be refreshed is deleted
-// and lookup disables itself rather than keeping stale data; a
-// cached copy with no recorded download date (e.g. left by the old
-// mirror path) is treated as expired. Deleting the license key in
-// settings deletes the database (bridge/settings.js).
-//
-// Integrity: the tarball's sha256 is fetched from MaxMind's
-// .sha256 endpoint (same origin, so this detects corruption, not
-// a compromised MaxMind) and verified before the atomic rename,
-// so a corrupt download never replaces a working copy. Downloads
-// are size-capped while streaming: the cap aborts the transfer
-// instead of buffering an unbounded body first.
+// GeoLite2-City fetch from MaxMind directly (Node builtins): the fork must not redistribute it
+// (needs a Commercial Redistribution License), so each user downloads with their own account ID
+// + key after opting in (geoIpLookup, default off); the old mirror path is removed. Lifecycle:
+// attribution in README/NOTICES/settings; refresh at most daily; a >30-day copy that cannot
+// refresh is deleted and lookup disables (undated cached copies count as expired); deleting the
+// key deletes the DB. Integrity: sha256 from MaxMind's endpoint (same origin: detects corruption,
+// not a compromised MaxMind) verified before atomic rename; downloads size-capped while streaming.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as zlib from "node:zlib";
 import { writeFileAtomic } from "./atomicWrite.js";
 
-export const DB_NAME = "GeoLite2-City";
+const DB_NAME = "GeoLite2-City";
 // MaxMind documented permalink; basic auth accountId:licenseKey.
 // suffix=tar.gz.sha256 returns "<sha256>  GeoLite2-City.tar.gz".
-export const MAXMIND_DOWNLOAD_URL = `https://download.maxmind.com/geoip/databases/${DB_NAME}/download`;
+const MAXMIND_DOWNLOAD_URL = `https://download.maxmind.com/geoip/databases/${DB_NAME}/download`;
 // The City tarball is ~30MB gzipped / ~70MB raw today; caps are far
 // above that so a broken or hostile endpoint cannot exhaust memory.
 const MAX_TARBALL_BYTES = 256 * 1024 * 1024;
@@ -41,11 +24,8 @@ const FETCH_TIMEOUT_MS = 120000;
 export const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MAX_DB_AGE_MS = 30 * REFRESH_INTERVAL_MS;
 
-// Extract one regular file (matched by basename) from a .tar.gz
-// buffer. Only the entry we asked for is materialized; every other
-// entry is skipped by size, so archive paths never reach the disk.
-// Handles ustar prefix fields, pax `path=` overrides and GNU long
-// names — the three ways a tar writer can spell a long path.
+// Extract one regular file (by basename) from a .tar.gz buffer; other entries skipped by size so
+// archive paths never reach disk. Handles ustar prefix, pax path= and GNU long names.
 export function extractFileFromTarGz(tarGz: Buffer, wantedBasename: string): Buffer {
     const tar = zlib.gunzipSync(tarGz, { maxOutputLength: MAX_DB_BYTES + 1024 * 1024 });
     let offset = 0;
@@ -146,10 +126,8 @@ export async function deleteGeoDb(cacheDir: string): Promise<void> {
     await fs.promises.rm(metaPathFor(cacheDir), { force: true });
 }
 
-// Read a response body with a hard cap enforced while streaming:
-// exceeding the cap cancels the transfer instead of buffering the
-// whole body first. Falls back to arrayBuffer() for fetch
-// implementations without a web-stream body (tests).
+// Read a body with a hard cap enforced while streaming: exceeding it cancels the transfer
+// instead of buffering first. Falls back to arrayBuffer() without a web-stream body (tests).
 export async function readBodyCapped(response: Response, maxBytes: number): Promise<Buffer> {
     const declared = Number(response.headers?.get?.("content-length"));
     if (Number.isFinite(declared) && declared > maxBytes) {
@@ -180,12 +158,9 @@ function basicAuth(accountId: string, licenseKey: string): string {
     return `Basic ${Buffer.from(`${accountId}:${licenseKey}`, "utf8").toString("base64")}`;
 }
 
-// Ensure a fresh-enough GeoLite2-City database exists in cacheDir,
-// downloading it from MaxMind with the user's own credentials when
-// missing or due a refresh (at most once a day). Throws when no
-// usable database can be provided: no credentials, download
-// failure with no copy, or a copy older than 30 days whose refresh
-// failed (that copy is deleted first, per the EULA lifecycle).
+// Ensure a fresh-enough GeoLite2-City DB in cacheDir, downloading with the user's credentials
+// when missing/due (at most daily). Throws when none usable: no credentials, download failure
+// with no copy, or >30-day copy whose refresh failed (deleted first, EULA lifecycle).
 export interface EnsureGeoDbOptions {
     accountId?: string | undefined;
     licenseKey?: string | undefined;

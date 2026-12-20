@@ -1,9 +1,5 @@
-// Sysinfo namespace of the window.edex bridge: on-demand calls
-// plus the aggregated-poll subscription controls. The service
-// (src/main/sysinfo.ts) owns polling and pushes diffs on
-// edex:sysinfo:update; boot's startSysinfo hook creates it and
-// registers this bridge. This module only forwards, preserving
-// the preload surface.
+// Sysinfo bridge: on-demand calls + aggregated-poll subscription controls. main/sysinfo.ts owns
+// polling and pushes diffs; this module only forwards, preserving the preload surface.
 import { invoke, send } from "./context.js";
 import type { BridgeContext, SysinfoLike } from "./context.js";
 
@@ -16,5 +12,3 @@ export function registerSysinfoBridge(ctx: BridgeContext, service: SysinfoLike):
     });
     send("sysinfo", "setIface", (iface) => service.setIface(iface));
 }
-
-export const registerSysinfo = registerSysinfoBridge;

@@ -1,19 +1,8 @@
-// Main side of the systeminformation worker pool, Electrobun/Bun
-// edition. Replaces src/_multithread.ts: Electron utility
-// processes become Bun Workers (src/main/siWorker.ts), ipcMain
-// handlers become SysinfoService methods the RPC layer calls, and
-// webContents.send becomes the injected push callback. Pool,
-// cache, poller and payload shapes are unchanged, so the renderer
-// siProxy contract (pushes on "edex:sysinfo:update" as
-// { [key]: { value, intervalMs } }) holds as-is.
-//
-// systeminformation is imported lazily, only for the
-// main-process fallback (worker-death resilience: panels keep
-// updating for 60s instead of freezing while respawn backs
-// off). It is external to the main bundle and copied beside it
-// (electrobun.config.ts), so neither its parse nor its load
-// touches the startup path; the worker bundle carries its own
-// bundled copy for the steady-state path.
+// Worker pool main side: Bun Workers replace Electron utility processes, SysinfoService methods
+// replace ipcMain, push callback replaces webContents.send. Pool/cache/poller/payload shapes
+// unchanged, so the siProxy contract holds. si imported lazily only for main-process fallback
+// (panels update for 60s while respawn backs off); external to the main bundle and copied
+// beside it, so its parse/load never touches startup; worker bundle carries its own copy.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import { safeParseSysinfoCall } from "../lib/sysinfoSchema.js";
@@ -65,6 +54,11 @@ interface ProcessRow {
     name: string;
     cpu: number;
     mem: number;
+    // Full-list (process modal) fields; absent rows in tests
+    // pass through as undefined, as before.
+    user?: string;
+    state?: string;
+    started?: string;
 }
 
 type SiModule = Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -87,18 +81,18 @@ export class SysinfoService {
         processesAggTop: 1900,
         processesCount: 4900,
         battery: 9000,
-        // Static identity (model/cores), bounded at 1h rather than
-        // Infinity so VM resize / CPU hotplug is eventually seen;
-        // live speed uses cpuCurrentSpeed. No TTL exceeds this.
+        // Static identity bounded at 1h, not Infinity, so VM resize/hotplug is eventually seen; live
+        // speed uses cpuCurrentSpeed. Matches the 1h poll interval: shorter TTL would re-execute si
+        // between polls for data that cannot change. No TTL exceeds this.
         cpu: 3600000,
-        system: 60000,
-        chassis: 60000,
+        system: 3600000,
+        chassis: 3600000,
         blockDevices: 30000,
         networkInterfaces: 30000,
         fsSize: 10000,
         currentLoad: 400,
         cpuCurrentSpeed: 900,
-        cpuTemperature: 4900,
+        cpuTemperature: 9900,
         networkStats: 900,
         networkConnections: 4900,
         mem: 1400,
@@ -107,14 +101,26 @@ export class SysinfoService {
     // (only networkStats takes one), so this is a belt-and-braces cap.
     private static readonly CACHE_MAX_ENTRIES = 64;
     // Workers idle-shutdown: polling stops while hidden, so after
-    // 10s without a call the pool exits; the next call re-spawns
-    // lazily.
-    private static readonly WORKER_IDLE_MS = 10000;
+    // 60s without a call the pool exits; the next call re-spawns
+    // lazily. 10s made every brief hide/show pay spawn + si parse
+    // + first exec (~700ms of stale panels); a minute of one idle
+    // worker is cheaper than that respawn on every return.
+    private static readonly WORKER_IDLE_MS = 60000;
+    // Minimum tick gap: an overrun tick makes the next overdue and a 0ms timer chains ticks
+    // back-to-back, saturating the worker. 100ms bounds overload to 10/s with at most 100ms
+    // staleness; normal grid delay unaffected. Event-driven refreshes still tick immediately.
+    private static readonly POLL_MIN_DELAY_MS = 100;
     private static readonly PROCESS_VIEWS = new Set(["processesTop", "processesAggTop", "processesCount"]);
 
     private readonly workers = new Map<number, WorkerEntry>();
     private readonly queue = new Map<number, QueuedRequest>();
     private readonly cache = new Map<string, { expires: number; value: unknown }>();
+    // Process-view transforms memoized per cached value identity:
+    // a cache hit used to re-sort/re-aggregate the full list for
+    // every view call. WeakMap so expired values take their
+    // views with them. Callers get the same object back; it only
+    // crosses IPC by structured clone, never mutated in main.
+    private readonly transformMemo = new WeakMap<object, Map<string, unknown>>();
     private readonly inflight = new Map<string, Promise<unknown>>();
     private requestID = 0;
     private workerSeq = 0;
@@ -122,10 +128,8 @@ export class SysinfoService {
     private siInvokes = 0;
     private siPushes = 0;
     private lastCallAt = Date.now();
-    // Respawn backoff/fallback policy: a worker crashing on
-    // startup must not spawn-loop; after repeated rapid exits the
-    // pool stops spawning for a cooldown and dispatch runs si in
-    // the main process. Intentional (idle) stops are per-worker.
+    // Respawn backoff/fallback: a startup-crashing worker must not spawn-loop; after repeated rapid
+    // exits the pool cools down and dispatch runs si in main. Idle stops are per-worker.
     private readonly backoff = createWorkerBackoff();
     private respawnTimer: NodeJS.Timeout | null = null;
     private retireTimer: NodeJS.Timeout | null = null;
@@ -168,6 +172,10 @@ export class SysinfoService {
     // are the exact strings lib/sysinfoPolicy.js threw
     // (unit-tested parity).
     async call(type: unknown, ...args: unknown[]): Promise<unknown> {
+        // After dispose the pool must stay dead: a late call used
+        // to re-spawn a worker with no retire timer left to stop
+        // it. Reject immediately instead.
+        if (this.disposed) throw new Error("systeminformation service disposed");
         this.siInvokes++;
         const parsed = safeParseSysinfoCall(type, args);
         if (!parsed.success) {
@@ -177,15 +185,11 @@ export class SysinfoService {
         return this.callSysinfo(parsed.output.type, parsed.output.args);
     }
 
-    // Aggregated polling + diff push: while subscribed and
-    // visible, main polls SI_POLL_SCHEDULE and pushes changed
-    // values in one message per tick; the renderer proxy answers
-    // panel polls from those values instead of invoking per poll.
-    // Hidden stops the poller, which also lets the worker pool
-    // idle-stop. call() stays for on-demand calls (fsSize,
-    // blockDevices, process modal) and as fallback whenever a
-    // pushed value is missing or stale.
+    // Aggregated polling + diff push: subscribed+visible, main polls the schedule and pushes changed
+    // values per tick; proxy answers from those instead of invoking per poll. Hidden stops the
+    // poller (pool idle-stops). call() stays for on-demand and missing/stale fallback.
     subscribe(): void {
+        if (this.disposed) return;
         this.poller.subscribed = true;
         // Fresh values immediately, not at the next panel poll.
         this.poller.lastRunAt.clear();
@@ -195,7 +199,7 @@ export class SysinfoService {
     }
 
     setActive(active: boolean): void {
-        if (typeof active !== "boolean") return;
+        if (typeof active !== "boolean" || this.disposed) return;
         const wasActive = this.poller.active;
         this.setPollerActive(active);
         if (active && !wasActive) {
@@ -207,6 +211,7 @@ export class SysinfoService {
     }
 
     setIface(iface: unknown): void {
+        if (this.disposed) return;
         const parsed = safeParseSysinfoCall("networkStats", [iface]);
         if (!parsed.success) {
             this.log.warn(`Illegal sysinfo iface: ${parsed.issues[0].message}`);
@@ -239,13 +244,24 @@ export class SysinfoService {
         }
     }
 
-    private spawnWorker(): WorkerEntry {
+    private spawnWorker(): WorkerEntry | null {
         // Packaged: pre-bundled siWorker.js beside the main bundle
         // (tools/build-worker.ts). Source checkout: the .ts next
         // to this file, which Bun Workers load directly.
         const bundled = new URL("./siWorker.js", import.meta.url);
         const workerUrl = fs.existsSync(bundled) ? bundled : new URL("./siWorker.ts", import.meta.url);
-        const worker = new Worker(workerUrl);
+        let worker: Worker;
+        try {
+            worker = new Worker(workerUrl);
+        } catch (err) {
+            // Spawn itself failed (missing/corrupt bundle): count as rapid exit so backoff engages and
+            // dispatch falls back to main-process si, instead of every call rejecting on the same throw.
+            this.log.error(
+                `systeminformation worker spawn failed: ${err instanceof Error ? err.message : String(err)}`
+            );
+            this.backoff.noteExit({ now: Date.now(), uptimeMs: 0 });
+            return null;
+        }
         const entry: WorkerEntry = {
             id: ++this.workerSeq,
             worker,
@@ -343,19 +359,14 @@ export class SysinfoService {
     }
 
     private ensureWorkers(): void {
-        // Spawn one worker up front; the second only when the
-        // first is busy (dispatch calls ensureWorkers again then).
-        // During backoff/fallback no spawn happens: dispatch then
-        // runs si directly in the main process for that call.
+        // Spawn one worker up front; second only when the first is busy. During backoff/fallback no
+        // spawn: dispatch runs si directly in main for that call.
         if (this.liveWorkers().length === 0 && this.backoff.canFork(Date.now())) this.spawnWorker();
     }
 
     private retireIdleWorkers(): void {
-        // Per-worker retirement: a second worker spawned for a
-        // burst must not linger for the whole session just because
-        // the pool as a whole never goes idle while visible.
-        // Retire surplus workers with no pending work for
-        // WORKER_IDLE_MS; intentional stop, so no crash backoff.
+        // Per-worker retirement: a burst-spawned second worker must not linger all session because the
+        // pool never idles while visible. Retire surplus idle WORKER_IDLE_MS; intentional, no backoff.
         const surplus = this.liveWorkers()
             .filter(
                 (entry) => entry.pending.size === 0 && Date.now() - entry.lastPendingAt > SysinfoService.WORKER_IDLE_MS
@@ -392,6 +403,7 @@ export class SysinfoService {
     }
 
     private async dispatch(type: string, args: readonly unknown[]): Promise<unknown> {
+        if (this.disposed) throw new Error("systeminformation service disposed");
         if (this.executeOverride) return this.executeOverride(type, args);
         this.ensureWorkers();
         let entry = this.leastBusyWorker();
@@ -427,12 +439,8 @@ export class SysinfoService {
                 this.queue.delete(id);
                 dispatchEntry.pending.delete(id);
                 reject(new Error(`systeminformation.${type} timed out after ${SysinfoService.REQUEST_TIMEOUT_MS}ms`));
-                // Watchdog: a worker whose si call hangs (stuck
-                // ps/lsof child) would otherwise wedge the pool —
-                // every later request queues onto it and times out
-                // forever. Two consecutive timeouts = terminate and
-                // let the exit policy respawn/fall back. A single
-                // slow call only rejects its caller.
+                // Watchdog: a hung si call (stuck ps/lsof) wedges the pool forever. Two consecutive timeouts =
+                // terminate, exit policy respawns/falls back. A single slow call only rejects its caller.
                 dispatchEntry.consecutiveTimeouts++;
                 if (dispatchEntry.consecutiveTimeouts >= 2 && !dispatchEntry.exited) {
                     this.log.error("systeminformation worker timed out twice in a row; terminating it for respawn.");
@@ -448,14 +456,49 @@ export class SysinfoService {
         });
     }
 
-    // Trimmed processes() views: full list stays in main cache;
-    // renderer gets top rows / count only (payload was the
-    // largest recurring IPC transfer). processesAggTop is the
-    // toplist's excludeThreads view (same-name cpu/mem merged)
-    // computed here instead of shipping the full list to the
-    // renderer every 2s for it to merge.
+    // Trimmed processes() views: full list stays in main cache; renderer gets top rows/count only
+    // (largest recurring IPC payload). processesAggTop (same-name cpu/mem merged) computed here
+    // instead of shipping the full list every 2s for the renderer to merge.
     private transformResult(type: string, value: unknown): unknown {
+        if (
+            (type === "processes" ||
+                type === "processesTop" ||
+                type === "processesAggTop" ||
+                type === "processesCount") &&
+            value !== null &&
+            typeof value === "object"
+        ) {
+            let views = this.transformMemo.get(value);
+            if (!views) {
+                views = new Map();
+                this.transformMemo.set(value, views);
+            }
+            if (!views.has(type)) views.set(type, this.computeProcessView(type, value));
+            return views.get(type);
+        }
+        return value;
+    }
+
+    private computeProcessView(type: string, value: unknown): unknown {
         if (type === "processesCount") return { all: (value as { all: unknown }).all };
+        if (type === "processes") {
+            // Modal renders pid/name/user/cpu/mem/state/started only; si rows also carry command/params/path
+            // (full argv, can embed secrets) per process. Drop unused fields; counts ride unchanged.
+            const list = (value as { list?: unknown }).list;
+            if (!Array.isArray(list)) return value;
+            return {
+                ...(value as Record<string, unknown>),
+                list: (list as ProcessRow[]).map(({ pid, name, user, cpu, mem, state, started }) => ({
+                    pid,
+                    name,
+                    user,
+                    cpu,
+                    mem,
+                    state,
+                    started,
+                })),
+            };
+        }
         if (type === "processesTop" || type === "processesAggTop") {
             let list = [...(value as { list: ProcessRow[] }).list];
             if (type === "processesAggTop") {
@@ -500,10 +543,8 @@ export class SysinfoService {
                     if (this.cache.size >= SysinfoService.CACHE_MAX_ENTRIES) {
                         this.cache.delete(this.cache.keys().next().value as string);
                     }
-                    // Shared entries (processes views) expire at
-                    // the shortest TTL among their views: storing
-                    // with the longest let processesCount's 4.9s
-                    // TTL serve stale data to processesTop (1.9s).
+                    // Shared entries (processes views) expire at the shortest view TTL: longest let processesCount's
+                    // 4.9s TTL serve stale data to processesTop (1.9s).
                     this.cache.set(key, {
                         expires: Date.now() + Math.min(ttl, SysinfoService.CACHE_TTL_MS[siType] ?? ttl),
                         value,
@@ -518,22 +559,21 @@ export class SysinfoService {
 
     private async pollTick(): Promise<void> {
         const poller = this.poller;
-        if (!poller.subscribed || !poller.active || poller.ticking) return;
+        if (this.disposed || !poller.subscribed || !poller.active || poller.ticking) return;
         const due = duePollEntries(SI_POLL_SCHEDULE, poller.lastRunAt, Date.now(), Boolean(poller.iface));
-        if (!due.length) return;
+        if (!due.length) {
+            this.schedulePollTimer();
+            return;
+        }
         poller.ticking = true;
         try {
             const updates: Record<string, { value: unknown; intervalMs: number }> = {};
-            // Cap concurrency: the first tick has every entry due,
-            // and 11 concurrent systeminformation execs in one
-            // worker starve each other past the request timeout
-            // on a loaded machine (panels then pin fallback
-            // shapes). Three at a time drains the burst in ~1s.
+            // Cap concurrency: first tick has every entry due, and 11 concurrent si execs in one worker
+            // starve past the request timeout on a loaded machine (panels pin fallbacks). Three at a time
+            // drains the burst in ~1s.
             const runEntry = async (entry: (typeof due)[number]): Promise<void> => {
-                // Align to the wall-second grid: every interval
-                // is a whole number of seconds, so due entries
-                // group into one push message per second instead
-                // of scattering across ticks by start offset.
+                // Align to the wall-second grid: intervals are whole seconds, so due entries group into one
+                // push per second instead of scattering across ticks by start offset.
                 const now = Date.now();
                 poller.lastRunAt.set(entry.type, now - (now % 1000));
                 try {
@@ -548,19 +588,19 @@ export class SysinfoService {
                         updates.processesAggTop = { value: aggTop, intervalMs: entry.intervalMs };
                         updates.processesCount = { value: count, intervalMs: entry.intervalMs };
                     } else if (entry.type === "networkStats") {
-                        const value = await this.callSysinfo("networkStats", [poller.iface]);
-                        updates[`networkStats:${poller.iface}`] = { value, intervalMs: entry.intervalMs };
+                        // Bind iface before the await: setIface
+                        // during the call would otherwise label
+                        // this value with the new iface's key.
+                        const iface = poller.iface;
+                        const value = await this.callSysinfo("networkStats", [iface]);
+                        updates[`networkStats:${iface}`] = { value, intervalMs: entry.intervalMs };
                     } else {
                         const value = await this.callSysinfo(entry.type, []);
                         updates[entry.type] = { value, intervalMs: entry.intervalMs };
                     }
                 } catch (err) {
-                    // A failed poll keeps the previous pushed
-                    // value; never kill the tick. Backdate
-                    // lastRunAt so the entry retries within ~5s
-                    // instead of consuming its whole interval
-                    // (a failed 1h cpu poll otherwise stays
-                    // silent on the push channel for an hour).
+                    // Failed poll keeps previous pushed value; never kill the tick. Backdate lastRunAt to retry in
+                    // ~5s instead of consuming the interval (a failed 1h cpu poll stays silent an hour otherwise).
                     poller.lastRunAt.set(entry.type, now - entry.intervalMs + Math.min(5000, entry.intervalMs));
                     this.log.warn(
                         `sysinfo poll ${entry.type} failed: ${err instanceof Error ? err.message : String(err)}`
@@ -576,10 +616,8 @@ export class SysinfoService {
             const changed: Record<string, { value: unknown; intervalMs: number }> = {};
             for (const [key, update] of Object.entries(updates)) {
                 const diff = diffPushValue(poller.lastPushedValue.get(key), update.value);
-                // Heartbeat: unchanged values re-push at most every
-                // 30s so the renderer's staleness expiry (which
-                // falls back to call() if the poller dies) does not
-                // fire for legitimately static data.
+                // Heartbeat: unchanged values re-push at most every 30s so renderer staleness expiry (fallback
+                // to call() if poller dies) does not fire for legitimately static data.
                 const heartbeat = Date.now() - (poller.lastPushedAt.get(key) || 0) >= 30000;
                 if (diff.changed || heartbeat) {
                     poller.lastPushedValue.set(key, diff.value);
@@ -593,17 +631,45 @@ export class SysinfoService {
             }
         } finally {
             poller.ticking = false;
+            this.schedulePollTimer();
         }
     }
 
+    // Wake at next due entry, not every 250ms: whole-second grid makes due times exact. Recomputed
+    // after every tick, so backdated retries and mid-tick-due entries fire on schedule (subject to
+    // POLL_MIN_DELAY_MS, which only bites when overdue).
+    private schedulePollTimer(): void {
+        const poller = this.poller;
+        if (poller.timer) {
+            clearTimeout(poller.timer);
+            poller.timer = null;
+        }
+        if (this.disposed || !poller.subscribed || !poller.active) return;
+        const now = Date.now();
+        let delay = Infinity;
+        for (const entry of SI_POLL_SCHEDULE) {
+            if (entry.needsIface && !poller.iface) continue;
+            const last = poller.lastRunAt.get(entry.type);
+            delay = Math.min(delay, last === undefined ? 0 : last + entry.intervalMs - now);
+        }
+        // Cap guards clock skew (lastRunAt in the future); the 1s
+        // currentLoad entry bounds the normal delay to <=1s.
+        // Floor prevents back-to-back ticks when overdue.
+        delay = Math.max(SysinfoService.POLL_MIN_DELAY_MS, Math.min(delay, 60000));
+        poller.timer = setTimeout(() => {
+            poller.timer = null;
+            void this.pollTick();
+        }, delay);
+        poller.timer.unref();
+    }
+
     private setPollerActive(active: boolean): void {
+        if (this.disposed) active = false;
         this.poller.active = active;
-        if (active && this.poller.subscribed && !this.poller.timer) {
-            this.poller.timer = setInterval(() => void this.pollTick(), 250);
-            this.poller.timer.unref();
+        if (active && this.poller.subscribed) {
             void this.pollTick();
         } else if (!active && this.poller.timer) {
-            clearInterval(this.poller.timer);
+            clearTimeout(this.poller.timer);
             this.poller.timer = null;
         }
     }

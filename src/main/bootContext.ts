@@ -1,10 +1,7 @@
-// Contract between boot (src/main/boot.ts) and the bridge/RPC
-// handlers: everything stateful the handlers close over. Replaces
-// src/bridge/context.ts, whose Electron-typed fields (app, screen,
-// shell, clipboard, globalShortcut, ipc) have no Electrobun
-// equivalents with the same shape; handlers use these adapters
-// instead. Stateless dependencies (node builtins, lib/ modules)
-// are imported directly by each handler module.
+// Contract between boot and bridge/RPC handlers: everything stateful they close over. Handlers
+// use these adapters (Electron-typed fields have no Electrobun equivalents); stateless deps
+// (node builtins, lib/) are imported directly by each handler module.
+import type { ConfirmResult } from "../lib/confirmQueue.js";
 import type { FsCapabilities } from "../lib/fsCapabilities.js";
 import type { DisplayGeometry, WindowBounds } from "../lib/windowGeometry.js";
 
@@ -24,10 +21,8 @@ export type LogType =
     | "timeEnd";
 export type BootLogger = Record<LogType, (...args: unknown[]) => void>;
 
-// Settings as loadSettings returns them: defaults merged, env and
-// shellArgs normalized (env denylist applied in lib). Only the
-// fields main reads are named; the rest rides along for
-// getSettings.
+// Settings as loadSettings returns them: defaults merged, env/shellArgs normalized. Only fields
+// main reads are named; the rest rides along for getSettings.
 export interface BootSettings {
     [key: string]: unknown;
     shell: string;
@@ -134,6 +129,14 @@ export interface BootHooks {
 export interface BootContext {
     log: BootLogger;
     version: string;
+    // process.platform, injected so bridge handlers that branch
+    // on it (darwin Cmd shortcut twins) stay unit-testable.
+    platform: string;
+    // Shell whose quoting rules the spawned terminal speaks (resolved, fallback, symlink/wrappers
+    // accounted), set by initApp before the window exists; null until then. Renderer quotes clicks
+    // with this, never raw settings.shell, which may name a shell that did not spawn.
+    readonly resolvedShell: string | null;
+    setResolvedShell: (shell: string) => void;
     isPackaged: boolean;
     // CLI flags that override settings for this run.
     flags: { nointro: boolean; nocursor: boolean };
@@ -159,8 +162,13 @@ export interface BootContext {
     reject: (message: string) => never;
     // Main-side confirmation for persistence-affecting writes.
     // Default Cancel, serialized/coalesced/rate-limited; renderer
-    // content cannot fake the answer.
-    confirmInMain: (title: string, detail: string) => Promise<boolean>;
+    // content cannot fake the answer. contentKey (hash of the exact
+    // operation, never shown) is what lets identical pending
+    // requests coalesce into one dialog; omit it and nothing
+    // coalesces. Title+detail alone must not be the key: a save
+    // dialog shows path+size, so same-size different content would
+    // share one Allow.
+    confirmInMain: (title: string, detail: string, contentKey?: string) => Promise<ConfirmResult>;
     requireAbsolutePath: (value: unknown, name: string) => string;
     requireName: (value: unknown, name: string) => string;
     validateSettingsSemantics: (settings: unknown) => Promise<void>;

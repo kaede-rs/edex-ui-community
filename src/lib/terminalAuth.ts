@@ -1,11 +1,9 @@
-// Terminal WebSocket token auth: loopback bind + per-launch token
-// delivered only via the bridge. The token travels in
-// the Sec-WebSocket-Protocol header, not the URL query, so it cannot
-// leak through URL logging/history. The client offers
-// ["edex-terminal", <token>]; the server selects "edex-terminal".
+// Terminal WebSocket token auth: loopback bind + per-launch token via bridge only. Token rides
+// Sec-WebSocket-Protocol, not the URL query, so it cannot leak via URL logging/history. Client
+// offers ["edex-terminal", token]; server selects "edex-terminal".
 import * as crypto from "node:crypto";
 
-export const TERMINAL_SUBPROTOCOL = "edex-terminal";
+const TERMINAL_SUBPROTOCOL = "edex-terminal";
 
 export function generateTerminalToken(): string {
     return crypto.randomBytes(32).toString("hex");
@@ -20,7 +18,7 @@ export function isLoopbackAddress(address: unknown): boolean {
     );
 }
 
-export function tokenFromProtocols(headerValue: unknown): string | null {
+function tokenFromProtocols(headerValue: unknown): string | null {
     if (typeof headerValue !== "string") return null;
     const protocols = headerValue.split(",").map((p) => p.trim());
     if (!protocols.includes(TERMINAL_SUBPROTOCOL)) return null;

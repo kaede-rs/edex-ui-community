@@ -8,16 +8,10 @@ import type { BridgeContext } from "./context.js";
 
 export function registerNetBridge(ctx: BridgeContext): void {
     const { readSettingsSync, reject } = ctx;
-    // net: mirrors Netstat (renderer) — same myexternalip.com request and
-    // TCP-connect ping with process.hrtime(), same 1900ms timeout.
-    // localAddress must be one of this machine's interface
-    // addresses, the external-IP response is status/size validated, and
-    // ping may only target the configured pingAddr (or the default) on
-    // port 80 — it is a connectivity check, not a LAN probe.
-    // Bun compat: net.Socket localAddress binding verified under
-    // Bun 1.4.4; node:https localAddress/agent options unverified
-    // (external HTTPS unreachable from the dev VM), so the request
-    // deadline below is enforced with an explicit timer as well.
+    // net: mirrors Netstat — myexternalip.com request + TCP ping, 1900ms timeout. localAddress must
+    // be an interface address, response status/size validated, ping only to configured pingAddr:80
+    // (connectivity check, not a LAN probe). Bun: net.Socket localAddress verified 1.4.4; https
+    // localAddress unverified, so the deadline is also an explicit timer.
     const netHttpsAgent = new https.Agent({ keepAlive: false, maxSockets: 10 });
     function requireLocalAddress(localAddress: unknown): string {
         if (typeof localAddress !== "string" || net.isIP(localAddress) === 0) {
@@ -123,5 +117,3 @@ export function registerNetBridge(ctx: BridgeContext): void {
         });
     });
 }
-
-export const registerNet = registerNetBridge;

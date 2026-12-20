@@ -1,26 +1,30 @@
-// Electrobun main-process boot: the _boot.ts responsibilities
-// without Electron. Window/RPC/terminal/sysinfo wiring lives here
-// or behind BootHooks; bridge handlers consume BootContext
-// (src/main/bootContext.ts) and register against the RPC registry.
+// Main-process boot without Electron. Window/RPC/terminal/sysinfo wiring here or behind
+// BootHooks; bridge handlers consume BootContext and register against the RPC registry.
 import { BrowserView, BrowserWindow, BuildConfig, GlobalShortcut, Screen, Utils } from "electrobun/main";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createRequire } from "node:module";
 import { normalizeEnv, normalizeShellArgs } from "../lib/settingsNormalize.js";
 import { safeParseSetting, settingSchemas } from "../lib/settingsSchema.js";
 import type { SettingKey } from "../lib/settingsSchema.js";
 import { FsCapabilities } from "../lib/fsCapabilities.js";
 import { ConfirmQueue } from "../lib/confirmQueue.js";
+import { sanitizeConfirmDetail, sanitizeConfirmText } from "../lib/confirmText.js";
 import { mirrorAssetsAsync } from "../lib/assetMirror.js";
 import { needsGeometryFallback, planWindowGeometry } from "../lib/windowGeometry.js";
 import { migrateSettingsCwd } from "../lib/migrateCwd.js";
-import { migrateUserData } from "../lib/migrateUserData.js";
-import { defaultSettings } from "../lib/bootDefaults.js";
+import { migrateUserData, migrationSourceCandidates } from "../lib/migrateUserData.js";
+import { defaultSettings, defaultShell } from "../lib/bootDefaults.js";
+import { stripProxyEnv } from "../lib/terminalEnv.js";
+import { readShellEnv } from "../lib/shellEnv.js";
 import { DEFAULT_SHORTCUTS } from "../lib/shortcutsPolicy.js";
 import { writeFileAtomic, writeFileAtomicSync } from "../lib/atomicWrite.js";
 import { findFreePort } from "../lib/portProbe.js";
+import { readJsonFile, sanitizeForLog } from "../lib/jsonFile.js";
+import { effectiveShellForQuoting } from "../lib/shellQuote.js";
 import { acquireInstanceLock } from "../lib/instanceLock.js";
+import { createFileIconsLoader } from "../lib/fileIconsLoader.js";
+import type { FileIconsLoader } from "../lib/fileIconsLoader.js";
 import { createMainRPC, pushToRenderer } from "./rpcRegistry.js";
 import type {
     BootContext,
@@ -39,7 +43,16 @@ function makeLogger(): BootLogger {
     const write =
         (level: string) =>
         (...args: unknown[]): void => {
-            const line = args.map((a) => (a instanceof Error ? a.stack || a.message : String(a))).join(" ");
+            // Sink-side sanitize, once for every caller: reject
+            // messages, unknown settings keys, shell/cwd values and
+            // unknown terminal commands all carry untrusted text, and
+            // a raw newline/ESC in any of them forges log lines or
+            // drives the terminal reading the log. Newlines are
+            // marked (␊) so stacks stay readable but no continuation
+            // can impersonate a [level] line; length is capped so one
+            // value cannot flood the log.
+            const raw = args.map((a) => (a instanceof Error ? a.stack || a.message : String(a))).join(" ");
+            const line = sanitizeConfirmText(raw.length > 8192 ? `${raw.slice(0, 8192)}…` : raw);
             if (level === "fatal" || level === "error") console.error(`[${level}] ${line}`);
             else if (level === "warn") console.warn(`[${level}] ${line}`);
             else console.log(`[${level}] ${line}`);
@@ -83,7 +96,7 @@ function readVersion(): string {
     return "0.0.0";
 }
 
-export const APP_VERSION = readVersion();
+const APP_VERSION = readVersion();
 
 function bootTiming(label: string, atMs?: number): void {
     // Origin is process start, not this script's first lines:
@@ -116,10 +129,8 @@ function resolvePaths(): BootPaths {
     };
 }
 
-// --- global shortcuts ----------------------------------------------
-// Exported for the shortcuts bridge. Electrobun refuses duplicate
-// accelerators; re-registration (the bridge re-registers on window
-// focus) replaces the callback instead of failing.
+// Global shortcuts, exported for the bridge. Electrobun refuses duplicate accelerators;
+// re-registration (on window focus) replaces the callback instead of failing.
 export function registerGlobalShortcut(accelerator: string, callback: () => void): boolean {
     if (GlobalShortcut.isRegistered(accelerator)) GlobalShortcut.unregister(accelerator);
     return GlobalShortcut.register(accelerator, callback);
@@ -159,15 +170,9 @@ export function getPrimaryDisplay(): DisplayInfo {
 
 // --- settings -------------------------------------------------------
 
-function readJsonFile(filePath: string): unknown {
-    return JSON.parse(fs.readFileSync(filePath, { encoding: "utf-8" }));
-}
-
-// Load settings.json without ever hanging startup: a
-// missing/broken/non-object file falls back to defaults with a
-// warning (the broken file is left untouched), unknown/invalid
-// values fall back per-field, env/shellArgs are normalized (env
-// denylist in lib/settingsNormalize).
+// Load settings.json without hanging startup: missing/broken/non-object falls back to defaults
+// with a warning (broken file untouched), invalid values fall back per-field, env/shellArgs
+// normalized (denylist in settingsNormalize).
 function loadSettings(settingsFile: string): BootSettings {
     const defaults = defaultSettings();
     let parsed: unknown;
@@ -186,7 +191,7 @@ function loadSettings(settingsFile: string): BootSettings {
     const settings = { ...defaults } as unknown as BootSettings;
     for (const [key, value] of Object.entries(parsed)) {
         if (!Object.hasOwn(settingSchemas, key)) {
-            log.warn(`Ignoring invalid setting ${key}: unknown settings key: ${key}`);
+            log.warn(`Ignoring invalid setting ${sanitizeForLog(key)}: unknown settings key`);
             continue;
         }
         const result = safeParseSetting(key as SettingKey, value);
@@ -265,56 +270,20 @@ export interface BootOptions {
     registerHandlers?: (ctx: BootContext) => void;
 }
 
-export async function boot(options: BootOptions): Promise<BootContext> {
-    const argv = process.argv.slice(1);
-    // --version/-v must not boot the app (window, terminal, lock).
-    if (argv.includes("--version") || argv.includes("-v")) {
-        console.log(`eDEX-UI Community v${APP_VERSION} (Electrobun, Bun ${Bun.version})`);
-        process.exit(0);
+function migrateAndSeedUserData(paths: BootPaths): void {
+    // Carry settings/themes/keyboards/fonts from Electron-era userData, newest first, before default
+    // files are created (their existence is the migrated/fresh signal). Electron appData
+    // (~/.config, %APPDATA%) is not Electrobun's (~/.local/share, %LOCALAPPDATA%): candidates cover
+    // both; later calls no-op once a settings.json landed. Never overwrites/follows symlinks.
+    for (const sourceDir of migrationSourceCandidates({
+        platform: process.platform,
+        homeDir: os.homedir(),
+        appDataDir: Utils.paths.appData,
+        userDataDir: paths.userDataDir,
+        env: process.env,
+    })) {
+        migrateUserData(paths.userDataDir, sourceDir, (message) => log.info(message));
     }
-    const flags = { nointro: argv.includes("--nointro"), nocursor: argv.includes("--nocursor") };
-
-    log.start(`Starting eDEX-UI Community v${APP_VERSION}`);
-    log.info(`With Bun ${Bun.version} on ${process.platform}`);
-    bootTiming("main script loaded");
-
-    const paths = resolvePaths();
-    fs.mkdirSync(paths.userDataDir, { recursive: true });
-    // userData holds settings.json (possible MaxMind secret):
-    // owner-only directory. Best-effort on Windows, where chmod
-    // only toggles read-only.
-    try {
-        fs.chmodSync(paths.userDataDir, 0o700);
-    } catch {
-        // Non-POSIX filesystem; file mode below still applies.
-    }
-
-    // Relaunch handoff: the parent spawns us while still
-    // holding the lock, then releases it; wait for that
-    // instead of focusing the parent and exiting. The flag is
-    // consumed here so it never leaks into the terminal env.
-    const relaunchWait = process.env.EDEX_RELAUNCH_WAIT === "1";
-    delete process.env.EDEX_RELAUNCH_WAIT;
-    const lock = await acquireInstanceLock(paths.userDataDir, { waitMs: relaunchWait ? 10_000 : 0 });
-    if (!lock) {
-        log.fatal("Error: Another instance of eDEX is already running. Cannot proceed.");
-        process.exit(1);
-    }
-
-    // Unset proxy env variables to avoid connection problems on
-    // the internal websockets (upstream #222).
-    if (process.env.http_proxy) delete process.env.http_proxy;
-    if (process.env.https_proxy) delete process.env.https_proxy;
-
-    // Carry settings/themes/keyboards/fonts over from the
-    // Electron-era userData dirs, newest first, before default
-    // files are created (their existence is the "already
-    // migrated / fresh install" signal). The second call no-ops
-    // once the first landed a settings.json. Never overwrites,
-    // never follows symlinks, failure only logs.
-    const appDataDir = Utils.paths.appData;
-    migrateUserData(paths.userDataDir, path.join(appDataDir, "eDEX-UI Community"), (message) => log.info(message));
-    migrateUserData(paths.userDataDir, path.join(appDataDir, "eDEX-UI"), (message) => log.info(message));
 
     if (!fs.existsSync(paths.settingsFile)) {
         writeFileAtomicSync(paths.settingsFile, JSON.stringify(defaultSettings(), null, 4), undefined, { mode: 0o600 });
@@ -328,11 +297,11 @@ export async function boot(options: BootOptions): Promise<BootContext> {
         writeFileAtomicSync(paths.lastWindowStateFile, JSON.stringify({ useFullscreen: true }, null, 4));
         log.info(`Default last window state written to ${paths.lastWindowStateFile}`);
     }
+}
 
-    // Filesystem capabilities: seed roots are only the userData
-    // themes/keyboards/fonts subdirs; terminal cwd grants come
-    // later. Main-owned config is protected/sealed from the FS
-    // bridge exactly as under Electron.
+function createFsCaps(paths: BootPaths): FsCapabilities {
+    // FS capabilities: seed roots are only userData themes/keyboards/fonts; cwd grants come later.
+    // Main-owned config protected/sealed from the FS bridge exactly as under Electron.
     const fsCaps = new FsCapabilities({
         seedRoots: [paths.themesDir, paths.kblayoutsDir, paths.fontsDir],
         protectedFiles: [paths.settingsFile, paths.shortcutsFile],
@@ -342,7 +311,10 @@ export async function boot(options: BootOptions): Promise<BootContext> {
     fsCaps.protectFile(paths.settingsFile);
     fsCaps.protectFile(paths.shortcutsFile);
     fsCaps.sealFile(paths.lastWindowStateFile);
+    return fsCaps;
+}
 
+function createAssetMirror(paths: BootPaths): { mirrorReady: Promise<void>; startAssetMirror: () => void } {
     // Asset mirror runs async after window creation; theme/
     // keyboard handlers await mirrorReady.
     let resolveMirrorReady: () => void = () => {};
@@ -360,31 +332,25 @@ export async function boot(options: BootOptions): Promise<BootContext> {
             .catch((err) => log.warn(`Asset mirror failed: ${err instanceof Error ? err.message : String(err)}`))
             .finally(() => resolveMirrorReady());
     };
+    return { mirrorReady, startAssetMirror };
+}
 
-    // file-icons.json is 3.1MB: load lazily on first use.
-    let matchIcon: ((name: string) => unknown) | null = null;
-    let fileIcons: Record<string, unknown> | null = null;
-    const loadFileIcons = (): Record<string, unknown> => {
-        if (!fileIcons) {
-            const require = createRequire(import.meta.url);
-            const matcher: unknown = require(path.join(paths.assetsDir, "misc", "file-icons-match.js"));
-            matchIcon = (typeof matcher === "function" ? matcher : (matcher as { default: unknown }).default) as (
-                name: string
-            ) => unknown;
-            fileIcons = require(path.join(paths.assetsDir, "icons", "file-icons.json")) as Record<string, unknown>;
-        }
-        return fileIcons;
-    };
+type InstanceLock = NonNullable<Awaited<ReturnType<typeof acquireInstanceLock>>>;
 
-    let win: WindowAdapter | null = null;
-    let actualTerminalPort: number | null = null;
+interface Lifecycle {
+    shutdown: () => void;
+    quit: (code?: number) => void;
+    relaunch: () => void;
+}
+
+function createLifecycle(hooks: BootHooks, lock: InstanceLock): Lifecycle {
     let shuttingDown = false;
 
     const shutdown = (): void => {
         if (shuttingDown) return;
         shuttingDown = true;
         try {
-            options.hooks.shutdown();
+            hooks.shutdown();
         } catch (err) {
             log.warn(`Shutdown hook failed: ${err instanceof Error ? err.message : String(err)}`);
         }
@@ -404,20 +370,50 @@ export async function boot(options: BootOptions): Promise<BootContext> {
     };
 
     const relaunch = (): void => {
-        // No Electrobun relaunch API. Spawn the new process
-        // first (it waits on the lock via EDEX_RELAUNCH_WAIT),
-        // release the lock only once spawn succeeded, then
-        // quit — a failed spawn must leave this instance
-        // locked and running, not unlocked alongside a second
-        // instance.
-        log.info(`Relaunch: execPath=${process.execPath} argv=${JSON.stringify(process.argv.slice(1))}`);
-        // Guard the bare-bun shape: if execPath is a bun binary,
-        // argv[1] must be the app bundle — re-execing bun with
-        // only flags would start a REPL/nothing and quit the app.
+        // No Electrobun relaunch API: spawn the new process first (waits on lock via EDEX_RELAUNCH_WAIT),
+        // release lock only once spawn succeeded, then quit — a failed spawn must leave this instance
+        // locked and running, not unlocked beside a second instance.
+        // Only two process shapes are relaunched; anything else
+        // aborts and stays running (fail closed, shape logged so
+        // a real Windows/macOS log can extend this list):
+        // - "bun-entry": execPath is the bundled bun(.exe) and
+        //   argv[1] is the app entry file. Verified on Linux
+        //   (bin/launcher execs bin/bun Resources/main.js);
+        //   inferred, not yet verified, on Windows/macOS.
+        //   Re-execing bun with only flags would start a
+        //   REPL/nothing and quit the app, so the entry must be
+        //   an existing file.
+        // - "launcher": execPath is launcher(.exe) itself and
+        //   argv[1:] holds only user flags (or nothing), so
+        //   re-execing it replays the original launch. A
+        //   non-flag argv[1] here is not forwarded: it could be
+        //   a script path the launcher would misread.
+        // Any other shape (e.g. a .app Contents/MacOS binary
+        // whose argv layout is unknown) could lose the CEF
+        // loader environment the launcher set up, or double-
+        // launch beside this instance, so it is not guessed at.
         const execBase = path.basename(process.execPath);
         const entry = process.argv[1];
-        if (/^bun(\.exe)?$/.test(execBase) && (!entry || entry.startsWith("-") || !fs.existsSync(entry))) {
-            log.warn("Relaunch aborted: cannot identify app entry point from argv; staying running.");
+        const entryIsFile = ((): boolean => {
+            if (!entry || entry.startsWith("-")) return false;
+            try {
+                return fs.statSync(entry).isFile();
+            } catch {
+                return false;
+            }
+        })();
+        const shape = /^bun(\.exe)?$/i.test(execBase)
+            ? entryIsFile
+                ? "bun-entry"
+                : "bun-without-entry"
+            : /^launcher(\.exe)?$/i.test(execBase)
+              ? !entry || entry.startsWith("-")
+                  ? "launcher"
+                  : "launcher-with-entry"
+              : "unknown";
+        log.info(`Relaunch: shape=${shape} execPath=${process.execPath} argv=${JSON.stringify(process.argv.slice(1))}`);
+        if (shape !== "bun-entry" && shape !== "launcher") {
+            log.warn(`Relaunch aborted: unrecognized process shape (${shape}); staying running.`);
             return;
         }
         try {
@@ -435,13 +431,15 @@ export async function boot(options: BootOptions): Promise<BootContext> {
         lock.release();
         quit(0);
     };
+    return { shutdown, quit, relaunch };
+}
 
-    // Main-side confirmation: renderer script is shell-equivalent,
-    // so persistence-affecting writes prompt here where renderer
-    // content cannot fake the answer. Default Cancel, serialized/
-    // coalesced/rate-limited via ConfirmQueue. No window = fail
-    // closed.
+function createConfirmInMain(getWin: () => WindowAdapter | null): BootContext["confirmInMain"] {
+    // Main-side confirmation: renderer script is shell-equivalent, so persistence writes prompt here
+    // where renderer content cannot fake the answer. Default Cancel, serialized/coalesced/
+    // rate-limited via ConfirmQueue. No window = fail closed.
     const confirmQueue = new ConfirmQueue(async (title, detail) => {
+        const win = getWin();
         if (!win || win.isDestroyed) return false;
         const { response } = await Utils.showMessageBox({
             type: "warning",
@@ -454,36 +452,68 @@ export async function boot(options: BootOptions): Promise<BootContext> {
         });
         return response === 1;
     });
-    const confirmInMain = (title: string, detail: string): Promise<boolean> => confirmQueue.confirm(title, detail);
+    // Detail keeps its structural newlines; values embedded in it are
+    // value-sanitized by the caller (see lib/confirmText.ts).
+    const confirmInMain: BootContext["confirmInMain"] = (title, detail, contentKey) =>
+        confirmQueue.confirmDetailed(sanitizeConfirmText(title), sanitizeConfirmDetail(detail), contentKey);
+    return confirmInMain;
+}
 
+// Mutable boot state the context getters expose (window/shell/port land after register).
+interface BootState {
+    win: WindowAdapter | null;
+    resolvedShell: string | null;
+    actualTerminalPort: number | null;
+}
+
+interface BootContextDeps {
+    flags: BootContext["flags"];
+    paths: BootPaths;
+    mirrorReady: Promise<void>;
+    icons: FileIconsLoader;
+    state: BootState;
+    fsCaps: FsCapabilities;
+    confirmInMain: BootContext["confirmInMain"];
+    quit: Lifecycle["quit"];
+    relaunch: Lifecycle["relaunch"];
+}
+
+function buildBootContext(deps: BootContextDeps): BootContext {
+    const { flags, paths, mirrorReady, icons, state, fsCaps, confirmInMain, quit, relaunch } = deps;
     const reject = (message: string): never => {
         log.warn(`Bridge validation: ${message}`);
         throw new Error(message);
     };
-
-    const ctx: BootContext = {
+    return {
         log,
         version: APP_VERSION,
+        platform: process.platform,
+        get resolvedShell() {
+            return state.resolvedShell;
+        },
+        setResolvedShell: (shell) => {
+            state.resolvedShell = shell;
+        },
         isPackaged: BuildConfig.getSync().isPackaged,
         flags,
         paths,
         mirrorReady,
-        loadFileIcons,
+        loadFileIcons: icons.loadFileIcons,
         get matchIcon() {
-            return matchIcon as (name: string) => unknown;
+            return icons.matchIcon as (name: string) => unknown;
         },
         get win() {
-            return win;
+            return state.win;
         },
         getWin: () => {
-            if (!win || win.isDestroyed) throw new Error("window not created yet");
-            return win;
+            if (!state.win || state.win.isDestroyed) throw new Error("window not created yet");
+            return state.win;
         },
         get actualTerminalPort() {
-            return actualTerminalPort;
+            return state.actualTerminalPort;
         },
         setActualTerminalPort: (port) => {
-            actualTerminalPort = port;
+            state.actualTerminalPort = port;
         },
         bootTiming,
         readJsonFile,
@@ -515,12 +545,12 @@ export async function boot(options: BootOptions): Promise<BootContext> {
         quit,
         relaunch,
     };
+}
 
-    // Crash path: log, tell the user, tear down, exit — exactly
-    // once, never a black window with a dead main process. The
-    // dialog races a 5s timeout: if the native layer is wedged
-    // (plausible precisely when main just crashed) the process
-    // still exits and releases the instance lock.
+function installFatalHandlers(shutdown: () => void, lock: InstanceLock): void {
+    // Crash path: log, tell user, tear down, exit — exactly once, never a black window with dead
+    // main. Dialog races a 5s timeout: a wedged native layer (plausible post-crash) still exits
+    // and releases the instance lock.
     let uncaughtHandled = false;
     const fatalExit = (err: unknown): void => {
         if (uncaughtHandled) {
@@ -548,6 +578,65 @@ export async function boot(options: BootOptions): Promise<BootContext> {
     // instead of Bun's bare exit without lock/shutdown cleanup.
     process.on("unhandledRejection", fatalExit);
     process.on("exit", () => lock.release());
+}
+
+export async function boot(options: BootOptions): Promise<BootContext> {
+    const argv = process.argv.slice(1);
+    // --version/-v must not boot the app (window, terminal, lock).
+    if (argv.includes("--version") || argv.includes("-v")) {
+        console.log(`eDEX-UI Community v${APP_VERSION} (Electrobun, Bun ${Bun.version})`);
+        process.exit(0);
+    }
+    const flags = { nointro: argv.includes("--nointro"), nocursor: argv.includes("--nocursor") };
+
+    log.start(`Starting eDEX-UI Community v${APP_VERSION}`);
+    log.info(`With Bun ${Bun.version} on ${process.platform}`);
+    bootTiming("main script loaded");
+
+    const paths = resolvePaths();
+    fs.mkdirSync(paths.userDataDir, { recursive: true });
+    // userData holds settings.json (possible MaxMind secret):
+    // owner-only directory. Best-effort on Windows, where chmod
+    // only toggles read-only.
+    try {
+        fs.chmodSync(paths.userDataDir, 0o700);
+    } catch {
+        // Non-POSIX filesystem; file mode below still applies.
+    }
+
+    // Relaunch handoff: parent spawns us holding the lock, then releases; wait for that instead of
+    // focusing the parent and exiting. Flag consumed here so it never leaks into terminal env.
+    const relaunchWait = process.env.EDEX_RELAUNCH_WAIT === "1";
+    delete process.env.EDEX_RELAUNCH_WAIT;
+    const lock = await acquireInstanceLock(paths.userDataDir, { waitMs: relaunchWait ? 10_000 : 0 });
+    if (!lock) {
+        log.fatal("Error: Another instance of eDEX is already running. Cannot proceed.");
+        process.exit(1);
+    }
+
+    // Unset proxy env variables (both cases) to avoid connection
+    // problems on the internal websockets (upstream #222).
+    stripProxyEnv(process.env);
+
+    migrateAndSeedUserData(paths);
+    const fsCaps = createFsCaps(paths);
+    const { mirrorReady, startAssetMirror } = createAssetMirror(paths);
+    const icons = createFileIconsLoader(paths.assetsDir);
+    const state: BootState = { win: null, resolvedShell: null, actualTerminalPort: null };
+    const { shutdown, quit, relaunch } = createLifecycle(options.hooks, lock);
+    const confirmInMain = createConfirmInMain(() => state.win);
+    const ctx = buildBootContext({
+        flags,
+        paths,
+        mirrorReady,
+        icons,
+        state,
+        fsCaps,
+        confirmInMain,
+        quit,
+        relaunch,
+    });
+    installFatalHandlers(shutdown, lock);
 
     options.registerHandlers?.(ctx);
 
@@ -556,10 +645,14 @@ export async function boot(options: BootOptions): Promise<BootContext> {
             paths,
             fsCaps,
             startAssetMirror,
+            warmUpFileIcons: () =>
+                icons.warmUp((err) =>
+                    log.warn(`File icon warm-up failed: ${err instanceof Error ? err.message : String(err)}`)
+                ),
             setWindow: (adapter) => {
-                win = adapter;
+                state.win = adapter;
             },
-            getWindow: () => win,
+            getWindow: () => state.win,
             quit,
         });
     } catch (err) {
@@ -578,6 +671,7 @@ export async function boot(options: BootOptions): Promise<BootContext> {
 
     // Second launch focuses this window instead of dying silently.
     lock.onFocusRequest(() => {
+        const win = state.win;
         if (!win || win.isDestroyed) return;
         if (win.isMinimized()) win.restore();
         win.show();
@@ -591,12 +685,13 @@ interface InitDeps {
     paths: BootPaths;
     fsCaps: FsCapabilities;
     startAssetMirror: () => void;
+    warmUpFileIcons: () => void;
     setWindow: (adapter: WindowAdapter) => void;
     getWindow: () => WindowAdapter | null;
     quit: (code?: number) => void;
 }
 
-async function initApp(ctx: BootContext, hooks: BootHooks, deps: InitDeps): Promise<void> {
+async function loadAndResolveSettings(ctx: BootContext, deps: InitDeps): Promise<BootSettings> {
     const { paths } = deps;
     log.pending("Loading settings file...");
     const settings = loadSettings(paths.settingsFile);
@@ -604,11 +699,9 @@ async function initApp(ctx: BootContext, hooks: BootHooks, deps: InitDeps): Prom
     if (ctx.flags.nointro) settings.nointro = true;
     if (ctx.flags.nocursor) settings.nocursor = true;
 
-    // One-time migration of the old config-dir cwd default to
-    // home. The write-back touches only cwd on the raw on-disk
-    // JSON: persisting the merged in-memory settings would freeze
-    // today's defaults into the file and, worse, persist CLI-only
-    // overrides (--nointro/--nocursor applied above) permanently.
+    // Migrate old config-dir cwd default to home, touching only cwd on the raw on-disk JSON:
+    // persisting merged settings would freeze today's defaults and CLI-only overrides
+    // (--nointro/--nocursor) into the file permanently.
     if (migrateSettingsCwd(settings, paths.userDataDir, os.homedir())) {
         try {
             const raw = readJsonFile(paths.settingsFile);
@@ -627,11 +720,26 @@ async function initApp(ctx: BootContext, hooks: BootHooks, deps: InitDeps): Prom
     if (resolvedShell) {
         settings.shell = resolvedShell;
     } else {
-        const fallback = process.platform === "win32" ? "powershell.exe" : "bash";
+        // Configured shell did not resolve: $SHELL (if it is an
+        // existing executable), else the platform stock shell
+        // (zsh on macOS, bash on Linux, PowerShell on Windows).
+        const fallback = defaultShell(process.platform);
         log.warn(`Configured shell not found; falling back to ${fallback}.`);
         settings.shell = resolveExecutable(fallback) ?? fallback;
     }
     log.info(`Shell found at ${settings.shell}`);
+    // Publish the shell the terminal will actually speak for renderer quoting (fallback, symlink
+    // target, shellArgs wrappers accounted). Absolute paths only for realpath — a bare fallback
+    // name must not resolve against the GUI's launch directory.
+    let realShell: string | undefined;
+    if (path.isAbsolute(settings.shell)) {
+        try {
+            realShell = fs.realpathSync(settings.shell);
+        } catch {
+            realShell = undefined;
+        }
+    }
+    ctx.setResolvedShell(effectiveShellForQuoting(settings.shell, settings.shellArgs, realShell));
     log.success("Settings loaded!");
 
     const cwdStat = await fs.promises.stat(settings.cwd).catch(() => null);
@@ -640,18 +748,10 @@ async function initApp(ctx: BootContext, hooks: BootHooks, deps: InitDeps): Prom
         settings.cwd = os.homedir();
     }
     deps.fsCaps.grantRoot(settings.cwd);
+    return settings;
+}
 
-    // Login-shell env for the terminal; start now, await only
-    // when the terminal needs it, window creation in between.
-    const cleanEnvPromise: Promise<Record<string, string | undefined>> = import("shell-env")
-        .then(({ shellEnv }) => shellEnv(settings.shell))
-        .catch((err) => {
-            log.warn(
-                `Could not read shell environment (${err instanceof Error ? err.message : String(err)}); using process environment.`
-            );
-            return { ...process.env };
-        });
-
+async function probeTerminalPort(ctx: BootContext, settings: BootSettings): Promise<number> {
     // Probe the terminal port before the window exists so
     // getAppInfo carries the actual port.
     const configuredPort = Number(settings.port) || 3000;
@@ -668,17 +768,17 @@ async function initApp(ctx: BootContext, hooks: BootHooks, deps: InitDeps): Prom
         );
     }
     ctx.setActualTerminalPort(probedPort);
+    return probedPort;
+}
 
-    createWindow(ctx, settings, deps);
-
-    // Sysinfo handlers must exist before the page can subscribe;
-    // workers fork lazily inside the controller.
-    log.pending("Starting multithreaded calls controller...");
-    hooks.startSysinfo(ctx);
-
-    deps.startAssetMirror();
-    recordVersionHistory(ctx);
-
+async function startTerminal(
+    ctx: BootContext,
+    hooks: BootHooks,
+    deps: InitDeps,
+    settings: BootSettings,
+    probedPort: number,
+    cleanEnvPromise: Promise<Record<string, string | undefined>>
+): Promise<void> {
     const cleanEnv = await cleanEnvPromise;
     const terminalEnv: Record<string, string> = {};
     for (const [key, value] of Object.entries(cleanEnv)) {
@@ -719,6 +819,37 @@ async function initApp(ctx: BootContext, hooks: BootHooks, deps: InitDeps): Prom
     log.success("Terminal back-end initialized!");
 }
 
+async function initApp(ctx: BootContext, hooks: BootHooks, deps: InitDeps): Promise<void> {
+    const settings = await loadAndResolveSettings(ctx, deps);
+
+    // Login-shell env: start now, await only when the terminal needs it. Bounded 10s in
+    // readShellEnv, which kills the login shell on timeout (rc hanging on stdin/dead mount must
+    // not leave a stray shell); on timeout/failure fall back to process.env.
+    const cleanEnvPromise: Promise<Record<string, string | undefined>> = readShellEnv(settings.shell, 10000).catch(
+        (err) => {
+            log.warn(
+                `Could not read shell environment (${err instanceof Error ? err.message : String(err)}); using process environment.`
+            );
+            return { ...process.env };
+        }
+    );
+    const probedPort = await probeTerminalPort(ctx, settings);
+
+    createWindow(ctx, settings, deps);
+    // Matcher/icons warm-up while the intro leaves main idle, so the first
+    // listing does not pay the require+index block (fallback: listing loads).
+    deps.warmUpFileIcons();
+
+    // Sysinfo handlers must exist before the page can subscribe;
+    // workers fork lazily inside the controller.
+    log.pending("Starting multithreaded calls controller...");
+    hooks.startSysinfo(ctx);
+
+    deps.startAssetMirror();
+    recordVersionHistory(ctx);
+    await startTerminal(ctx, hooks, deps, settings, probedPort, cleanEnvPromise);
+}
+
 function recordVersionHistory(ctx: BootContext): void {
     const versionHistoryPath = ctx.paths.versionsLogFile;
     fs.promises
@@ -756,11 +887,9 @@ function createWindow(ctx: BootContext, settings: BootSettings, deps: InitDeps):
             `size ${JSON.stringify(display.size)} workAreaSize ${JSON.stringify(display.workAreaSize)} ` +
             `scaleFactor ${display.scaleFactor}`
     );
-    // Forced fullscreen: compositor decides the size (reported
-    // geometry overflowed Hyprland outputs under Electron); only
-    // the output origin is passed. Electrobun requires a frame
-    // size, so seed it with the work area and let setFullScreen
-    // take over immediately after creation.
+    // Forced fullscreen: compositor decides size (reported geometry overflowed Hyprland outputs
+    // under Electron); only output origin passed. Electrobun requires a frame size, so seed with
+    // the work area and let setFullScreen take over immediately.
     const geometry = planWindowGeometry(settings, display);
     const frame = geometry.fullscreen
         ? {
@@ -781,15 +910,19 @@ function createWindow(ctx: BootContext, settings: BootSettings, deps: InitDeps):
         hidden: true,
         activate: true,
         allowedProtocols: { views: true, appData: false },
-        // Pin the RPC-bearing view to the app page: unset rules
-        // mean unrestricted native navigation, which would hand
-        // the bridge (terminal token, FS, clipboard) to any
-        // remote origin renderer content navigated to. Last match
-        // wins in the Electrobun dialect: deny all, then allow
-        // the app view (reload/theme hotswitch stay on it).
-        // SDK 2.0.8 exposes no window-open/permission deny hook;
-        // navigationRules + the page CSP are the boundary.
+        // Pin the RPC-bearing view to the app page: unset rules mean unrestricted navigation, handing
+        // the bridge (terminal token, FS, clipboard) to any remote origin. Last match wins: deny all,
+        // then allow the app view. SDK 2.0.8 has no window-open/permission deny hook; navigationRules
+        // + page CSP are the boundary.
         navigationRules: NAVIGATION_RULES,
+        // Electrobun's sandbox is not Chromium's process sandbox:
+        // true disables RPC entirely (devkit BrowserWindow: "when
+        // true, disables RPC and only allows event emission", for
+        // untrusted remote content), which would sever this
+        // window's bridge. The boundary here is navigationRules +
+        // page CSP + main-side capability checks; no --no-sandbox
+        // Chromium flag is passed (electrobun.config.ts), so CEF's
+        // own sandbox stays at its default. See SECURITY.md.
         sandbox: false,
         rpc: createMainRPC(BrowserView.defineRPC),
         styleMask: { Resizable: settings.allowWindowed || false },
@@ -836,10 +969,8 @@ function createWindow(ctx: BootContext, settings: BootSettings, deps: InitDeps):
     const wantFullscreen = geometry.fullscreen && !(settings.allowWindowed && !lastUseFullscreen);
     if (wantFullscreen) window.setFullScreen(true);
 
-    // No-WM fallback: without a window manager, fullscreen stays
-    // at the seeded frame; if the settled size does not match the
-    // display aspect, size from the work area. Delay lets the
-    // compositor configure the window first.
+    // No-WM fallback: fullscreen stays at the seeded frame; if settled size mismatches display
+    // aspect, size from work area. Delay lets the compositor configure the window first.
     const settleWindowGeometry = (): void => {
         if (destroyed) return;
         if (needsGeometryFallback(settings, display, window.getFrame())) {

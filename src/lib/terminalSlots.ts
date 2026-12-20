@@ -1,9 +1,6 @@
-// Extra-terminal slot allocation. extraTtys maps port ->
-// null (free) | {} (reserved, spawn in flight) | Terminal (live).
-// The old spawn handler reserved with a bare {} and never gave the
-// slot back when `new Terminal` threw synchronously, so four failed
-// spawns permanently killed tab creation. Reserve/release live here
-// so the failure path is unit-testable without Electron/node-pty.
+// Extra-terminal slots: port -> null (free) | {} (reserved) | Terminal (live). The old handler
+// never returned the slot when `new Terminal` threw, so four failed spawns killed tab creation.
+// Reserve/release here so the failure path is unit-testable without Electron/node-pty.
 
 // A live Terminal is told apart from the {} reservation placeholder
 // by its close method; that is the only member this policy touches.

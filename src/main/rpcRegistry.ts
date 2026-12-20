@@ -1,9 +1,6 @@
-// Main-process side of the envelope RPC (src/shared/rpcSchema.ts).
-// Bridge modules register their handlers here by namespace/method;
-// createMainRPC() wires the registry into Electrobun's typed RPC.
-// The renderer is untrusted (shell-equivalent), so every envelope
-// gets the same payload caps the Electron ipcGuard applied, and
-// unknown namespace/method pairs are rejected, never dispatched.
+// Main side of envelope RPC (shared/rpcSchema.ts): bridge handlers register by namespace/method,
+// createMainRPC wires into Electrobun's typed RPC. Renderer is untrusted (shell-equivalent):
+// every envelope gets ipcGuard's payload caps; unknown pairs rejected, never dispatched.
 import type { BrowserView } from "electrobun/main";
 import { assertPayload } from "../lib/ipcGuard.js";
 import type { AppRPC, EdexEnvelope } from "../shared/rpcSchema.js";
@@ -39,6 +36,7 @@ export function resetRPCRegistry(): void {
     sendHandlers.clear();
     pushHandler = null;
     inflightInvokes = 0;
+    invokeBuckets.clear();
     sendBuckets.clear();
     lastSendDropWarnAt = 0;
 }
@@ -72,12 +70,51 @@ function validateEnvelope(envelope: EdexEnvelope): void {
     assertPayload(envelope.args);
 }
 
-// Bound concurrent invokes: maxRequestTime is Infinity (confirm
-// dialogs), so without a cap renderer script could pile up
-// unbounded pending bridge work in main. 64 is far above the
-// boot burst (~10 parallel) and panel traffic.
+interface TokenBucket {
+    tokens: number;
+    updatedAt: number;
+}
+
+interface BucketSpec {
+    bucketKey: string;
+    ratePerSec: number;
+    capacity?: number;
+}
+
+// Take one token from every bucket, or none: checking the overall
+// bucket first would let per-method-rejected floods drain it and
+// starve unrelated methods (and vice versa).
+function takeTokens(buckets: Map<string, TokenBucket>, specs: BucketSpec[], now: number): boolean {
+    const taken = specs.map(({ bucketKey, ratePerSec, capacity = ratePerSec }) => {
+        let bucket = buckets.get(bucketKey);
+        if (!bucket) {
+            bucket = { tokens: capacity, updatedAt: now };
+            buckets.set(bucketKey, bucket);
+        }
+        // Clock rollback (NTP/manual) must not drive tokens
+        // negative and turn the rate limit into a long ban:
+        // elapsed floors at 0, tokens floor at 0, and updatedAt
+        // never moves backwards.
+        const elapsedMs = Math.max(0, now - bucket.updatedAt);
+        bucket.tokens = Math.max(0, Math.min(capacity, bucket.tokens + (elapsedMs / 1000) * ratePerSec));
+        bucket.updatedAt = Math.max(bucket.updatedAt, now);
+        return bucket;
+    });
+    if (taken.some((bucket) => bucket.tokens < 1)) return false;
+    for (const bucket of taken) bucket.tokens -= 1;
+    return true;
+}
+
+// Bound concurrent invokes: maxRequestTime is Infinity (confirm dialogs), so uncapped renderer
+// script piles up pending bridge work. 64 is far above the boot burst (~10). Rate also bounded
+// (fast handlers flood sequentially): token buckets 200/s overall, 60/s per method, 120 burst
+// (above the 64 in-flight cap, so legitimate bursts are never rate-rejected; only floods are).
 const MAX_INFLIGHT_INVOKES = 64;
+const INVOKE_RATE_PER_SEC = 200;
+const INVOKE_METHOD_RATE_PER_SEC = 60;
+const INVOKE_METHOD_BURST = 120;
 let inflightInvokes = 0;
+const invokeBuckets = new Map<string, TokenBucket>();
 
 export async function dispatchInvoke(envelope: EdexEnvelope): Promise<unknown> {
     validateEnvelope(envelope);
@@ -90,6 +127,22 @@ export async function dispatchInvoke(envelope: EdexEnvelope): Promise<unknown> {
     if (inflightInvokes >= MAX_INFLIGHT_INVOKES) {
         throw new Error("RPC rejected: too many in-flight invokes");
     }
+    const now = Date.now();
+    const withinRate = takeTokens(
+        invokeBuckets,
+        [
+            { bucketKey: "*", ratePerSec: INVOKE_RATE_PER_SEC },
+            {
+                bucketKey: key(envelope.ns, envelope.method),
+                ratePerSec: INVOKE_METHOD_RATE_PER_SEC,
+                capacity: INVOKE_METHOD_BURST,
+            },
+        ],
+        now
+    );
+    if (!withinRate) {
+        throw new Error("RPC rejected: invoke rate limit exceeded");
+    }
     inflightInvokes++;
     try {
         return await handler(...envelope.args);
@@ -98,34 +151,13 @@ export async function dispatchInvoke(envelope: EdexEnvelope): Promise<unknown> {
     }
 }
 
-// Send (fire-and-forget) rate bound: invokes are capped by
-// concurrency above, but sends had no bound at all — log spam
-// or subscribe/setActive churn could flood main's CPU/log.
-// Token buckets: 200/s overall (terminal Resize drags and boot
-// bursts stay well under), 50/s for the log namespace. Excess
-// is dropped, never queued; the warn is suppressed to one per
-// 5s so the drop path cannot itself flood the log.
+// Send rate bound: log spam/subscribe churn could flood main CPU/log. Token buckets 200/s
+// overall (Resize drags/boot bursts well under), 50/s log namespace. Excess dropped, never
+// queued; warn suppressed to one per 5s so the drop path cannot flood the log.
 const SEND_RATE_PER_SEC = 200;
 const LOG_SEND_RATE_PER_SEC = 50;
-interface TokenBucket {
-    tokens: number;
-    updatedAt: number;
-}
 const sendBuckets = new Map<string, TokenBucket>();
 let lastSendDropWarnAt = 0;
-
-function takeSendToken(bucketKey: string, ratePerSec: number, now: number): boolean {
-    let bucket = sendBuckets.get(bucketKey);
-    if (!bucket) {
-        bucket = { tokens: ratePerSec, updatedAt: now };
-        sendBuckets.set(bucketKey, bucket);
-    }
-    bucket.tokens = Math.min(ratePerSec, bucket.tokens + ((now - bucket.updatedAt) / 1000) * ratePerSec);
-    bucket.updatedAt = now;
-    if (bucket.tokens < 1) return false;
-    bucket.tokens -= 1;
-    return true;
-}
 
 export function dispatchSend(envelope: EdexEnvelope): boolean {
     validateEnvelope(envelope);
@@ -136,9 +168,14 @@ export function dispatchSend(envelope: EdexEnvelope): boolean {
         );
     }
     const now = Date.now();
-    const withinRate =
-        takeSendToken("*", SEND_RATE_PER_SEC, now) &&
-        (envelope.ns !== "log" || takeSendToken("log", LOG_SEND_RATE_PER_SEC, now));
+    const withinRate = takeTokens(
+        sendBuckets,
+        [
+            { bucketKey: "*", ratePerSec: SEND_RATE_PER_SEC },
+            ...(envelope.ns === "log" ? [{ bucketKey: "log", ratePerSec: LOG_SEND_RATE_PER_SEC }] : []),
+        ],
+        now
+    );
     if (!withinRate) {
         if (now - lastSendDropWarnAt >= 5000) {
             lastSendDropWarnAt = now;

@@ -1,31 +1,15 @@
-// RPC contract between the Bun main process and the webview.
-//
-// Transport: the window.edex surface (14 namespaces, 73 methods)
-// rides inside three generic envelopes (edexInvoke / edexSend /
-// edexPush) so bridge handlers keep their (namespace, method,
-// ...args) shape. Payload caps and unknown-method rejection live
-// in src/main/rpcRegistry.ts, mirroring the old ipcGuard checks.
-//
-// Contract: EdexBridgeContract below types every namespace
-// method's params and response. src/renderer/edexAdapter.ts is
-// checked against it, and boot.ts publishes window.edex with the
-// same type, so a renamed method or wrong argument is a compile
-// error on the renderer side. Main-side handlers are registered
-// by name and validate payloads at runtime (valibot/ipcGuard);
-// the contract is the shared source of truth for the shapes.
-//
-// Type-only imports: erased at build time, so this file compiles
-// in both the main (electrobun/main) and view (electrobun/view)
-// bundles without pulling either runtime into the other.
+// RPC contract main <-> webview: window.edex (14 namespaces, 73 methods) rides three envelopes
+// (edexInvoke/edexSend/edexPush) keeping handlers' (namespace, method, ...args) shape; caps and
+// unknown-method rejection in main/rpcRegistry.ts. EdexBridgeContract types every method;
+// edexAdapter and boot's window.edex check against it, so a rename/wrong arg is a renderer
+// compile error. Main handlers validate payloads at runtime. Type-only imports are erased, so
+// this compiles in both bundles without pulling either runtime into the other.
 import type { RPCSchema } from "electrobun/main";
 import type { Settings, WindowState } from "../lib/settingsSchema.js";
 import type { ShortcutEntry } from "../lib/shortcutsSchema.js";
 
-// Settings as the renderer sees them: the valibot Settings shape
-// (InferOutput of settingsSchema) with the keys main's defaults
-// (lib/bootDefaults) plus boot()'s argv overrides guarantee
-// present. Everything else stays optional exactly as in the
-// schema.
+// Settings as the renderer sees them: valibot Settings shape with keys main's defaults + argv
+// overrides guarantee present; everything else optional exactly as in the schema.
 export type RendererSettings = Settings &
     Required<
         Pick<
@@ -51,10 +35,8 @@ export type RendererSettings = Settings &
 // the help modal read (looseObject keeps them unvalidated).
 export type RendererShortcut = ShortcutEntry & { enabled?: boolean; linebreak?: boolean };
 
-// Theme file shape. Sections/values are user-installed JSON, so
-// _loadTheme treats every interpolated value as untrusted and
-// validates it; the index signatures keep extra theme keys legal.
-// r/g/b are stamped by _loadTheme from the validated components.
+// Theme shape: user-installed JSON, so _loadTheme treats interpolated values as untrusted and
+// validates; index signatures keep extra keys legal. r/g/b stamped from validated components.
 export interface Theme {
     colors: { [key: string]: unknown };
     cssvars: { [key: string]: unknown };
@@ -92,6 +74,7 @@ export interface EdexAppInfo {
     platform: string;
     isArch: boolean;
     terminalPort: number;
+    resolvedShell: string | null;
     argv: { nointro: boolean; nocursor: boolean };
     [key: string]: unknown;
 }
@@ -102,23 +85,32 @@ export interface TerminalSpawnResult {
     error?: string;
 }
 
+// listDir entry kind bits (wire form): four booleans per entry
+// cost ~1.5MB of JSON on a 20000-entry listing; one small integer
+// carries the same facts. targetIsDirectory is not on the wire
+// (renderer never read it; capability recording keeps it main-side).
+export const FS_ENTRY_KIND = {
+    directory: 1,
+    file: 2,
+    symlink: 4,
+    lstatFailed: 8,
+} as const;
+
 export interface FsDirEntry {
     name: string;
-    path: string;
-    lstatFailed?: boolean;
+    // Absent on the wire: listDir entries are direct children and
+    // the renderer rebuilds dirpath + name. Kept optional for
+    // locally-built entries (disk view) that carry a mount path.
+    path?: string;
+    kind?: number;
     mtimeMs?: number;
-    isDirectory?: boolean;
-    isSymbolicLink?: boolean;
-    isFile?: boolean;
     size?: number;
     [key: string]: unknown;
 }
 
-// The full window.edex surface. Invoke methods return promises;
-// send methods are fire-and-forget; on* methods subscribe to a
-// push channel and return an unsubscribe function. Payloads that
-// are genuinely open-ended (sysinfo results, geo lookup, bundled
-// asset JSON) stay unknown and are narrowed by their consumers.
+// Full window.edex surface: invoke = promise, send = fire-and-forget, on* = subscribe returning
+// unsubscribe. Genuinely open-ended payloads (sysinfo, geo, asset JSON) stay unknown, narrowed
+// by consumers.
 export interface EdexBridgeContract {
     app: {
         getAppInfo: () => Promise<EdexAppInfo>;

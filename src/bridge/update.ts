@@ -6,13 +6,49 @@ import { compareUpdateStatus } from "../lib/updateStatus.js";
 import { invoke } from "./context.js";
 import type { BridgeContext } from "./context.js";
 
+// checkForUpdate in a loop would burn the GitHub API rate limit for the user's IP: concurrent
+// calls share one fetch, success cached 1h, failure cools down 5min before retrying.
+const UPDATE_CACHE_TTL_MS = 60 * 60 * 1000;
+const UPDATE_FAILURE_COOLDOWN_MS = 5 * 60 * 1000;
+
+export function createCachedUpdateCheck<T extends { status: string }>(
+    fetchUpdate: () => Promise<T>,
+    now: () => number = Date.now
+): () => Promise<T> {
+    let cached: { at: number; ttlMs: number; value: T } | null = null;
+    let inFlight: Promise<T> | null = null;
+    return () => {
+        if (cached && now() - cached.at < cached.ttlMs) return Promise.resolve(cached.value);
+        if (inFlight) return inFlight;
+        inFlight = fetchUpdate()
+            .then((value) => {
+                cached = {
+                    at: now(),
+                    ttlMs: value.status === "failed" ? UPDATE_FAILURE_COOLDOWN_MS : UPDATE_CACHE_TTL_MS,
+                    value,
+                };
+                return value;
+            })
+            .finally(() => {
+                inFlight = null;
+            });
+        return inFlight;
+    };
+}
+
 export function registerUpdateBridge(ctx: BridgeContext): void {
     const { version, log: signale } = ctx;
     // The fetch is pinned to api.github.com/repos/<repo>, with
     // status, timeout and size validation, and the release URL
     // must stay on github.com/<repo>.
-    const UPDATE_REPOSITORY = "kaede-rs/eDEX-UI_community";
-    invoke("update", "checkForUpdate", async () => {
+    const UPDATE_REPOSITORY = "kaede-rs/edex-ui-community";
+    interface UpdateResult {
+        status: string;
+        error?: string;
+        tag?: string;
+        url?: string;
+    }
+    const fetchUpdate = (): Promise<UpdateResult> => {
         const current = version;
         const options = {
             protocol: "https:",
@@ -21,11 +57,11 @@ export function registerUpdateBridge(ctx: BridgeContext): void {
             headers: { "User-Agent": "eDEX-UI-Community UpdateChecker", Accept: "application/vnd.github+json" },
             timeout: 5000,
         };
-        return new Promise((resolve) => {
+        return new Promise<UpdateResult>((resolve) => {
             let settled = false;
             // eslint-disable-next-line prefer-const -- assigned after req exists; settle closure clears it
             let deadline: ReturnType<typeof setTimeout> | undefined;
-            const settle = (value: unknown): void => {
+            const settle = (value: UpdateResult): void => {
                 if (settled) return;
                 settled = true;
                 if (deadline) clearTimeout(deadline);
@@ -86,7 +122,6 @@ export function registerUpdateBridge(ctx: BridgeContext): void {
             deadline.unref();
             req.on("error", fail);
         });
-    });
+    };
+    invoke("update", "checkForUpdate", createCachedUpdateCheck(fetchUpdate));
 }
-
-export const registerUpdate = registerUpdateBridge;

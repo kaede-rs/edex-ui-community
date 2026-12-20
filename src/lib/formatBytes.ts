@@ -39,10 +39,8 @@ function formatBytes(number: number): string {
     return prefix + numberString + " " + unit;
 }
 
-// Legacy filesystem-panel format (1024-based, "KB" labels, 2
-// decimals). Kept byte-identical to the old inline _formatBytes so
-// the file browser display does not change; conninfo uses the
-// pretty-bytes format above.
+// Legacy filesystem-panel format (1024-based, "KB", 2 decimals), byte-identical to the old
+// inline _formatBytes so the display does not change; conninfo uses pretty-bytes above.
 function formatBytesLegacy(bytes: number, decimals?: number): string {
     if (bytes === 0) return "0 Bytes";
     const base = 1024;

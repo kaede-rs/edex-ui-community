@@ -1,14 +1,9 @@
-// openPath policy: shell.openPath hands the target to the OS
-// association, which for script/executable types means running it.
-// The old denylist missed whole classes (.lnk/.url/.hta/.js/.vbs/
-// .reg/.msc/.cpl/.scf, .html/.svg, .app bundles opened as
-// directories), so this is an allowlist: known document/image/
-// media/text/archive/font types open directly, known-dangerous
-// types are refused outright, and everything else (unknown or
-// extensionless) needs a main-side confirmation showing the path.
-// Executable-bit files are refused on POSIX even when allowlisted.
-// Exact main-owned config files (settings.json/shortcuts.json) are
-// exempted by the caller via fsCaps.isProtected, not here.
+// openPath hands the target to the OS association — for script/executable types that runs it.
+// The old denylist missed whole classes (.lnk/.url/.hta/.js/.vbs/.reg/.msc/.cpl/.scf, .html/.svg,
+// .app as directory), so: allowlist opens directly, known-dangerous refused, everything else
+// (unknown/extensionless) confirms in main showing the path. Executable-bit refused on POSIX
+// even when allowlisted. Main-owned configs exempted by caller via fsCaps.isProtected.
+import { sanitizeConfirmText } from "./confirmText.js";
 
 // Types whose OS association executes code or script, plus
 // script-bearing documents (.html/.svg run script in a browser)
@@ -22,12 +17,24 @@ const REFUSED_EXTENSIONS = new Set([
     ".scr",
     ".pif",
     ".msi",
+    // Windows Update / patch packages: opening installs them.
+    ".msu",
+    ".msp",
+    // Shell scrap / internet location / Flatpak ref: opening
+    // launches the embedded target or installs the app.
+    ".shb",
+    ".inetloc",
+    ".flatpakref",
     ".appx",
     ".msix",
     ".msixbundle",
     ".appxbundle",
+    // MSIX app-installer descriptor: opening installs the app.
+    ".appinstaller",
     ".pkg",
     ".dmg",
+    // Signed macOS installer archive; opening installs it.
+    ".xip",
     ".deb",
     ".rpm",
     ".appimage",
@@ -37,11 +44,27 @@ const REFUSED_EXTENSIONS = new Set([
     ".application",
     ".xbap",
     ".gadget",
+    // Disk images: opening mounts them (auto-run surface inside).
+    ".iso",
+    ".cdr",
+    ".vhd",
+    ".vhdx",
     // Shortcuts / links that launch something else
     ".lnk",
     ".url",
     ".scf",
     ".desktop",
+    ".terminal",
+    ".webloc",
+    ".appref-ms",
+    ".search-ms",
+    ".library-ms",
+    // Config/profile payloads that apply on open
+    ".mobileconfig",
+    ".rdp",
+    ".sct",
+    ".diagcab",
+    ".mpkg",
     // Script hosts and shell scripts
     ".ps1",
     ".psm1",
@@ -53,6 +76,14 @@ const REFUSED_EXTENSIONS = new Set([
     ".workflow",
     ".action",
     ".scpt",
+    // macOS bundles that run code on open (script bundle, pref pane, QuickLook generator, screen
+    // saver, service, app) are directories: the directory branch must refuse them too.
+    ".scptd",
+    ".prefpane",
+    ".qlgenerator",
+    ".saver",
+    ".service",
+    ".app",
     ".hta",
     ".js",
     ".mjs",
@@ -81,10 +112,14 @@ const REFUSED_EXTENSIONS = new Set([
     ".chm",
 ]);
 
-// Document/image/media/text/archive/font types that open in a
-// viewer or editor. Source code is deliberately absent: its
-// association may be an interpreter (notably on Windows), so it
-// falls through to confirmation.
+// Package dirs whose association does more than show a folder (sparsebundle mounts,
+// photoslibrary opens Photos, xcodeproj runs project build behaviour): legitimate to open, but
+// never a silent allow — confirmation minimum, file spelling too. Legacy .doc/.xls/.ppt/.rtf join:
+// macro/exploit-bearing, unlike modern OOXML/ODF below.
+const CONFIRM_EXTENSIONS = new Set([".sparsebundle", ".photoslibrary", ".xcodeproj", ".doc", ".xls", ".ppt", ".rtf"]);
+
+// Document/image/media/text/archive/font types opening in a viewer/editor. Source code absent
+// deliberately: its association may be an interpreter (notably Windows), so it confirms.
 const ALLOWED_EXTENSIONS = new Set([
     // Documents / text / data
     ".pdf",
@@ -104,14 +139,10 @@ const ALLOWED_EXTENSIONS = new Set([
     ".conf",
     ".csv",
     ".tsv",
-    ".doc",
     ".docx",
     ".odt",
-    ".rtf",
-    ".xls",
     ".xlsx",
     ".ods",
-    ".ppt",
     ".pptx",
     ".odp",
     ".epub",
@@ -173,17 +204,44 @@ const ALLOWED_EXTENSIONS = new Set([
 // opening one launches the app.
 const BUNDLE_SUFFIXES = [".app", ".appx", ".appxbundle", ".msix", ".msixbundle"];
 
+// Windows strips trailing dots/spaces before resolving the association ("evil.exe." opens as
+// .exe): normalise before reading the extension. NTFS ADS hide behind a colon
+// ("innocent.txt:evil.exe"): the stream's extension wins when it has one, else the main name's.
+function normalizeOpenPathName(name: string): string {
+    return name.replace(/[. ]+$/, "");
+}
+
 // Lowercased extension including the dot, or "".
-export function extensionOf(name: string): string {
-    const dot = name.lastIndexOf(".");
-    // No dot, or a dotfile (".bashrc" has no extension).
-    if (dot <= 0) return "";
-    return name.slice(dot).toLowerCase();
+function extensionOf(name: string): string {
+    const normalized = normalizeOpenPathName(name);
+    const colon = normalized.indexOf(":");
+    if (colon > 0) {
+        const streamExtension = extensionOf(normalized.slice(colon + 1));
+        if (streamExtension) return streamExtension;
+        return extensionOf(normalized.slice(0, colon));
+    }
+    const dot = normalized.lastIndexOf(".");
+    if (dot < 0) return "";
+    // A dotfile name is extension-shaped (".exe", ".bashrc"):
+    // report it whole so refused types match; unknown dotfiles
+    // still fall through to confirmation either way.
+    return normalized.slice(dot).toLowerCase();
+}
+
+// Every ADS part's extension ("evil.exe:hidden.txt" -> [.exe, .txt]): which side Windows honours
+// varies, so a refused type on either side denies — extensionOf alone would allow it as text.
+function allExtensionsOf(name: string): string[] {
+    return normalizeOpenPathName(name)
+        .split(":")
+        .map((part) => extensionOf(part));
 }
 
 export interface OpenPathTarget {
-    // Basename of the target.
+    // Basename of the target as spelled by the caller.
     name: string;
+    // Realpath basename judged alongside the spelled name: a symlink "notes.txt" -> "evil.app" must
+    // not inherit the spelled verdict, and a refused spelled name stays refused. Stricter wins.
+    realName?: string;
     isDirectory: boolean;
     // Main found Contents/Info.plist inside a directory (a bundle
     // whose name carries no bundle suffix).
@@ -198,28 +256,69 @@ export interface OpenPathVerdict {
     reason: string;
 }
 
-// Decide whether shell.openPath may open a target.
-export function openPathVerdict(target: OpenPathTarget): OpenPathVerdict {
-    const extension = extensionOf(target.name);
+// Verdict for one spelling of the target's basename.
+function verdictForName(name: string, target: OpenPathTarget): OpenPathVerdict {
+    const extensions = allExtensionsOf(name);
+    // A refused type on either side of an ADS colon denies, and
+    // is the extension reported; otherwise the stream-wins
+    // extensionOf result stands.
+    const refused = extensions.find((ext) => REFUSED_EXTENSIONS.has(ext));
+    const extension = refused ?? extensionOf(name);
+    const confirmExtension = extensions.find((ext) => CONFIRM_EXTENSIONS.has(ext));
     if (target.isDirectory) {
-        const lowerName = target.name.toLowerCase();
-        if (BUNDLE_SUFFIXES.some((suffix) => lowerName.endsWith(suffix)) || target.hasInfoPlist) {
+        const lowerName = normalizeOpenPathName(name).toLowerCase();
+        // Bundles are directories: .workflow/.scptd/.pkg/... must
+        // not slip through the directory branch just because the
+        // target is not a regular file.
+        if (refused || BUNDLE_SUFFIXES.some((suffix) => lowerName.endsWith(suffix)) || target.hasInfoPlist) {
             return { action: "deny", extension, reason: "application bundles are not opened" };
+        }
+        if (confirmExtension) {
+            return {
+                action: "confirm",
+                extension: confirmExtension,
+                reason: `package directory (${sanitizeConfirmText(confirmExtension)}) opens in its application, not as a folder`,
+            };
         }
         return { action: "allow", extension, reason: "directory" };
     }
     if (target.platform !== "win32" && target.executableBit) {
         return { action: "deny", extension, reason: "executable files are not opened" };
     }
-    if (REFUSED_EXTENSIONS.has(extension)) {
-        return { action: "deny", extension, reason: `executable or script-bearing file type (${extension})` };
+    if (refused) {
+        return {
+            action: "deny",
+            extension,
+            reason: `executable or script-bearing file type (${sanitizeConfirmText(extension)})`,
+        };
     }
-    if (ALLOWED_EXTENSIONS.has(extension)) {
+    if (confirmExtension) {
+        return {
+            action: "confirm",
+            extension: confirmExtension,
+            reason: `package type (${sanitizeConfirmText(confirmExtension)}) opens in its application`,
+        };
+    }
+    // Allow only when every ADS side is allowlisted (or has no
+    // extension): "note.txt:stream.xyz" is not a plain text open.
+    if (ALLOWED_EXTENSIONS.has(extension) && extensions.every((ext) => !ext || ALLOWED_EXTENSIONS.has(ext))) {
         return { action: "allow", extension, reason: "allowlisted document/media type" };
     }
     return {
         action: "confirm",
         extension,
-        reason: extension ? `unknown file type (${extension})` : "file has no extension",
+        reason: extension ? `unknown file type (${sanitizeConfirmText(extension)})` : "file has no extension",
     };
+}
+
+const ACTION_RANK = { allow: 0, confirm: 1, deny: 2 } as const;
+
+// Decide whether shell.openPath may open a target: spelled + realpath basenames both judged,
+// stricter wins, so a symlink cannot launder a refused/confirm type behind an innocent name.
+export function openPathVerdict(target: OpenPathTarget): OpenPathVerdict {
+    const spelled = verdictForName(target.name, target);
+    if (!target.realName || target.realName === target.name) return spelled;
+    const real = verdictForName(target.realName, target);
+    if (ACTION_RANK[real.action] <= ACTION_RANK[spelled.action]) return spelled;
+    return { ...real, reason: `${real.reason} (real target: ${sanitizeConfirmText(target.realName)})` };
 }

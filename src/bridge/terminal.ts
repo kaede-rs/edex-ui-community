@@ -6,6 +6,7 @@ import { computeTerminalColors } from "../lib/terminalColors.js";
 import { reserveExtraTerminalSlot, releaseExtraTerminalSlot } from "../lib/terminalSlots.js";
 import type { ExtraTerminals } from "../lib/terminalSlots.js";
 import { isPortFree, isBindConflict } from "../lib/portProbe.js";
+import { formatTerminalDimension } from "../lib/terminalSize.js";
 import { invoke, send } from "./context.js";
 import type { BridgeContext } from "./context.js";
 
@@ -48,6 +49,15 @@ export interface TerminalSpawnDeps {
 // rejects unknown ports.
 export const terminalRegistry = new Map<number, TerminalLike>();
 
+// Resize cols/rows are zero-padded numeric strings. The old 3-digit check dropped every resize
+// past 999 cols/rows (wide window, small font), leaving the PTY stale. Accept 1-4 digits, clamp
+// to a sane PTY range; null for malformed input.
+export function parseTerminalResize(cols: unknown, rows: unknown): [string, string] | null {
+    if (typeof cols !== "string" || !/^\d{1,4}$/.test(cols)) return null;
+    if (typeof rows !== "string" || !/^\d{1,4}$/.test(rows)) return null;
+    return [formatTerminalDimension(Number(cols)), formatTerminalDimension(Number(rows))];
+}
+
 export function registerTerminalBridge(ctx: BridgeContext): void {
     const { reject, log: signale } = ctx;
     // terminal
@@ -63,12 +73,8 @@ export function registerTerminalBridge(ctx: BridgeContext): void {
         if (!term) reject(`no terminal on port ${port}`);
         return { port: port as number, token: term!.token };
     });
-    // Forward renderer -> terminal-server messages directly to the
-    // registered server (the Electron sender-capture re-emit is
-    // gone; pushes go through onPush -> ctx.push).
-    // Validated: port is an integer, the command is "Renderer startup"
-    // or "Resize", and Resize cols/rows are the zero-padded 3-digit strings
-    // the client sends.
+    // Forward renderer -> terminal-server messages to the registered server. Validated: integer
+    // port, command "Renderer startup"|"Resize", Resize cols/rows 1-4 digits clamped 1-1000.
     send("terminal", "send", (port, ...args) => {
         if (!Number.isInteger(port)) {
             signale.warn(`Bridge validation: terminal.send port must be an integer, got ${String(port)}`);
@@ -78,22 +84,21 @@ export function registerTerminalBridge(ctx: BridgeContext): void {
             signale.warn(`Bridge validation: unknown terminal command: ${String(args[0])}`);
             return;
         }
-        if (
-            args[0] === "Resize" &&
-            (typeof args[1] !== "string" ||
-                !/^\d{3}$/.test(args[1]) ||
-                typeof args[2] !== "string" ||
-                !/^\d{3}$/.test(args[2]))
-        ) {
-            signale.warn("Bridge validation: Resize cols/rows must be 3-digit numeric strings");
-            return;
+        let forwarded = args;
+        if (args[0] === "Resize") {
+            const size = parseTerminalResize(args[1], args[2]);
+            if (!size) {
+                signale.warn("Bridge validation: Resize cols/rows must be 1-4 digit numeric strings");
+                return;
+            }
+            forwarded = ["Resize", size[0], size[1]];
         }
         const term = terminalRegistry.get(port as number);
         if (!term) {
             signale.warn(`Bridge validation: no terminal on port ${port}`);
             return;
         }
-        term.handleRendererMessage(args);
+        term.handleRendererMessage(forwarded);
     });
 }
 
@@ -104,10 +109,8 @@ export function registerTerminalSpawn(ctx: BridgeContext, deps: TerminalSpawnDep
     const { log: signale, fsCaps } = ctx;
     const { Terminal, settings, cleanEnv, extraTtys, getMainTty } = deps;
     invoke("terminal", "spawn", async () => {
-        // Reserve a slot, probe its port, spawn. Any failure gives
-        // the slot back: a synchronous Terminal throw or
-        // a busy port used to leak the {} placeholder, and four
-        // failures permanently killed tab creation.
+        // Reserve a slot, probe its port, spawn. Any failure gives the slot back: a Terminal throw or
+        // busy port used to leak the {} placeholder, and four failures killed tab creation.
         const triedBusy = new Set<number>();
         for (;;) {
             const port = reserveExtraTerminalSlot(extraTtys, triedBusy);
@@ -140,12 +143,8 @@ export function registerTerminalSpawn(ctx: BridgeContext, deps: TerminalSpawnDep
                 signale.error(`TTY spawn failed on port ${port}: ${(err as Error).message}`);
                 return { ok: false, error: `terminal spawn failed: ${(err as Error).message}` };
             }
-            // Wire lifecycle callbacks BEFORE awaiting the bind:
-            // a shell exiting in the whenListening gap used to
-            // fire the default no-op onclosed, leaving a dead
-            // terminal registered and its slot leaked forever.
-            // `dead` lets the startup path below tell "callback
-            // already tore down" from a live terminal.
+            // Wire lifecycle callbacks BEFORE awaiting bind: a shell exiting in the whenListening gap fired
+            // the default no-op onclosed, leaking a dead terminal + slot. `dead` distinguishes teardown.
             let dead = false;
             const teardown = (): void => {
                 if (dead) return;
@@ -166,10 +165,8 @@ export function registerTerminalSpawn(ctx: BridgeContext, deps: TerminalSpawnDep
             };
             term.onresized = () => {};
             term.ondisconnected = () => teardown();
-            // Confirm the bind before telling the renderer the
-            // port: the probe above is a TOCTOU window, and a port
-            // taken in between used to hand the tab a dead socket.
-            // On conflict, tear down and try the next slot.
+            // Confirm the bind before telling the renderer the port: the probe is a TOCTOU window, and a
+            // port taken in between handed the tab a dead socket. On conflict, try the next slot.
             try {
                 await term.whenListening;
             } catch (err) {
@@ -194,5 +191,3 @@ export function registerTerminalSpawn(ctx: BridgeContext, deps: TerminalSpawnDep
         }
     });
 }
-
-export const registerTerminal = registerTerminalBridge;

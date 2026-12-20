@@ -3,15 +3,15 @@
 // lib/openPathPolicy.js).
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { confirmRefusalMessage } from "../lib/confirmQueue.js";
+import { sanitizeConfirmText } from "../lib/confirmText.js";
 import { openPathVerdict } from "../lib/openPathPolicy.js";
 import { invoke } from "./context.js";
 import type { BridgeContext } from "./context.js";
 
-// shell
-// Only http(s) ever reaches shell.openExternal — arbitrary schemes
-// (file:, ms-*, app-specific protocol handlers) are an execution
-// vector from renderer content.
-export function requireHttpUrl(urlString: unknown, reject: BridgeContext["reject"]): string {
+// Only http(s) reaches shell.openExternal — arbitrary schemes (file:, ms-*, app handlers) are
+// an execution vector from renderer content.
+function requireHttpUrl(urlString: unknown, reject: BridgeContext["reject"]): string {
     if (typeof urlString !== "string" || urlString.length > 4096) {
         reject("openExternal only allows http(s) URLs");
     }
@@ -24,7 +24,28 @@ export function requireHttpUrl(urlString: unknown, reject: BridgeContext["reject
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
         reject("openExternal only allows http(s) URLs");
     }
+    if (parsed.username || parsed.password) {
+        reject("openExternal does not allow URLs with embedded credentials");
+    }
     return parsed.href;
+}
+
+// The only legitimate openExternal caller is the update checker
+// linking to this project's GitHub release (bridge/update.ts pins
+// the same shape). That opens directly; any other http(s) URL a
+// renderer asks for confirms in main showing the destination, so
+// script cannot silently send the user to a phishing/download page.
+function isTrustedExternalUrl(urlString: string): boolean {
+    try {
+        const parsed = new URL(urlString);
+        return (
+            parsed.protocol === "https:" &&
+            parsed.host === "github.com" &&
+            parsed.pathname.startsWith("/kaede-rs/edex-ui-community/releases/")
+        );
+    } catch {
+        return false;
+    }
 }
 
 // Electron shell.openPath resolved "" on success and an error
@@ -34,37 +55,34 @@ export function requireHttpUrl(urlString: unknown, reject: BridgeContext["reject
 export function registerShellBridge(ctx: BridgeContext): void {
     const { reject, requireAbsolutePath, fsCaps, confirmInMain } = ctx;
     const openPathOrError = (resolved: string): string => (ctx.openPath(resolved) ? "" : `Failed to open ${resolved}`);
-    invoke("shell", "openExternal", (urlString) => {
-        if (!ctx.openExternal(requireHttpUrl(urlString, reject))) {
+    invoke("shell", "openExternal", async (urlString) => {
+        const url = requireHttpUrl(urlString, reject);
+        if (!isTrustedExternalUrl(url)) {
+            const confirmation = await confirmInMain(
+                "Open this link in your browser?",
+                `${sanitizeConfirmText(url)}\n\nThis link is not the project's GitHub release page.`
+            );
+            if (!confirmation.allowed) reject(confirmRefusalMessage("openExternal", confirmation));
+        }
+        if (!ctx.openExternal(url)) {
             reject("openExternal failed");
         }
         return true;
     });
     invoke("shell", "openPath", async (targetPath) => {
         const resolved = requireAbsolutePath(targetPath, "openPath path");
-        // Inspect -> (confirm) -> re-inspect: the confirm dialog
-        // can sit open while the listed file is swapped for a
-        // symlink to an executable/script, or chmod +x'd in
-        // place. Pin the first dev+ino and re-run capability +
-        // verdict after any await; only the identical, still-
-        // allowed object is opened (writeFile does the same).
-        let pinnedIdentity: string | null = null;
-        let confirmedFor: string | null = null;
-        for (;;) {
+        // Inspect -> confirm -> re-inspect -> open: the dialog can sit open while the file is
+        // swapped for a symlink to an executable or chmod +x'd, and even an allow verdict is
+        // stale by the time it returns. Pin dev+ino, re-run capability + verdict after any
+        // await and once more immediately before opening; only the identical still-allowed
+        // object opens (writeFile does the same).
+        const inspect = async () => {
             if (!fsCaps.canOpen(resolved)) {
                 reject("openPath denied: path was not listed in the file browser");
             }
             const stat = await fs.promises.stat(resolved).catch(() => null);
             if (!stat) reject("openPath denied: path does not exist");
-            const identity = `${stat!.dev}:${stat!.ino}`;
-            if (pinnedIdentity === null) pinnedIdentity = identity;
-            else if (identity !== pinnedIdentity) {
-                reject("openPath denied: path changed while confirming");
-            }
-            // Exact main-owned config files (settings.json/shortcuts.json)
-            // open in the user's external editor unconditionally: the
-            // path is main-chosen, not renderer-chosen.
-            if (fsCaps.isProtected(resolved)) return openPathOrError(resolved);
+            const realResolved = await fs.promises.realpath(resolved).catch(() => resolved);
             const isDirectory = stat!.isDirectory();
             // A bundle can hide behind a plain folder name; the
             // Contents/Info.plist marker is what makes it launchable.
@@ -74,31 +92,85 @@ export function registerShellBridge(ctx: BridgeContext): void {
                     .stat(path.join(resolved, "Contents", "Info.plist"))
                     .then((plist) => plist.isFile())
                     .catch(() => false));
+            // Judge the realpath basename too: an innocent-named symlink to a bundle/installer
+            // gets the target's verdict. Resolved fresh each pass (retarget during dialog
+            // re-judged; identity pin catches a different inode, hardlink rename keeps inode
+            // but changes name -- hence the reason-keyed confirmation below).
             const verdict = openPathVerdict({
                 name: path.basename(resolved),
+                realName: path.basename(realResolved),
                 isDirectory,
                 hasInfoPlist,
                 executableBit: (stat!.mode & 0o111) !== 0,
                 platform: process.platform,
             });
+            // Exact main-owned config files (settings.json/shortcuts.json) open in the user's
+            // external editor unconditionally: the path is main-chosen, not renderer-chosen.
+            // Only while the real target is still a non-executable .json file -- a
+            // settings.json swapped for a symlink to an executable (even one named
+            // payload.json with +x) gets the normal verdict instead of the exemption.
+            const protectedJson =
+                fsCaps.isProtected(resolved) &&
+                stat!.isFile() &&
+                (stat!.mode & 0o111) === 0 &&
+                path.extname(realResolved).toLowerCase() === ".json";
+            return {
+                identity: `${stat!.dev}:${stat!.ino}`,
+                realResolved,
+                isDirectory,
+                hasInfoPlist,
+                executableBit: (stat!.mode & 0o111) !== 0,
+                protectedJson,
+                verdict,
+            };
+        };
+        type Inspection = Awaited<ReturnType<typeof inspect>>;
+        // Final re-judgment immediately before opening: any field
+        // the verdict rested on moving since the pass above refuses.
+        const assertStillSame = async (before: Inspection): Promise<void> => {
+            const now = await inspect();
+            if (
+                now.identity !== before.identity ||
+                now.realResolved !== before.realResolved ||
+                now.isDirectory !== before.isDirectory ||
+                now.hasInfoPlist !== before.hasInfoPlist ||
+                now.executableBit !== before.executableBit ||
+                now.protectedJson !== before.protectedJson ||
+                now.verdict.action !== before.verdict.action ||
+                now.verdict.reason !== before.verdict.reason
+            ) {
+                reject("openPath denied: path changed while confirming");
+            }
+        };
+        let pinnedIdentity: string | null = null;
+        let confirmedFor: string | null = null;
+        for (;;) {
+            const current = await inspect();
+            if (pinnedIdentity === null) pinnedIdentity = current.identity;
+            else if (current.identity !== pinnedIdentity) {
+                reject("openPath denied: path changed while confirming");
+            }
+            if (current.protectedJson) {
+                await assertStillSame(current);
+                return openPathOrError(resolved);
+            }
+            const { verdict, realResolved, identity } = current;
             if (verdict.action === "deny") {
-                reject(`openPath denied: ${verdict.reason}`);
+                reject(`openPath denied: ${sanitizeConfirmText(verdict.reason)}`);
             }
             if (verdict.action === "confirm" && confirmedFor !== `${identity}:${verdict.reason}`) {
-                if (
-                    !(await confirmInMain(
-                        "Open this file with the system association?",
-                        `${resolved}\n\n${verdict.reason}. Opening it may run a program.`
-                    ))
-                ) {
-                    reject("openPath cancelled by user");
-                }
+                const confirmation = await confirmInMain(
+                    "Open this file with the system association?",
+                    `${sanitizeConfirmText(resolved)}${
+                        realResolved !== resolved ? `\n-> ${sanitizeConfirmText(realResolved)}` : ""
+                    }\n\n${sanitizeConfirmText(verdict.reason)}. Opening it may run a program.`
+                );
+                if (!confirmation.allowed) reject(confirmRefusalMessage("openPath", confirmation));
                 confirmedFor = `${identity}:${verdict.reason}`;
                 continue; // re-inspect before opening
             }
+            await assertStillSame(current);
             return openPathOrError(resolved);
         }
     });
 }
-
-export const registerShell = registerShellBridge;

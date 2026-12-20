@@ -33,6 +33,10 @@ export function registerAppBridge(ctx: BridgeContext): void {
             argv: { nointro: ctx.flags.nointro, nocursor: ctx.flags.nocursor },
             isArch,
             terminalPort: ctx.actualTerminalPort,
+            // Shell the terminal actually spawned (fallback/symlink/
+            // wrapper resolved in boot); renderer quoting branches
+            // on this, not the raw settings.shell.
+            resolvedShell: ctx.resolvedShell,
         };
     });
     invoke("app", "getPaths", () => ({
@@ -52,18 +56,13 @@ export function registerAppBridge(ctx: BridgeContext): void {
     send("app", "focus", () => {
         if (ctx.win && !ctx.win.isDestroyed) ctx.win.focus();
     });
-    // Renderer-reported boot milestones: fixed label set,
-    // stamped here on the process.uptime origin so renderer and main
-    // timings share one clock. rendererMs (performance.now in the
-    // renderer) is logged alongside when supplied.
+    // Renderer boot milestones: fixed label set, stamped on the process.uptime origin so renderer
+    // and main share one clock; rendererMs logged alongside when supplied.
     const RENDERER_BOOT_LABELS = new Set(["terminal visible + focused", "first-contentful-paint"]);
     send("app", "bootTiming", (label, rendererMs, timeOrigin) => {
         if (typeof label !== "string" || !RENDERER_BOOT_LABELS.has(label)) return;
-        // Convert the renderer's performance.now() (navigation
-        // origin) onto the process-start clock via timeOrigin
-        // (epoch ms of that origin), so the logged stamp is the
-        // event time, not IPC arrival, on the same clock as the
-        // main-side stamps.
+        // Convert performance.now() (navigation origin) via timeOrigin onto the process-start clock,
+        // so the stamp is event time, not IPC arrival, on the main-side clock.
         if (
             typeof rendererMs === "number" &&
             Number.isFinite(rendererMs) &&
@@ -84,5 +83,3 @@ export function registerAppBridge(ctx: BridgeContext): void {
     send("app", "quit", () => ctx.quit());
     send("app", "relaunch", () => ctx.relaunch());
 }
-
-export const registerApp = registerAppBridge;

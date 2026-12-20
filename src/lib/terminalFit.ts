@@ -1,21 +1,13 @@
-// Terminal fit correction (upstream #302): certain resolutions need
-// a cols/rows nudge on top of FitAddon's proposal. Keyed on the
-// window's own size, not screen.width/height: on
-// multi-monitor/windowed setups the screen the window sits on is not
-// the size the terminal actually has. Fullscreen is unchanged
-// (inner size == display size there).
+// Fit correction (upstream #302): some resolutions need a cols/rows nudge over FitAddon. Keyed
+// on the window's own size, not screen: multi-monitor/windowed screen != terminal size.
+// Fullscreen unchanged (inner == display there).
 
 export interface TerminalFitCorrection {
     x: number;
     y: number;
 }
 
-/**
- * @param width window inner width (CSS px)
- * @param height window inner height (CSS px)
- * @param termFontSize configured terminal font size
- * @returns cols/rows correction
- */
+/** @param width/height window inner size (CSS px); @param termFontSize configured font size */
 export function terminalFitCorrection(width: number, height: number, termFontSize: number): TerminalFitCorrection {
     const w = Math.round(width);
     const h = Math.round(height);

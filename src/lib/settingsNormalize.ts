@@ -1,8 +1,7 @@
-// env / shellArgs normalization for settings: the env denylist and
-// the shell-arg splitter. Policy code, not schema work, kept
-// out of settingsSchema.ts so the schema, boot and
-// confirmPolicy can all import it without a cycle. Throws on
-// violation; messages are part of the settings error surface.
+// env/shellArgs normalization (denylist + arg splitter): policy, kept out of settingsSchema.ts
+// so schema/boot/confirmPolicy import it without a cycle. Throws on violation (messages are
+// the settings error surface) — except denylisted env keys, dropped with a warning so an old
+// settings file carrying one keeps its other entries instead of losing env entirely.
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Loader/interpreter injection keys must never come from settings
 // env: they would execute code in the shell (or Electron) at the
@@ -33,11 +32,8 @@ const ENV_DENYLIST = new Set([
     "PAGER",
     "PATH",
     "HOME",
-    // Indirect command/config injection: git config
-    // can set core.sshCommand/core.pager, editor/browser/pager
-    // hooks run on common commands, shell option files and
-    // history/inputrc redirect shell behaviour, CA cert overrides
-    // weaken TLS verification for child processes.
+    // Indirect command/config injection: git core.sshCommand/core.pager, editor/browser/pager hooks,
+    // shell option/history/inputrc files, CA cert overrides weakening TLS for children.
     "GIT_CONFIG_GLOBAL",
     "GIT_CONFIG_SYSTEM",
     "GIT_CONFIG_COUNT",
@@ -51,6 +47,239 @@ const ENV_DENYLIST = new Set([
     "HISTFILE",
     "NODE_EXTRA_CA_CERTS",
     "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "OPENSSL_CONF",
+    // Runtime/agent injection: JVM agents, .NET startup hooks, git exec/template dirs.
+    // GNUPGHOME/XDG_CONFIG_HOME move config/key lookup; SHELL/SSH_AUTH_SOCK redirect spawned shell
+    // and signing agent.
+    "JAVA_TOOL_OPTIONS",
+    "_JAVA_OPTIONS",
+    "DOTNET_STARTUP_HOOKS",
+    "GIT_EXEC_PATH",
+    "GIT_TEMPLATE_DIR",
+    "GNUPGHOME",
+    "XDG_CONFIG_HOME",
+    "SHELL",
+    "SSH_AUTH_SOCK",
+    // Prototype pollution if the env object is ever merged into
+    // another object (compared upper-cased, so __proto__ matches).
+    "__PROTO__",
+    // Windows profile/system + command resolution: redirecting these moves config/temp/interpreter
+    // lookup (ComSpec is what cmd spawns, PATHEXT decides executable). Compared upper-cased.
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ALLUSERSPROFILE",
+    "PROGRAMDATA",
+    "COMSPEC",
+    "PATHEXT",
+    "SYSTEMROOT",
+    "WINDIR",
+    // HOMEDRIVE+HOMEPATH compose the Windows home dir, SYSTEMDRIVE/
+    // PROGRAMFILES pick the system/program trees tools resolve from.
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "PROGRAMFILES",
+    "SYSTEMDRIVE",
+    // PowerShell module lookup: a redirected PSModulePath loads
+    // attacker modules on the next PowerShell launch.
+    "PSMODULEPATH",
+    "TEMP",
+    "TMP",
+    // More hooks/injection: JDK_JAVA_OPTIONS (JVM agents), git editor/diff hooks, PS1/PS4 evaluated
+    // by shells, GOFLAGS/RUSTC_WRAPPER build injection, SUDO_ASKPASS/LESSCLOSE helpers, PYTHONHOME.
+    "JDK_JAVA_OPTIONS",
+    "GIT_EDITOR",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_EXTERNAL_DIFF",
+    "PS1",
+    "PS4",
+    "GOFLAGS",
+    // RUSTC names the compiler cargo runs, like CC above.
+    "RUSTC",
+    "RUSTC_WRAPPER",
+    "SUDO_ASKPASS",
+    "LESSCLOSE",
+    "PYTHONHOME",
+    // Session/config redirects: XDG data/runtime dirs move where
+    // tools load data and sockets, the D-Bus address and X
+    // authority point children at another session's bus/display.
+    "XDG_DATA_HOME",
+    "XDG_DATA_DIRS",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "XAUTHORITY",
+    // Bun options (--preload/--inspect run code in every Bun child), GIT_DIR/GIT_WORK_TREE repo
+    // redirection (its config/hooks then apply), CDPATH (cd lands elsewhere silently).
+    // BUN_CONFIG_*/npm_config_*/COREPACK_* prefixes are in isDeniedEnvKey.
+    "BUN_OPTIONS",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "CDPATH",
+    // Loader/session/config redirects, keyed individually not by QT_/GTK_/GST_/XDG_ prefix so
+    // harmless neighbours (QT_AUTO_SCREEN_SCALE_FACTOR, GTK_THEME, GST_DEBUG) stay settable: FPATH,
+    // LUA_PATH/CPATH, Qt/GTK/GStreamer plugin paths and GTK_MODULES/IM_MODULE load code,
+    // GST_PLUGIN_SCANNER is executed, KUBECONFIG/DOCKER_*/GOENV/R profiles redirect
+    // to attacker config/daemon, PYTHONBREAKPOINT names a callable, GOTOOLCHAIN/GOROOT redirect Go,
+    // DISPLAY/WAYLAND_DISPLAY point at another session, SSLKEYLOGFILE dumps TLS keys, XDG base dirs
+    // move config/data/cache. LUA_INIT_<version> is a prefix in isDeniedEnvKey.
+    "FPATH",
+    "LUA_INIT",
+    "LUA_PATH",
+    "LUA_CPATH",
+    "QT_PLUGIN_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QT_QPA_PLATFORMTHEME",
+    "QT_STYLE_OVERRIDE",
+    "GTK_MODULES",
+    "GTK_PATH",
+    "GTK_IM_MODULE",
+    "GTK_EXE_PREFIX",
+    "GTK_DATA_PREFIX",
+    "GST_PLUGIN_PATH",
+    "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SYSTEM_PATH_1_0",
+    "GST_PLUGIN_SCANNER",
+    "KUBECONFIG",
+    "DOCKER_CONFIG",
+    "DOCKER_HOST",
+    "PYTHONBREAKPOINT",
+    "GOENV",
+    "GOTOOLCHAIN",
+    "GOROOT",
+    "R_PROFILE",
+    "R_PROFILE_USER",
+    "R_ENVIRON",
+    "R_ENVIRON_USER",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "SSLKEYLOGFILE",
+    "XDG_CACHE_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CONFIG_DIRS",
+    // Module/code loading and command hooks: OpenSSL/GIO load shared
+    // objects from these, CLASSPATH loads Java code (PYTHONPATH
+    // class), MAKEFLAGS can inject --eval/-f into every make run,
+    // GIT_PROXY_COMMAND is executed, VIMINIT/EXINIT run at editor
+    // start, zsh PROMPT/RPROMPT expand like PS1 (command subst).
+    "OPENSSL_MODULES",
+    "OPENSSL_ENGINES",
+    "GIO_EXTRA_MODULES",
+    "GIO_MODULE_DIR",
+    "CLASSPATH",
+    "MAKEFLAGS",
+    "GNUMAKEFLAGS",
+    "GIT_PROXY_COMMAND",
+    "VIMINIT",
+    "EXINIT",
+    "PROMPT",
+    "RPROMPT",
+    // Supply-chain / traffic redirection persisted into every child:
+    // package indexes and proxies decide where code and credentials
+    // go at the next install/fetch. Legit private-index/proxy use
+    // belongs in the shell rc, not renderer-written settings
+    // (NO_PROXY alone redirects nothing and stays allowed).
+    "PIP_INDEX_URL",
+    "PIP_EXTRA_INDEX_URL",
+    "UV_INDEX_URL",
+    "UV_EXTRA_INDEX_URL",
+    "GOPROXY",
+    "GOSUMDB",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "FTP_PROXY",
+    // Compiler/build-tool execution + JVM options: CC/CXX/AR/LD name
+    // the program every build runs, CFLAGS/CXXFLAGS/CPPFLAGS/LDFLAGS/
+    // RUSTFLAGS inject flags (incl. linker args) into every compile;
+    // MAVEN_OPTS/GRADLE_OPTS/SBT_OPTS/JAVA_OPTS carry JVM agents into
+    // every build-tool launch.
+    "CC",
+    "CXX",
+    "AR",
+    "LD",
+    "CFLAGS",
+    "CXXFLAGS",
+    "CPPFLAGS",
+    "LDFLAGS",
+    "RUSTFLAGS",
+    "MAVEN_OPTS",
+    "GRADLE_OPTS",
+    "SBT_OPTS",
+    "JAVA_OPTS",
+    // Cloud endpoint/credential redirection: these decide where
+    // AWS/Vault/Google credentials are sent or read from.
+    // AWS_ENDPOINT_URL_<service> spellings are a prefix below.
+    "AWS_ENDPOINT_URL",
+    "AWS_CONFIG_FILE",
+    "AWS_SHARED_CREDENTIALS_FILE",
+    "VAULT_ADDR",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "CLOUDSDK_CONFIG",
+    "AZURE_CONFIG_DIR",
+    // Git index/object-store redirection: writes land in an
+    // attacker-chosen index/repository (hooks then apply).
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_COMMON_DIR",
+    // Tool config homes whose rc files carry commands or output
+    // redirection: curl (.curlrc), wget, less (LESSKEY bindings
+    // can run shell commands; LESSOPEN/LESSCLOSE already above),
+    // terminfo capability database, cargo (config runner/linker),
+    // pip/uv config (index redirection like PIP_INDEX_URL).
+    "CURL_HOME",
+    "WGETRC",
+    "LESS",
+    // TERM picks the terminfo entry (capability strings) and would
+    // override the terminal's own xterm-256color default at spawn.
+    "TERM",
+    "TERMINFO",
+    "TERMINFO_DIRS",
+    "CARGO_HOME",
+    "PIP_CONFIG_FILE",
+    "UV_CONFIG_FILE",
+    // Editor hooks the shell/sudo invoke by name.
+    "FCEDIT",
+    "SUDO_EDITOR",
+    // Toolchain homes / lookup paths: redirecting these makes
+    // the next build/shell run attacker binaries or load
+    // attacker modules (GCONV_PATH/LOCPATH/NLSPATH are glibc
+    // module/locale lookup, the LD_ class without the prefix;
+    // JAVA_HOME/RUSTUP_HOME/GRADLE_USER_HOME and friends pick
+    // the toolchain and its init scripts/plugins).
+    "GCONV_PATH",
+    "LOCPATH",
+    "NLSPATH",
+    "JAVA_HOME",
+    "JDK_HOME",
+    "GRADLE_USER_HOME",
+    "RUSTUP_HOME",
+    "DOTNET_ROOT",
+    "ANDROID_HOME",
+    "ANDROID_SDK_ROOT",
+    "GEM_HOME",
+    "GEM_PATH",
+    "BUNDLE_GEMFILE",
+    "NVM_DIR",
+    "PYENV_ROOT",
+    "RBENV_ROOT",
+    "VOLTA_HOME",
+    "BUN_INSTALL",
+    "GOPATH",
+    "MAVEN_HOME",
+    "ANT_HOME",
+    "FONTCONFIG_PATH",
+    "FONTCONFIG_FILE",
+    "QT_IM_MODULE",
+    "XMODIFIERS",
+    // Credential-store/daemon/config redirects: PASSWORD_STORE_DIR
+    // moves the pass store, CONTAINER_HOST points podman at another
+    // daemon (DOCKER_HOST class), DENO_DIR moves Deno's cache/deps
+    // (code loaded by every deno run). ANSIBLE_* is a prefix below.
+    "PASSWORD_STORE_DIR",
+    "CONTAINER_HOST",
+    "DENO_DIR",
 ]);
 
 function isDeniedEnvKey(key: string): boolean {
@@ -65,26 +294,77 @@ function isDeniedEnvKey(key: string): boolean {
         // GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs inject
         // arbitrary git config (incl. core.sshCommand).
         upper.startsWith("GIT_CONFIG_KEY_") ||
-        upper.startsWith("GIT_CONFIG_VALUE_")
+        upper.startsWith("GIT_CONFIG_VALUE_") ||
+        // CORECLR_* configures the .NET runtime (profiler, startup hooks) for every .NET child;
+        // COR_*/COMPLUS_* are the .NET Framework spellings of the same hooks.
+        upper.startsWith("CORECLR_") ||
+        upper.startsWith("COR_") ||
+        upper.startsWith("COMPLUS_") ||
+        // BUN_CONFIG_* (Bun registry/install), npm_config_* (any npm config for npm/npx children,
+        // compared upper-cased so npm's lowercase spelling is covered), COREPACK_* (shim downloads,
+        // COREPACK_ENABLE_DOWNLOAD_PROMPT bypass).
+        upper.startsWith("BUN_CONFIG_") ||
+        upper.startsWith("NPM_CONFIG_") ||
+        upper.startsWith("COREPACK_") ||
+        // LUA_INIT_5_4 etc.: versioned spellings of LUA_INIT,
+        // executed at every Lua startup.
+        upper.startsWith("LUA_INIT_") ||
+        // AWS_ENDPOINT_URL_S3 etc.: per-service spellings of the
+        // endpoint redirection denied above.
+        upper.startsWith("AWS_ENDPOINT_URL_") ||
+        // ANSIBLE_* configures every ansible run (config, inventory,
+        // vault password file, callback/lookup plugin paths).
+        upper.startsWith("ANSIBLE_")
     );
 }
 
-function validateEnvObject(env: Record<string, unknown>): void {
+export function isDeniedSettingsEnvKey(key: string): boolean {
+    return isDeniedEnvKey(key);
+}
+
+// onDroppedKey reports each dropped denylisted key; injectable for tests/loggers, console.warn
+// by default (geoLookup precedent for lib code without a logger).
+export type EnvKeyDroppedWarning = (key: string) => void;
+
+function warnDroppedEnvKey(key: string): void {
+    console.warn(`settings.env key is not allowed (loader/interpreter injection), dropping it: ${key}`);
+}
+
+function validateEnvObject(env: Record<string, unknown>, onDroppedKey: EnvKeyDroppedWarning): Record<string, string> {
+    if (Object.keys(env).length > 128) throw new Error("settings.env has too many entries");
+    const out: Record<string, string> = {};
     for (const [key, value] of Object.entries(env)) {
         if (!ENV_KEY_PATTERN.test(key)) {
-            throw new Error(`settings.env key is not a valid environment variable name: ${key}`);
+            // The raw key is renderer-controlled: it must not
+            // forge lines in the log this error lands in.
+            // eslint-disable-next-line no-control-regex -- matching controls is the point
+            const shown = key.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?").slice(0, 64);
+            throw new Error(`settings.env key is not a valid environment variable name: ${shown}`);
         }
         if (isDeniedEnvKey(key)) {
-            throw new Error(`settings.env key is not allowed (loader/interpreter injection): ${key}`);
+            // Drop just this key, whatever its value: the rest of
+            // an existing settings.env survives (header note).
+            onDroppedKey(key);
+            continue;
         }
         if (typeof value !== "string" || value.length > 8192) {
             throw new Error(`settings.env.${key} must be a string of at most 8192 characters`);
         }
+        // Newlines/controls in a value break line-oriented consumers (env dumps, confirm dialogs) and
+        // can smuggle a second assignment or fake dialog line; no legitimate value needs them.
+        // eslint-disable-next-line no-control-regex -- matching controls is the point
+        if (/[\u0000-\u001f\u007f]/.test(value)) {
+            throw new Error(`settings.env.${key} must not contain newline or control characters`);
+        }
+        out[key] = value;
     }
-    if (Object.keys(env).length > 128) throw new Error("settings.env has too many entries");
+    return out;
 }
 
-export function normalizeEnv(env: unknown): Record<string, string> {
+export function normalizeEnv(
+    env: unknown,
+    onDroppedKey: EnvKeyDroppedWarning = warnDroppedEnvKey
+): Record<string, string> {
     if (env === undefined || env === null) return {};
     if (typeof env === "string") {
         const trimmed = env.trim();
@@ -98,20 +378,18 @@ export function normalizeEnv(env: unknown): Record<string, string> {
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
             throw new Error("settings.env must be an object of string→string");
         }
-        validateEnvObject(parsed as Record<string, unknown>);
-        return parsed as Record<string, string>;
+        return validateEnvObject(parsed as Record<string, unknown>, onDroppedKey);
     }
     if (typeof env === "object" && !Array.isArray(env)) {
-        validateEnvObject(env as Record<string, unknown>);
-        return { ...(env as Record<string, string>) };
+        return validateEnvObject(env as Record<string, unknown>, onDroppedKey);
     }
     throw new Error("settings.env must be a string or an object of string→string");
 }
 
-// Split an editor shellArgs string into argv, honouring single/double
-// quotes and backslash escapes. Not a full shell parser — it only has
-// to cover flag lists like: --login -c "echo hi".
-function splitShellArgs(text: string): string[] {
+// Split shellArgs into argv honouring quotes/backslash escapes; not a full shell parser, only
+// flag lists like --login -c "echo hi". On Windows backslash is a path separator, not an
+// escape ("-c C:\tools\run.bat" keeps backslashes), so that branch is disabled there.
+function splitShellArgs(text: string, platform: string): string[] {
     const args: string[] = [];
     let current = "";
     let quote: string | null = null;
@@ -122,7 +400,7 @@ function splitShellArgs(text: string): string[] {
             current += ch;
             escaped = false;
             hasCurrent = true;
-        } else if (ch === "\\" && quote !== "'") {
+        } else if (ch === "\\" && quote !== "'" && platform !== "win32") {
             escaped = true;
             hasCurrent = true;
         } else if (quote !== null) {
@@ -149,12 +427,15 @@ function splitShellArgs(text: string): string[] {
     return args;
 }
 
-export function normalizeShellArgs(shellArgs: unknown): string[] {
+export function normalizeShellArgs(
+    shellArgs: unknown,
+    platform: string = typeof process === "undefined" ? "" : process.platform
+): string[] {
     if (shellArgs === undefined || shellArgs === null) return [];
     let args: unknown[];
     if (typeof shellArgs === "string") {
         if (shellArgs.length > 4096) throw new Error("settings.shellArgs is too long");
-        args = splitShellArgs(shellArgs);
+        args = splitShellArgs(shellArgs, platform);
     } else if (Array.isArray(shellArgs)) {
         args = shellArgs;
     } else {

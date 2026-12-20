@@ -24,9 +24,12 @@ export function registerLogBridge(ctx: BridgeContext): void {
     ];
     send("log", "log", (type, content) => {
         // Renderer text must not forge extra log lines or terminal
-        // escapes in main's log: controls become "?" (tab kept).
-        // eslint-disable-next-line no-control-regex -- matching controls is the point
-        const clean = (value: unknown): string => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "?");
+        // escapes in main's log: controls (incl. \n and C1, whose
+        // CSI/OSC spellings some terminals honour) and line
+        // separators become "?" (tab kept).
+        const clean = (value: unknown): string =>
+            // eslint-disable-next-line no-control-regex -- matching controls is the point
+            String(value).replace(/[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u2028\u2029]/g, "?");
         if (typeof type !== "string" || !LOG_TYPES.includes(type as LogType)) {
             signale.warn(`Bridge validation: unknown log type: ${clean(type).slice(0, 64)}`);
             return;
@@ -34,5 +37,3 @@ export function registerLogBridge(ctx: BridgeContext): void {
         signale[type as LogType](clean(content).slice(0, 4096));
     });
 }
-
-export const registerLog = registerLogBridge;

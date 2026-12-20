@@ -1,15 +1,7 @@
-// Main-side MaxMind GeoIP reader, lazy-loaded; one load attempt
-// per run. The database is downloaded from MaxMind with the
-// user's own credentials by lib/geoDbDownload.js, only after the
-// user explicitly opts in (geoIpLookup, default off);
-// bridge/geo.js enforces that before this runs.
-//
-// Degradation contract: if the database cannot be provided (no
-// credentials, download failure, expired copy deleted), lookup()
-// resolves null (never rejects, never retries within the run) and
-// isReady() settles true, so netstat/globe proceed without geo
-// pins instead of waiting forever — the external-IP display must
-// not be held hostage by GeoIP.
+// Main-side MaxMind reader, lazy, one load attempt per run. DB downloaded with the user's own
+// credentials (geoDbDownload) only after opt-in; bridge/geo enforces that first. Degradation:
+// unavailable DB -> lookup() resolves null (never rejects/retries) and isReady() settles true,
+// so netstat/globe proceed without pins; external-IP display is not held hostage by GeoIP.
 import * as path from "node:path";
 import { ensureGeoDb } from "./geoDbDownload.js";
 
@@ -81,10 +73,8 @@ export function createGeoLookup(loadReader: (settings?: GeoLookupSettings) => Pr
         return reader.get(ip);
     }
 
-    // Ready means "settled": loaded, or failed for this run.
-    // Polling readiness also starts the one load attempt, so
-    // netstat's readiness poll cannot wait on a load nobody
-    // triggered.
+    // Ready means settled: loaded, or failed for this run. Polling readiness starts the one load
+    // attempt, so netstat cannot wait on a load nobody triggered.
     function isReady(settings?: GeoLookupSettings): boolean {
         getReader(settings);
         return settled;

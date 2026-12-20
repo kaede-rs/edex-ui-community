@@ -1,8 +1,6 @@
-// Terminal port availability: settings.port taken by
-// another process used to leave a silently dead terminal (the ws
-// server logged EADDRINUSE, the shell ran unreachable). Probe before
-// spawning and fall back to the next free port; the renderer learns
-// the actual port through getAppInfo, settings.json is not rewritten.
+// settings.port taken by another process left a silently dead terminal (EADDRINUSE logged,
+// shell unreachable). Probe before spawning, fall back to next free port; renderer learns the
+// actual port via getAppInfo, settings.json is not rewritten.
 import * as net from "node:net";
 
 // Injection point: only the server surface the probe touches.
@@ -15,6 +13,9 @@ export interface PortProbeNet {
 }
 
 export function isPortFree(port: number, host = "127.0.0.1", netImpl: PortProbeNet = net): Promise<boolean> {
+    // Out-of-range ports (extra terminals at mainPort+2..+5 near 65535) make listen() throw sync,
+    // rejecting the spawn invoke instead of returning { ok: false }. Not free, by fiat.
+    if (!Number.isInteger(port) || port < 1 || port > 65535) return Promise.resolve(false);
     return new Promise((resolve) => {
         const server = netImpl.createServer();
         server.once("error", () => resolve(false));
@@ -25,17 +26,28 @@ export function isPortFree(port: number, host = "127.0.0.1", netImpl: PortProbeN
 }
 
 // First free port at or after `start`, scanning at most `attempts`
-// ports. Returns null when the whole range is busy.
+// ports. Returns null when the whole range is busy. The first
+// port probes alone (the common free case costs one probe, as
+// before); a busy start scans the rest in parallel batches —
+// serial probing stacked 100 listen/close round-trips before the
+// window could be created when the whole range was occupied.
+// Batch order preserves "first free" exactly.
 export async function findFreePort(
     start: number,
     opts: { attempts?: number; probe?: (port: number) => Promise<boolean> } = {}
 ): Promise<number | null> {
     const attempts = opts.attempts ?? 100;
     const probe = opts.probe ?? ((port) => isPortFree(port));
-    for (let i = 0; i < attempts; i++) {
-        const port = start + i;
-        if (port > 65535) return null;
-        if (await probe(port)) return port;
+    if (attempts <= 0 || start > 65535) return null;
+    if (await probe(start)) return start;
+    const BATCH = 16;
+    for (let i = 1; i < attempts; i += BATCH) {
+        const ports: number[] = [];
+        for (let j = i; j < Math.min(i + BATCH, attempts) && start + j <= 65535; j++) ports.push(start + j);
+        if (!ports.length) return null;
+        const results = await Promise.all(ports.map((port) => probe(port)));
+        const free = ports.find((_, index) => results[index]);
+        if (free !== undefined) return free;
     }
     return null;
 }
@@ -47,11 +59,9 @@ export function isBindConflict(err: unknown): boolean {
     return !!err && typeof err === "object" && (err as NodeJS.ErrnoException).code === "EADDRINUSE";
 }
 
-// Run attempt(port) for each candidate port until one succeeds.
-// Only bind conflicts advance to the next port; any other failure
-// propagates immediately (retrying a broken shell spawn on ten
-// ports helps nobody). Exhaustion returns port/value null with the
-// last bind error, so the caller can fail with guidance.
+// attempt(port) per candidate until one succeeds. Only bind conflicts advance; other failures
+// propagate (retrying a broken shell spawn on ten ports helps nobody). Exhaustion returns
+// port/value null with the last bind error for caller guidance.
 export async function attemptPorts<T>(
     ports: number[],
     attempt: (port: number) => Promise<T>

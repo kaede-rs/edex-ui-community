@@ -1,13 +1,12 @@
-// Terminal server on Bun.Terminal + Bun.serve websockets.
-// Replaces node-pty + ws; the wire contract (loopback bind,
-// subprotocol token, single client, text frames) is unchanged so
-// the renderer's xterm AttachAddon needs no changes.
+// Terminal server on Bun.Terminal + Bun.serve websockets, replacing node-pty + ws. Wire contract
+// (loopback, subprotocol token, single client, text frames) unchanged for AttachAddon.
 import { execFile } from "node:child_process";
-import { readlink } from "node:fs";
-import { constants, type } from "node:os";
+import { existsSync, readlink } from "node:fs";
+import { constants, homedir, type } from "node:os";
 import { normalizeWsMessage } from "../lib/normalizeWsMessage.js";
 import { sanitizeTerminalEnv } from "../lib/terminalEnv.js";
 import { generateTerminalToken, isAuthorizedTerminalClient } from "../lib/terminalAuth.js";
+import { shellBasename } from "../lib/shellQuote.js";
 
 // Minimal Bun surface used here; the repo has no @types/bun yet.
 interface BunTerminal {
@@ -63,10 +62,17 @@ const Bun = (globalThis as unknown as { Bun: BunLike }).Bun;
 export interface TerminalServerOptions {
     port?: number;
     shell?: string;
+    // Injectable for tests; defaults to the running platform.
+    platform?: string;
     params: string[];
     cwd?: string;
     env: Record<string, string | undefined>;
     onCwdChange?: (cwd: string) => void;
+    // Injectable flush clock/timer for tests: the 8ms coalesce
+    // window and 16ms retries must not race wall-clock preemption.
+    // scheduleFlush returns its cancel function.
+    now?: () => number;
+    scheduleFlush?: (fn: () => void, ms: number) => () => void;
     // Push to the renderer, replacing the old ipc sender capture.
     // Channels: "New cwd" | "New process" | "Fallback cwd".
     onPush: (channel: string, ...args: unknown[]) => void;
@@ -94,18 +100,216 @@ function _registerTerminalTicker(fn: () => void): () => void {
 }
 
 const EARLY_BUFFER_CAP = 256 * 1024;
+// Pre-spawn queued input cap, aligned with the early-output cap:
+// the queue only lives until first Resize/500ms, so a bigger
+// backlog is a flood, not a paste worth keeping whole.
+const QUEUED_INPUT_CAP = EARLY_BUFFER_CAP;
+// Trim slack: copying the whole 256KiB early buffer on every
+// pre-connect chunk made a flood quadratic; trim only once the
+// buffer overshoots by this much, so copies amortize.
+const EARLY_TRIM_SLACK = 64 * 1024;
+// Backpressure hold cap + trim slack, same reasoning: slicing a
+// 4MiB buffer on every chunk while the socket is stalled copies
+// 4MiB per chunk (quadratic); trim back to the cap only once a
+// slack of newer output has piled up, so copies amortize.
+const OUT_BUFFER_CAP = 4 * 1024 * 1024;
+const OUT_TRIM_SLACK = 1024 * 1024;
+// Renderer ack flow control: socket bufferedAmount only bounds
+// kernel/WS queues, not xterm's parse queue, so a fast shell could
+// pile unbounded unparsed output in the renderer. The client acks
+// each term.write() callback with this prefix + char count (same
+// literal in TerminalClient.svelte); the server holds output in
+// _outBuffer (existing cap/drop-oldest) once unacked output reaches
+// the cap. A client that never acks (broken/disposed xterm) must
+// not stall the terminal forever: after the timeout the unacked
+// count resets and output resumes at the old bufferedAmount-only
+// behaviour until the next ack window fills.
+const TERMINAL_ACK_PREFIX = "\0edex-ack:";
+const UNACKED_CAP = 1024 * 1024;
+const ACK_TIMEOUT_MS = 3000;
 
-// Cap the pre-connect ring buffer without splitting a surrogate
-// pair or an ANSI escape sequence: after slicing to the cap,
-// drop through the first newline so the flush starts at a line
-// boundary (a partial escape at the head renders as garbage).
-function trimEarlyBuffer(buffer: string): string {
-    if (buffer.length <= EARLY_BUFFER_CAP) return buffer;
-    let trimmed = buffer.slice(-EARLY_BUFFER_CAP);
-    const newline = trimmed.indexOf("\n");
-    if (newline >= 0) trimmed = trimmed.slice(newline + 1);
-    else if (/^[\uDC00-\uDFFF]/.test(trimmed)) trimmed = trimmed.slice(1);
-    return trimmed;
+// Chunk-list text buffer: string += / tail-slice on a held
+// 256KiB-4MiB buffer copies/flattens the whole backlog per chunk
+// (quadratic under backpressure or pre-connect flood). Appends
+// push, the one join happens at send, trims drop whole chunks
+// plus at most one partial slice.
+class TextChunks {
+    private parts: string[] = [];
+    length = 0;
+
+    push(text: string): void {
+        if (!text) return;
+        this.parts.push(text);
+        this.length += text.length;
+    }
+
+    prepend(text: string): void {
+        if (!text) return;
+        this.parts.unshift(text);
+        this.length += text.length;
+    }
+
+    // Move other's chunks ahead of this one's (early -> out flush).
+    prependChunks(other: TextChunks): void {
+        if (!other.length) return;
+        this.parts = other.parts.concat(this.parts);
+        this.length += other.length;
+        other.clear();
+    }
+
+    clear(): void {
+        this.parts = [];
+        this.length = 0;
+    }
+
+    take(): string {
+        const text = this.parts.length === 1 ? (this.parts[0] as string) : this.parts.join("");
+        this.clear();
+        return text;
+    }
+
+    // Take at most `count` chars from the head, keeping the rest
+    // buffered (ack-window slicing of a held backlog). A cut
+    // landing inside a surrogate pair holds the high half back
+    // for the next slice (trim's orphan rule, mirrored) instead
+    // of sending both halves as replacement chars; a 1-char
+    // window takes the whole pair, since holding it back would
+    // send an empty frame and stall the window.
+    takeHead(count: number): string {
+        if (count >= this.length) return this.take();
+        if (count > 0) {
+            let offset = 0;
+            for (let i = 0; i < this.parts.length; i++) {
+                const part = this.parts[i] as string;
+                if (offset + part.length >= count) {
+                    const before = part.charCodeAt(count - offset - 1);
+                    const after =
+                        count - offset < part.length
+                            ? part.charCodeAt(count - offset)
+                            : (this.parts[i + 1]?.charCodeAt(0) ?? 0);
+                    if (before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff) {
+                        count = count === 1 ? 2 : count - 1;
+                    }
+                    break;
+                }
+                offset += part.length;
+            }
+            if (count >= this.length) return this.take();
+        }
+        // Index walk + one splice: shift() per chunk memmoved the
+        // whole parts array each time (64B chunks x 1MiB measured
+        // ~4.8x slower than this).
+        let remaining = count;
+        const taken: string[] = [];
+        let index = 0;
+        while (remaining > 0) {
+            const part = this.parts[index] as string;
+            if (part.length <= remaining) {
+                taken.push(part);
+                remaining -= part.length;
+                this.length -= part.length;
+                index++;
+            } else {
+                taken.push(part.slice(0, remaining));
+                this.parts[index] = part.slice(remaining);
+                this.length -= remaining;
+                remaining = 0;
+            }
+        }
+        if (index > 0) this.parts.splice(0, index);
+        return taken.join("");
+    }
+
+    toString(): string {
+        return this.parts.length === 1 ? (this.parts[0] as string) : this.parts.join("");
+    }
+
+    // Drop-oldest to `cap`, only once past cap+slack so trims
+    // amortize. Output buffers then drop through the first
+    // newline so the flush starts at a line boundary instead of
+    // mid-surrogate-pair/mid-ANSI-escape; with no newline (and
+    // for queued input always), at least drop an orphaned low
+    // surrogate left by the cut.
+    trim(cap: number, slack: number, lineBoundary: boolean): void {
+        if (this.length <= cap + slack) {
+            // Queued input: an exactly-cap tail slice can still
+            // start mid-surrogate-pair.
+            const first = this.parts[0];
+            if (!lineBoundary && first && /^[\uDC00-\uDFFF]/.test(first)) this.dropHead(1);
+            return;
+        }
+        this.dropHead(this.length - cap);
+        if (lineBoundary) {
+            for (let i = 0; i < this.parts.length; i++) {
+                const newline = (this.parts[i] as string).indexOf("\n");
+                if (newline >= 0) {
+                    this.dropHead(this.parts.slice(0, i).reduce((sum, part) => sum + part.length, 0) + newline + 1);
+                    return;
+                }
+            }
+        }
+        const first = this.parts[0];
+        if (first && /^[\uDC00-\uDFFF]/.test(first)) this.dropHead(1);
+    }
+
+    private dropHead(count: number): void {
+        let index = 0;
+        while (count > 0 && index < this.parts.length) {
+            const part = this.parts[index] as string;
+            if (part.length <= count) {
+                count -= part.length;
+                this.length -= part.length;
+                index++;
+            } else {
+                this.parts[index] = part.slice(count);
+                this.length -= count;
+                count = 0;
+            }
+        }
+        if (index > 0) this.parts.splice(0, index);
+    }
+}
+
+// Stock macOS lsof lives in /usr/sbin, which is not always on a
+// GUI app's PATH; the absolute path also keeps a PATH-planted
+// lsof from running. Fall back to PATH lookup only when the
+// stock binary is absent (non-stock install).
+export function lsofPath(exists: (path: string) => boolean = existsSync): string {
+    return exists("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "lsof";
+}
+
+// Login flag per shell: dash/sh/ash/mksh reject --login (exit 2) and take -l; bash/zsh/fish/ksh/
+// yash/xonsh accept --login; tcsh/csh/PowerShell/cmd/elvish/unknown get none (non-login works,
+// exiting on an unknown option does not). Basename match, .exe/leading "-" stripped.
+const LONG_LOGIN_FLAG_SHELLS = new Set(["bash", "zsh", "fish", "ksh", "yash", "xonsh"]);
+const SHORT_LOGIN_FLAG_SHELLS = new Set(["sh", "dash", "ash", "mksh"]);
+
+// Spawn fallbacks with no shell/cwd supplied: win32 POSIX defaults are wrong ("bash" may not
+// exist; Git-Bash $PWD "/c/Users/..." is rejected by ConPTY as cwd). Windows uses stock shell +
+// home, POSIX-form supplied cwd likewise replaced. macOS stock shell is zsh (matching
+// defaultShell in lib/bootDefaults); other POSIX platforms keep bash/$PWD.
+export function terminalFallbackShell(platform: string): string {
+    if (platform === "win32") return "powershell.exe";
+    return platform === "darwin" ? "/bin/zsh" : "bash";
+}
+
+export function terminalSpawnCwd(
+    cwd: string | undefined,
+    platform: string,
+    pwd: string | undefined = process.env.PWD,
+    home: string = homedir()
+): string | undefined {
+    if (platform === "win32") {
+        return cwd && /^([A-Za-z]:[\\/]|\\\\)/.test(cwd) ? cwd : home;
+    }
+    return cwd || pwd;
+}
+
+export function loginFlagForShell(shell: string): "--login" | "-l" | null {
+    const base = shellBasename(shell);
+    if (LONG_LOGIN_FLAG_SHELLS.has(base)) return "--login";
+    if (SHORT_LOGIN_FLAG_SHELLS.has(base)) return "-l";
+    return null;
 }
 
 export class TerminalServer {
@@ -121,14 +325,12 @@ export class TerminalServer {
     ondisconnected: (code: number, reason: unknown) => void = () => {};
 
     private _proc: BunSubprocess | null = null;
-    // Shell spawns on first Resize (or shortly after ws open):
-    // spawning at 80x24 in the constructor printed the prompt,
-    // then the client's fit resize SIGWINCHed bash into printing
-    // it a second time. Deferred spawn prints it once, at size.
+    // Spawn on first Resize (or shortly after ws open): spawning at 80x24 printed the prompt, then
+    // fit resize SIGWINCHed bash into printing it again. Deferred spawn prints once, at size.
     private _spawnEnv: Record<string, string> = {};
     private _spawnCwd: string | undefined;
     private _spawnTimer: ReturnType<typeof setTimeout> | null = null;
-    private _queuedInput = "";
+    private _queuedInput = new TextChunks();
     private _server: BunServer | null = null;
     private _client: BunSocket | null = null;
     // Set synchronously in fetch before upgrade: _client is only
@@ -138,13 +340,25 @@ export class TerminalServer {
     // Output produced before the renderer connects (login banner,
     // fast-exiting shell): ring-buffered and flushed on open
     // instead of dropped. Capped; oldest bytes go first.
-    private _earlyBuffer = "";
-    // Coalescing: PTY chunks batch for up to 8ms / 64KiB before a
-    // ws frame, so `yes`/big cat does not become thousands of
-    // tiny frames + xterm writes. If the socket is backpressured
-    // the buffer is held (capped, drop-oldest) and retried.
-    private _outBuffer = "";
-    private _flushTimer: ReturnType<typeof setTimeout> | null = null;
+    private _earlyBuffer = new TextChunks();
+    // Coalescing, leading-edge: a chunk arriving >=8ms after the
+    // last flush goes out immediately (interactive echo must not
+    // pay a fixed 8ms), bursts inside the window batch into one
+    // frame, 64KiB flushes at once. Backpressured socket: buffer
+    // held (capped, drop-oldest).
+    private _outBuffer = new TextChunks();
+    // One scheduled retry per rescued chunk episode: a send that
+    // keeps failing must not re-arm the 16ms retry forever.
+    private _rescueRetryArmed = false;
+    // Chars sent but not yet acked by the renderer's term.write
+    // callback, and when the current ack window last progressed.
+    private _unackedChars = 0;
+    private _lastAckAt = 0;
+    // Cancel function of the pending flush timer, if any.
+    private _flushTimer: (() => void) | null = null;
+    private readonly _now: () => number;
+    private readonly _scheduleFlush: (fn: () => void, ms: number) => () => void;
+    private _lastFlushAt = 0;
     private _decoder = new TextDecoder();
     private _tornDown = false;
     private _rendererReady = false;
@@ -156,9 +370,26 @@ export class TerminalServer {
     private _processProbeWanted = true;
     private _unregisterTick: () => void;
     private _opts: TerminalServerOptions;
+    private readonly _platform: string;
 
     constructor(opts: TerminalServerOptions) {
         this._opts = opts;
+        this._now = opts.now ?? Date.now;
+        this._scheduleFlush =
+            opts.scheduleFlush ??
+            ((fn, ms) => {
+                const timer = setTimeout(fn, ms);
+                timer.unref?.();
+                return () => clearTimeout(timer);
+            });
+        this._platform = opts.platform ?? process.platform;
+        // cwd/process probes exist only on Linux (/proc, ps) and macOS (lsof, ps). Elsewhere disable
+        // tracking from the start instead of probing/failing/logging per tick; renderer gets the same
+        // detached "Fallback cwd" behaviour the failure path produced.
+        if (this._platform !== "linux" && this._platform !== "darwin") {
+            this._disableCWDtracking = true;
+            this._processProbeWanted = false;
+        }
         this.port = opts.port || 3000;
         this.token = generateTerminalToken();
 
@@ -169,15 +400,12 @@ export class TerminalServer {
         const env = sanitizeTerminalEnv(rawEnv);
         env.TERM = env.TERM || "xterm-256color";
         this._spawnEnv = env;
-        this._spawnCwd = opts.cwd || process.env.PWD;
+        this._spawnCwd = terminalSpawnCwd(opts.cwd, this._platform);
 
         this._unregisterTick = _registerTerminalTicker(() => this._tick());
 
-        // Loopback-only bind + per-launch token: this socket is a
-        // shell, so it must not be reachable from the LAN or by
-        // other local processes/web pages. Bun.serve throws on
-        // bind conflict; convert to whenListening rejection so
-        // the caller's port-retry path works as before.
+        // Loopback bind + per-launch token: this socket is a shell, unreachable from LAN/other local
+        // processes/pages. Bun.serve bind-conflict throw becomes whenListening rejection for port retry.
         let resolveListening!: () => void;
         let rejectListening!: (err: Error) => void;
         this.whenListening = new Promise<void>((resolve, reject) => {
@@ -212,28 +440,35 @@ export class TerminalServer {
                     open: (ws) => {
                         this._pendingClient = false;
                         this._client = ws;
-                        if (this._earlyBuffer) {
-                            this._outBuffer = this._earlyBuffer + this._outBuffer;
-                            this._earlyBuffer = "";
-                            this._flushOutput();
-                        }
+                        this._rescueRetryArmed = false;
+                        this._unackedChars = 0;
+                        // Flush held output too, not just early: backpressure-held
+                        // bytes survive a disconnect in _outBuffer, and waiting for
+                        // the next output would strand them on an idle shell.
+                        if (this._earlyBuffer.length || this._outBuffer.length) this._flushOutput();
                         if (this._proc) this.onopened(this.pid);
-                        else if (!this._spawnTimer) {
+                        else if (!this._spawnTimer && !this._ttyExited) {
                             this._spawnTimer = setTimeout(() => this._spawnShell(), 500);
                             this._spawnTimer.unref?.();
                         }
                     },
                     message: (ws, msg) => {
                         if (ws !== this._client) return;
-                        // Writing user input to the pty is the
-                        // terminal's purpose; the socket is
-                        // token-authenticated and loopback-only.
+                        const text = normalizeWsMessage(msg);
+                        if (text.startsWith(TERMINAL_ACK_PREFIX)) {
+                            const acked = Number(text.slice(TERMINAL_ACK_PREFIX.length));
+                            if (Number.isInteger(acked) && acked > 0) this._onAck(acked);
+                            return;
+                        }
+                        // Writing user input to the pty is the terminal's purpose; socket is token-authenticated and
+                        // loopback-only.
                         // codeql[js/code-injection]
-                        this.write(normalizeWsMessage(msg));
+                        this.write(text);
                     },
                     close: (ws, code, reason) => {
                         if (ws !== this._client) return;
                         this._client = null;
+                        this._unackedChars = 0;
                         this._pendingClient = false;
                         // Rotate the token: a reconnect must fetch
                         // a fresh connection through the bridge.
@@ -254,16 +489,20 @@ export class TerminalServer {
     }
 
     private _spawnShell(cols = 80, rows = 24): void {
-        if (this._proc || this._tornDown) return;
+        // _ttyExited: a failed spawn (or an exited shell) must
+        // not re-spawn on every later Resize, re-firing onclosed
+        // each time.
+        if (this._proc || this._tornDown || this._ttyExited) return;
         if (this._spawnTimer) clearTimeout(this._spawnTimer);
         this._spawnTimer = null;
         const opts = this._opts;
-        const proc = Bun.spawn(
-            [
-                opts.shell || "bash",
-                ...(opts.params.length > 0 ? opts.params : process.platform === "win32" ? [] : ["--login"]),
-            ],
-            {
+        const shell = opts.shell || terminalFallbackShell(this._platform);
+        // Shell kind decides, not platform: a POSIX shell on win32 (Git-Bash/MSYS) still takes
+        // its login flag; PowerShell/cmd map to null in loginFlagForShell on every platform.
+        const loginFlag = loginFlagForShell(shell);
+        let proc: BunSubprocess;
+        try {
+            proc = Bun.spawn([shell, ...(opts.params.length > 0 ? opts.params : loginFlag ? [loginFlag] : [])], {
                 ...(this._spawnCwd ? { cwd: this._spawnCwd } : {}),
                 env: this._spawnEnv,
                 terminal: {
@@ -272,8 +511,15 @@ export class TerminalServer {
                     name: this._spawnEnv.TERM as string,
                     data: (_terminal, data) => this._onData(data),
                 },
-            }
-        );
+            });
+        } catch (err) {
+            // Bad shell/deleted cwd: Bun.spawn throws from a timer/Resize handler, and uncaught it killed
+            // the app. Report as terminal exit: extra tabs tear down, main goes through onMainTerminalExit.
+            console.error(`Terminal spawn failed on port ${this.port}:`, (err as Error).message);
+            this._ttyExited = true;
+            this.onclosed(1);
+            return;
+        }
         this._proc = proc;
         proc.exited.then((exitCode) => {
             this._ttyExited = true;
@@ -287,10 +533,8 @@ export class TerminalServer {
                 : undefined;
             this.onclosed(exitCode, signal);
         });
-        if (this._queuedInput) {
-            const queued = this._queuedInput;
-            this._queuedInput = "";
-            this.write(queued);
+        if (this._queuedInput.length) {
+            this.write(this._queuedInput.take());
         }
         if (this._client) this.onopened(proc.pid);
     }
@@ -303,7 +547,18 @@ export class TerminalServer {
     write(data: string): void {
         if (this._ttyExited || this._tornDown) return;
         if (!this._proc) {
-            this._queuedInput += data;
+            // Bounded like the output buffers (drop-oldest): ws
+            // frames are 1MiB and spawn waits for Resize, so an
+            // uncapped queue is an OOM from repeated frames.
+            if (data.length >= QUEUED_INPUT_CAP) {
+                this._queuedInput.clear();
+                this._queuedInput.push(data.slice(-QUEUED_INPUT_CAP));
+            } else {
+                this._queuedInput.push(data);
+            }
+            // A tail cut can split a surrogate pair; trim drops
+            // the orphaned low half instead of feeding it to the PTY.
+            this._queuedInput.trim(QUEUED_INPUT_CAP, 0, false);
             return;
         }
         try {
@@ -339,7 +594,19 @@ export class TerminalServer {
             return;
         }
         try {
-            this._proc.kill("SIGHUP");
+            if (this._platform === "win32") {
+                // No SIGHUP on Windows: terminate the process and
+                // close the ConPTY terminal so the shell and its
+                // children actually go away.
+                this._proc.kill();
+                try {
+                    this._proc.terminal.close();
+                } catch {
+                    // Already closed.
+                }
+            } else {
+                this._proc.kill("SIGHUP");
+            }
         } catch {
             // Already exited.
         }
@@ -355,7 +622,7 @@ export class TerminalServer {
                     this._opts.onPush("New cwd", this._cwd);
                 }
                 if (this._disableCWDtracking) {
-                    this._opts.onPush("Fallback cwd", this._opts.cwd || process.env.PWD);
+                    this._opts.onPush("Fallback cwd", terminalSpawnCwd(this._opts.cwd, this._platform));
                 }
                 break;
             case "Resize":
@@ -371,10 +638,10 @@ export class TerminalServer {
         if (this._tornDown) return;
         this._tornDown = true;
         this._unregisterTick();
-        if (this._flushTimer) clearTimeout(this._flushTimer);
-        this._flushTimer = null;
-        this._outBuffer = "";
-        this._earlyBuffer = "";
+        this._clearFlushTimer();
+        this._outBuffer.clear();
+        this._earlyBuffer.clear();
+        this._queuedInput.clear();
         if (this._client) {
             try {
                 this._client.close();
@@ -411,67 +678,119 @@ export class TerminalServer {
 
     private _emitText(text: string): void {
         if (!this._client) {
-            this._earlyBuffer = trimEarlyBuffer(this._earlyBuffer + text);
+            this._earlyBuffer.push(text);
+            this._earlyBuffer.trim(EARLY_BUFFER_CAP, EARLY_TRIM_SLACK, true);
             return;
         }
-        this._outBuffer += text;
+        this._outBuffer.push(text);
+        // New output is a new rescue episode: its flush may arm
+        // one retry again (bounded by arrivals, never a loop).
+        this._rescueRetryArmed = false;
         if (this._outBuffer.length >= 64 * 1024) {
             this._flushOutput();
         } else if (!this._flushTimer) {
-            this._flushTimer = setTimeout(() => {
-                this._flushTimer = null;
+            const waitMs = 8 - (this._now() - this._lastFlushAt);
+            if (waitMs <= 0) {
                 this._flushOutput();
-            }, 8);
-            this._flushTimer.unref?.();
+            } else {
+                this._armFlushTimer(waitMs);
+            }
+        }
+    }
+
+    private _armFlushTimer(ms: number): void {
+        this._flushTimer = this._scheduleFlush(() => {
+            this._flushTimer = null;
+            this._flushOutput();
+        }, ms);
+    }
+
+    private _clearFlushTimer(): void {
+        if (this._flushTimer) this._flushTimer();
+        this._flushTimer = null;
+    }
+
+    private _onAck(ackedChars: number): void {
+        this._unackedChars = Math.max(0, this._unackedChars - ackedChars);
+        this._lastAckAt = this._now();
+        if (this._unackedChars < UNACKED_CAP && (this._outBuffer.length || this._earlyBuffer.length)) {
+            this._flushOutput();
         }
     }
 
     private _flushOutput(): void {
-        if (this._flushTimer) {
-            clearTimeout(this._flushTimer);
-            this._flushTimer = null;
-        }
+        this._clearFlushTimer();
         const client = this._client;
-        if (!client || !this._outBuffer) return;
-        // Backpressure: hold (bounded) instead of piling frames
-        // into the socket; Bun.Terminal has no pause, so beyond
-        // the cap the oldest output is dropped — xterm scrollback
-        // would discard it anyway, and unbounded buffering OOMs.
+        if (!client) return;
+        // A chunk rescued into _earlyBuffer by a failed send rides this flush ahead of newer output,
+        // not waiting for a reconnect that may never come. Retries only at flush opportunities, so a
+        // dead socket cannot busy-loop.
+        this._outBuffer.prependChunks(this._earlyBuffer);
+        if (!this._outBuffer.length) return;
+        // Every attempt (sent, held, rescued) opens the next
+        // coalesce window, so a failing socket retries at most
+        // once per window from _emitText, never per chunk.
+        this._lastFlushAt = this._now();
+        // Backpressure: hold (bounded) instead of piling frames into the socket; Bun.Terminal has no
+        // pause, so past the cap oldest output drops — scrollback would discard it, unbounded OOMs.
         if ((client.bufferedAmount ?? 0) > 1024 * 1024) {
-            if (this._outBuffer.length > 4 * 1024 * 1024) {
-                this._outBuffer = this._outBuffer.slice(-4 * 1024 * 1024);
-            }
-            this._flushTimer = setTimeout(() => {
-                this._flushTimer = null;
-                this._flushOutput();
-            }, 16);
-            this._flushTimer.unref?.();
+            this._outBuffer.trim(OUT_BUFFER_CAP, OUT_TRIM_SLACK, true);
+            this._armFlushTimer(16);
             return;
         }
-        const chunk = this._outBuffer;
-        this._outBuffer = "";
+        if (this._unackedChars >= UNACKED_CAP) {
+            if (this._now() - this._lastAckAt < ACK_TIMEOUT_MS) {
+                this._outBuffer.trim(OUT_BUFFER_CAP, OUT_TRIM_SLACK, true);
+                this._armFlushTimer(16);
+                return;
+            }
+            // Ack timeout fallback: assume the ack path is broken
+            // and resume rather than stall output forever.
+            this._unackedChars = 0;
+        }
+        const chunk = this._outBuffer.takeHead(UNACKED_CAP - this._unackedChars);
         let sent: number;
         try {
             sent = client.send(chunk);
         } catch {
             // Websocket closed; keep the bytes for the next client
             // via the early buffer rather than losing them.
-            this._earlyBuffer = trimEarlyBuffer(chunk + this._earlyBuffer);
+            this._rescueChunk(chunk);
             return;
         }
         if (sent === 0) {
             // Dropped (socket closing): same rescue as a throw,
             // instead of silently eating output mid-stream.
-            this._earlyBuffer = trimEarlyBuffer(chunk + this._earlyBuffer);
-        } else if (sent === -1 && !this._flushTimer) {
+            this._rescueChunk(chunk);
+            return;
+        }
+        // Delivered or queued (-1): counts against the ack window
+        // until the renderer's write callback acks it.
+        if (this._unackedChars === 0) this._lastAckAt = this._now();
+        this._unackedChars += chunk.length;
+        if (sent === -1 && !this._flushTimer) {
             // Queued under backpressure: retry the next flush
             // shortly rather than piling on more frames now.
-            this._flushTimer = setTimeout(() => {
-                this._flushTimer = null;
-                this._flushOutput();
-            }, 16);
-            this._flushTimer.unref?.();
+            this._armFlushTimer(16);
+        } else if (sent > 0) {
+            this._rescueRetryArmed = false;
         }
+        // Sliced backlog remains: arm a retry so the ack-timeout
+        // fallback (and any missed ack) is re-checked even if no
+        // new output arrives; acks flush sooner via _onAck.
+        if (this._outBuffer.length && !this._flushTimer) this._armFlushTimer(16);
+    }
+
+    // Rescue a failed send into the early buffer and arm exactly
+    // one 16ms retry: without it the chunk sat until the next
+    // output (or a reconnect that may never come); re-arming on
+    // every failure would spin against a dead socket.
+    private _rescueChunk(chunk: string): void {
+        this._earlyBuffer.prepend(chunk);
+        this._earlyBuffer.trim(EARLY_BUFFER_CAP, EARLY_TRIM_SLACK, true);
+        if (this._rescueRetryArmed || this._flushTimer || this._tornDown) return;
+        this._rescueRetryArmed = true;
+        this._armFlushTimer(16);
     }
 
     private _tick(): void {
@@ -497,13 +816,14 @@ export class TerminalServer {
                         console.log("Error while tracking TTY working directory: ", e);
                         this._disableCWDtracking = true;
                         if (this._rendererReady) {
-                            this._opts.onPush("Fallback cwd", this._opts.cwd || process.env.PWD);
+                            this._opts.onPush("Fallback cwd", terminalSpawnCwd(this._opts.cwd, this._platform));
                         }
                     }
                 });
         }
 
         if (
+            (this._platform === "linux" || this._platform === "darwin") &&
             this._rendererReady &&
             this._nextTickUpdateProcess &&
             (this._processProbeWanted || Date.now() - this._lastProcessProbe >= 10000) &&
@@ -540,7 +860,7 @@ export class TerminalServer {
                     // execFile with an argv array: pid is a number
                     // from Bun.spawn, no shell parses this.
                     execFile(
-                        "lsof",
+                        lsofPath(),
                         ["-a", "-d", "cwd", "-p", String(this.pid), "-Fn"],
                         (e: Error | null, stdout: string) => {
                             if (e !== null) {
@@ -566,19 +886,38 @@ export class TerminalServer {
         return new Promise((resolve, reject) => {
             switch (type()) {
                 case "Linux":
-                case "Darwin":
-                    execFile("ps", ["-o", "comm=", "-g", String(this.pid)], (e: Error | null, stdout: string) => {
-                        if (e !== null) {
-                            reject(e);
-                        } else {
-                            const lines = stdout
-                                .split("\n")
-                                .map((l: string) => l.trim())
-                                .filter(Boolean);
-                            resolve(lines.length ? (lines[lines.length - 1] as string) : "");
-                        }
-                    });
+                case "Darwin": {
+                    // -g selects the shell's process group (last
+                    // line = foreground job) on procps; BSD/macOS
+                    // ps takes -g as process-group selection too,
+                    // but that is unverified on real macOS here, so
+                    // an error or empty result falls back to -p
+                    // (the shell itself, supported by both) rather
+                    // than blanking the process display. Only a
+                    // fallback failure rejects, as before.
+                    const run = (args: string[], fallback: boolean): void => {
+                        execFile("ps", args, (e: Error | null, stdout: string) => {
+                            const lines =
+                                e === null
+                                    ? stdout
+                                          .split("\n")
+                                          .map((l: string) => l.trim())
+                                          .filter(Boolean)
+                                    : [];
+                            if (lines.length) {
+                                resolve(lines[lines.length - 1] as string);
+                            } else if (!fallback) {
+                                run(["-o", "comm=", "-p", String(this.pid)], true);
+                            } else if (e !== null) {
+                                reject(e);
+                            } else {
+                                resolve("");
+                            }
+                        });
+                    };
+                    run(["-o", "comm=", "-g", String(this.pid)], false);
                     break;
+                }
                 default:
                     reject(new Error("Unsupported OS"));
             }

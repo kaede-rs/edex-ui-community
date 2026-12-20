@@ -3,6 +3,8 @@
 import * as path from "node:path";
 import { safeParseSettings } from "../lib/settingsSchema.js";
 import { settingsChangeConfirmation } from "../lib/confirmPolicy.js";
+import { confirmRefusalMessage } from "../lib/confirmQueue.js";
+import { isDeniedSettingsEnvKey } from "../lib/settingsNormalize.js";
 import { deleteGeoDb } from "../lib/geoDbDownload.js";
 import { createShortcutsCapper } from "../lib/shortcutsPolicy.js";
 import { MAXMIND_UNCHANGED } from "../shared/settingsSecrets.js";
@@ -20,16 +22,10 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
         log: signale,
     } = ctx;
     const { settingsFile, shortcutsFile, lastWindowStateFile, userDataDir } = ctx.paths;
-    // settings
-    // Strict validation lives in the valibot schema in
-    // lib/settingsSchema.ts (pure, unit-tested against the
-    // hand-written validator it replaced, same messages); here it
-    // is only wired to the signale.warn + reject behaviour the
-    // bridge rules require. The raw settings object is saved as
-    // sent, not the schema's normalized output.
-    // Credentials are redacted to a sentinel: the renderer only
-    // needs to know they are set (editor shows "********"), and
-    // saveSettings maps the sentinel back to the stored value.
+    // Strict validation is the valibot schema in lib/settingsSchema.ts (unit-tested vs the validator
+    // it replaced, same messages); here only wired to warn + reject. Raw settings saved as sent,
+    // not schema output. Credentials redacted to a sentinel (editor shows ********); saveSettings
+    // maps the sentinel back to the stored value.
     invoke("settings", "getSettings", () => {
         const settings = { ...readSettingsSync() } as Record<string, unknown>;
         for (const key of ["maxmindAccountId", "maxmindLicenseKey"]) {
@@ -38,20 +34,68 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
         return settings;
     });
     invoke("settings", "saveSettings", async (settings) => {
-        let onDisk: unknown;
-        try {
-            onDisk = readJsonFile(settingsFile);
-        } catch {
-            onDisk = null;
-        }
+        const readOnDisk = (): unknown => {
+            try {
+                return readJsonFile(settingsFile);
+            } catch {
+                return null;
+            }
+        };
+        let onDisk: unknown = readOnDisk();
         // Sentinel = "unchanged": restore the stored credential
         // before validation/confirmation, so it neither prompts
-        // nor gets written back as the sentinel itself.
+        // nor gets written back as the sentinel itself. Re-run
+        // against each fresh baseline below, so a credential
+        // rotated while the dialog was open stays "unchanged".
+        const sentinelKeys: string[] = [];
         if (settings && typeof settings === "object") {
             const record = settings as Record<string, unknown>;
-            const stored = (onDisk ?? {}) as Record<string, unknown>;
             for (const key of ["maxmindAccountId", "maxmindLicenseKey"]) {
-                if (record[key] === MAXMIND_UNCHANGED) record[key] = stored[key] ?? "";
+                if (record[key] === MAXMIND_UNCHANGED) sentinelKeys.push(key);
+            }
+        }
+        const restoreSentinels = (baseline: unknown): void => {
+            if (!sentinelKeys.length || !settings || typeof settings !== "object") return;
+            const record = settings as Record<string, unknown>;
+            const stored = (baseline ?? {}) as Record<string, unknown>;
+            for (const key of sentinelKeys) record[key] = stored[key] ?? "";
+        };
+        restoreSentinels(onDisk);
+        // Denylisted env keys are dropped at save, not persisted:
+        // writing them raw left them in settings.json to be silently
+        // dropped at next boot, looking saved but never applied.
+        if (settings && typeof settings === "object") {
+            const record = settings as Record<string, unknown>;
+            const dropped: string[] = [];
+            const stripEnv = (env: Record<string, unknown>): void => {
+                for (const key of Object.keys(env)) {
+                    if (isDeniedSettingsEnvKey(key)) {
+                        delete env[key];
+                        dropped.push(key);
+                    }
+                }
+            };
+            if (record.env && typeof record.env === "object" && !Array.isArray(record.env)) {
+                stripEnv(record.env as Record<string, unknown>);
+            } else if (typeof record.env === "string" && record.env.trim() !== "") {
+                try {
+                    const parsedEnv: unknown = JSON.parse(record.env);
+                    if (parsedEnv && typeof parsedEnv === "object" && !Array.isArray(parsedEnv)) {
+                        stripEnv(parsedEnv as Record<string, unknown>);
+                        if (dropped.length) record.env = JSON.stringify(parsedEnv);
+                    }
+                } catch {
+                    // Invalid JSON env: validation below rejects it.
+                }
+            }
+            if (dropped.length) {
+                // Keys are renderer-controlled and not yet validated:
+                // they must not forge extra log lines.
+                const shown = dropped.map((key) =>
+                    // eslint-disable-next-line no-control-regex -- matching controls is the point
+                    key.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?").slice(0, 64)
+                );
+                signale.warn(`settings.env keys not allowed, dropped on save: ${shown.join(", ")}`);
             }
         }
         try {
@@ -61,23 +105,50 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
         } catch (err) {
             reject((err as Error).message);
         }
-        if (JSON.stringify(settings).length > 256 * 1024) reject("settings payload too large");
-        const confirmation = settingsChangeConfirmation(onDisk, settings);
-        if (
-            confirmation &&
-            !(await confirmInMain(
+        // Baseline TOCTOU: validation and the dialog are await
+        // windows where settings.json can change under the diff
+        // the user approved. Re-read and re-judge after every
+        // dialog; a changed diff re-confirms, and the final
+        // check runs with no await before the write. Bounded:
+        // a baseline that keeps moving fails closed.
+        const confirmationFor = (baseline: unknown): ReturnType<typeof settingsChangeConfirmation> => {
+            try {
+                return settingsChangeConfirmation(baseline, settings);
+            } catch (err) {
+                // Detail too large to show in full: refuse rather
+                // than let Allow cover hidden content.
+                return reject((err as Error).message);
+            }
+        };
+        let settled = false;
+        for (let attempt = 0; attempt < 3 && !settled; attempt++) {
+            onDisk = readOnDisk();
+            restoreSentinels(onDisk);
+            if (JSON.stringify(settings).length > 256 * 1024) reject("settings payload too large");
+            const confirmation = confirmationFor(onDisk);
+            if (!confirmation) {
+                settled = true;
+                break;
+            }
+            const verdict = await confirmInMain(
                 "Allow shell settings change?",
                 `The UI requested a change to: ${confirmation.reason}. This takes effect at the next launch.\n\n${confirmation.detail}`
-            ))
-        ) {
-            reject("settings save cancelled by user");
+            );
+            if (!verdict.allowed) reject(confirmRefusalMessage("settings save", verdict));
+            const fresh = readOnDisk();
+            restoreSentinels(fresh);
+            if (JSON.stringify(settings).length > 256 * 1024) reject("settings payload too large");
+            const freshConfirmation = confirmationFor(fresh);
+            onDisk = fresh;
+            settled =
+                !freshConfirmation ||
+                (freshConfirmation.reason === confirmation.reason && freshConfirmation.detail === confirmation.detail);
         }
+        if (!settled) reject("settings save denied: settings changed while confirming, try again");
         // settings.json can hold the MaxMind license key: owner-only.
         writeFileAtomicSync(settingsFile, JSON.stringify(settings, null, 4), { mode: 0o600 });
-        // Removing the MaxMind credentials deletes the downloaded
-        // database with them (GeoLite EULA lifecycle):
-        // without the user's own license there is nothing to
-        // refresh it under. Best-effort; the save already landed.
+        // Removing MaxMind credentials deletes the downloaded DB with them (GeoLite EULA lifecycle):
+        // without the user's license there is nothing to refresh it under. Best-effort; save landed.
         const previous = onDisk as Record<string, unknown> | null;
         const next = settings as Record<string, unknown>;
         const hadCredentials = previous && (previous.maxmindAccountId || previous.maxmindLicenseKey);
@@ -133,5 +204,3 @@ export function registerSettingsOverrides(ctx: BridgeContext): void {
         return true;
     });
 }
-
-export const registerSettings = registerSettingsBridge;

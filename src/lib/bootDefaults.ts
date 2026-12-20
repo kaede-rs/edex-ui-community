@@ -1,5 +1,7 @@
 // Default settings (extracted from _boot.js for unit tests).
+import * as fs from "node:fs";
 import * as os from "node:os";
+import * as path from "node:path";
 
 export interface DefaultSettings {
     shell: string;
@@ -29,9 +31,44 @@ export interface DefaultSettings {
     maxmindLicenseKey: string;
 }
 
-export function defaultSettings(homeDir: string = os.homedir(), platform: string = process.platform): DefaultSettings {
+// Account shells that refuse interactive sessions (service/locked-down): $SHELL naming one is a
+// real executable but exits immediately as terminal shell, so fall back to stock. Basename match.
+const NON_INTERACTIVE_SHELLS = new Set(["nologin", "false", "true", "git-shell"]);
+
+// Default shell when settings.shell is unset/unresolvable: $SHELL if it names an existing
+// executable, else stock (macOS zsh — bash is frozen 3.2, not login default since Catalina;
+// Linux bash; Windows PowerShell, $SHELL ignored). A configured settings.shell always wins.
+// Executable check accepts absolute paths only, so relative $SHELL cannot resolve against cwd.
+export function defaultShell(
+    platform: string = process.platform,
+    envShell: string | null | undefined = process.env.SHELL,
+    isExecutable: (candidate: string) => boolean = isExecutableFile
+): string {
+    if (platform === "win32") return "powershell.exe";
+    if (envShell && !NON_INTERACTIVE_SHELLS.has(path.posix.basename(envShell)) && isExecutable(envShell)) {
+        return envShell;
+    }
+    return platform === "darwin" ? "/bin/zsh" : "bash";
+}
+
+function isExecutableFile(candidate: string): boolean {
+    if (!path.isAbsolute(candidate)) return false;
+    try {
+        const stat = fs.statSync(candidate);
+        return stat.isFile() && (stat.mode & 0o111) !== 0;
+    } catch {
+        return false;
+    }
+}
+
+export function defaultSettings(
+    homeDir: string = os.homedir(),
+    platform: string = process.platform,
+    envShell: string | null | undefined = process.env.SHELL,
+    isExecutable?: (candidate: string) => boolean
+): DefaultSettings {
     return {
-        shell: platform === "win32" ? "powershell.exe" : "bash",
+        shell: defaultShell(platform, envShell, isExecutable),
         shellArgs: "",
         // Start in the home directory, not the config dir
         // (upstream default). Existing installs are migrated on load;

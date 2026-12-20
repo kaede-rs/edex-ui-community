@@ -1,13 +1,7 @@
-// sysinfo worker respawn policy. The old pool respawned
-// immediately on every exit: a worker that crashes on startup (bad
-// native dep, broken systeminformation) crash-looped at full speed,
-// forking a ~115MB process per iteration. Policy: exponential
-// backoff between respawns, and after maxRapidExits consecutive
-// rapid exits, stop forking for a cooldown and let dispatch fall
-// back to direct systeminformation calls in the main process (the
-// path already exists for an empty pool). A worker that survived
-// rapidMs before exiting resets the counter — that is a crash, not
-// a crash loop. Intentional stops (idle-stop) never count.
+// Worker respawn policy: immediate respawn crash-looped a broken worker at full speed, forking
+// ~115MB per iteration. Exponential backoff; after maxRapidExits rapid exits, cooldown with
+// dispatch falling back to direct si calls in main. Surviving rapidMs resets the counter
+// (crash, not loop); intentional idle-stops never count.
 
 export interface WorkerBackoffOptions {
     baseMs?: number;

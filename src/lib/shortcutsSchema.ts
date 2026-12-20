@@ -1,16 +1,8 @@
-// valibot boundary schema for shortcut entries (shortcuts.json /
-// bridge registerAll). Element validation only: the skip/failed
-// sorting stays with the caller, mirroring bridge/shortcuts.js —
-// entries with a missing/oversized trigger or enabled === false are
-// skipped silently there before this schema ever runs, and a schema
-// failure here is what lands an entry in the failed list.
-//
-// Entries are loose objects on purpose: unknown keys (linebreak,
-// enabled, anything a user's shortcuts.json carries) pass through
-// untouched, because the full descriptor is forwarded to the
-// renderer on trigger. enabled/linebreak are not type-checked,
-// matching registerAll (only enabled === false matters, and that
-// check is the caller's skip rule).
+// valibot schema for shortcut entries: element validation only; skip/failed sorting stays with
+// the caller (missing/oversized trigger or enabled === false skipped silently before this runs;
+// a schema failure lands in the failed list). Entries are loose objects: unknown keys pass
+// through (full descriptor forwarded on trigger); enabled/linebreak not type-checked, matching
+// registerAll (only enabled === false matters, and that is the caller's skip rule).
 import * as v from "valibot";
 import { MAX_SHORTCUTS } from "./shortcutsPolicy.js";
 
@@ -41,13 +33,13 @@ const triggerSchema = v.pipe(
     v.maxLength(64, "shortcut trigger must be at most 64 characters")
 );
 
-export const appShortcutSchema = v.looseObject({
+const appShortcutSchema = v.looseObject({
     type: v.literal("app"),
     trigger: triggerSchema,
     action: v.picklist([...APP_SHORTCUT_ACTIONS, "TAB_X"], "shortcut action is not an allowed app action"),
 });
 
-export const shellShortcutSchema = v.looseObject({
+const shellShortcutSchema = v.looseObject({
     type: v.literal("shell"),
     trigger: triggerSchema,
     // Shell actions are arbitrary command strings main never
@@ -70,10 +62,8 @@ export function safeParseShortcut(input: unknown) {
     return v.safeParse(shortcutSchema, input);
 }
 
-// The shortcuts cap as a schema. The bridge truncates over-cap
-// lists to MAX_SHORTCUTS (warn once) rather than rejecting, so
-// this only pins the cap value. Elements stay unknown here: one
-// bad entry must fail individually, not reject the whole array.
+// Cap as schema: bridge truncates over-cap lists (warn once) rather than rejecting, so this only
+// pins the value. Elements stay unknown: one bad entry fails individually, not the array.
 const shortcutsMessage = `shortcuts must be an array of at most ${MAX_SHORTCUTS} entries`;
 export const shortcutsSchema = v.pipe(
     v.array(v.unknown(), shortcutsMessage),

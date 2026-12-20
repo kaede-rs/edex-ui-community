@@ -1,17 +1,9 @@
-// Main-side aggregated sysinfo polling schedule. Panels
-// used to invoke IPC per poll (~6 invokes/s steady, ~4.5 si
-// executions/s); now main polls on this schedule while the window
-// is visible and pushes only changed values in one message per
-// tick. The renderer proxy answers panel polls from the pushed
-// values and falls back to invoke for anything not pushed (fsSize,
-// blockDevices, the process-list modal) or not yet fresh.
-//
-// Intervals match the panels' display cadence after lengthening (battery 15s, cpu speed 2s, RAM 2s); chart-fed data
-// (currentLoad, networkStats) stays 1s. "processesViews" is one
-// processes() execution fanned out to processesTop /
-// processesAggTop / processesCount in _multithread.js.
-// networkStats needs the interface name, supplied by the renderer
-// (edex:sysinfo:setIface); it is skipped until known.
+// Aggregated sysinfo polling: panels used to invoke per poll (~6 IPC/s, ~4.5 si executions/s);
+// now main polls while visible and pushes only changed values, one message per tick. Proxy
+// answers from pushed values, falls back to invoke for unpushed (fsSize/blockDevices/process
+// modal) or stale data. Intervals match display cadence (battery 15s, cpu speed/RAM 2s,
+// chart-fed 1s); processesViews is one processes() fanned out to top/agg/count. networkStats
+// needs the iface from the renderer, skipped until known.
 
 export interface SiPollEntry {
     type: string;
@@ -23,19 +15,23 @@ export const SI_POLL_SCHEDULE: SiPollEntry[] = [
     { type: "currentLoad", intervalMs: 1000 },
     { type: "networkStats", intervalMs: 1000, needsIface: true },
     { type: "cpuCurrentSpeed", intervalMs: 2000 },
-    // Temperature label; sensors read is the priciest recurring
-    // exec (~14ms measured) and the value moves slowly.
-    { type: "cpuTemperature", intervalMs: 5000 },
+    // Temperature label; sensors exec is the priciest recurring
+    // one and the value moves slowly, so 10s loses no freshness
+    // a reader can see. networkConnections stays 5s: the netstat
+    // list is watched live, and its exec runs in the worker.
+    { type: "cpuTemperature", intervalMs: 10000 },
     { type: "mem", intervalMs: 2000 },
     { type: "processesViews", intervalMs: 2000 },
-    { type: "networkInterfaces", intervalMs: 10000 },
+    // Interface list/IPs change rarely; 60s not 10s. Cost: Netstat may show the old iface/IP ~60s
+    // after a switch (networkStats keeps polling known iface at 1s). Service caches this type 30s,
+    // so at 10s most polls were cache hits still costing a push-diff cycle.
+    { type: "networkInterfaces", intervalMs: 60000 },
     { type: "networkConnections", intervalMs: 5000 },
     { type: "battery", intervalMs: 15000 },
-    { type: "system", intervalMs: 60000 },
-    { type: "chassis", intervalMs: 60000 },
-    // Static identity (model/cores); live speed is cpuCurrentSpeed.
-    // Bounded at 1h, not Infinity, so a VM resize / CPU hotplug is
-    // eventually reflected without a restart.
+    // Static identity (system/chassis/cpu model); live speed is cpuCurrentSpeed. Bounded at 1h, not
+    // Infinity, so a VM resize/CPU hotplug eventually reflects without restart.
+    { type: "system", intervalMs: 3600000 },
+    { type: "chassis", intervalMs: 3600000 },
     { type: "cpu", intervalMs: 3600000 },
 ];
 
@@ -55,13 +51,9 @@ export function duePollEntries(
     });
 }
 
-// Diff gate for pushes: true when `value` differs structurally
-// from the last pushed value. Field comparison instead of
-// JSON.stringify: volatile payloads (processes, connections)
-// stringified whole every tick only to conclude "changed".
-// The previous value is kept by reference; poll results are
-// fresh objects each run and never mutated after push
-// (transformResult copies rows), so no clone is needed.
+// Diff gate: true when value differs structurally from last pushed. Field comparison, not
+// JSON.stringify (volatile payloads stringified whole per tick only to conclude "changed").
+// Previous kept by reference: poll results are fresh and never mutated after push, no clone.
 export function diffPushValue<T>(previous: unknown, value: T): { changed: boolean; value: T } {
     return { changed: !deepEqual(previous, value), value };
 }

@@ -1,19 +1,8 @@
-// Terminal xterm palette computation (extracted from _boot.js so it
-// is unit-testable). Color is injected: `color` is ESM-only and main
-// loads it via require(esm). Invalid themeColor throws; invalid
-// filter steps fall back to grayscale + 0.3 mix. Never returns NaN
-// palette entries.
-// Terminal xterm theme colors, computed in main because `color` is ESM-only
-// (loaded via require(esm) above) and the renderer can no longer require() it. Faithful
-// port of the validation + colorify logic from classes/terminal.class.js
-// (see #483): string steps like "lighten(0.2)" are parsed into
-// {func, arg}; "mix" gets the theme color as first argument; anything
-// invalid (or no filter) falls back to grayscale + 0.3 mix with the theme
-// color. Returns the 16 xterm palette entries as hex strings. Never throws
-// on bad input: an unparseable themeColor falls back to white.
-// Injection point: the subset of the `color` package API the
-// palette computation calls (every filter step is amount-only
-// except mix, which takes the theme color first).
+// Terminal xterm palette, computed in main (`color` is ESM-only, injected via require(esm);
+// renderer cannot require it). Faithful port of terminal.class.js validation/colorify (#483):
+// "lighten(0.2)" steps parse to {func, arg}, "mix" takes the theme color first, invalid/no
+// filter falls back to grayscale + 0.3 mix. Invalid themeColor throws (caller falls back to
+// base colors); palette entries are never NaN. ColorInstance = the called `color` subset.
 export interface ColorInstance {
     negate(amount?: number): ColorInstance;
     grayscale(amount?: number): ColorInstance;
@@ -51,7 +40,7 @@ interface ColorStep {
     arg: number[];
 }
 
-export const TERMINAL_BASE_COLORS = {
+const TERMINAL_BASE_COLORS = {
     black: "#2e3436",
     red: "#cc0000",
     green: "#4e9a06",

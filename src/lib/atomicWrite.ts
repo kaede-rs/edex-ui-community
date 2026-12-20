@@ -1,14 +1,7 @@
-// Atomic config writes: write to a temp file in the same directory,
-// fdatasync it, then rename over the target. A crash/power loss
-// mid-write leaves either the old file or the new one, never a
-// truncated settings.json that loadSettings would have to discard
-// wholesale. Same-directory temp keeps rename on one filesystem
-// (atomic on POSIX; libuv uses MoveFileEx+REPLACE_EXISTING on
-// Windows). fdatasync before rename (data + size metadata, cheaper
-// than fsync and sufficient: the name metadata is the rename's own)
-// plus a best-effort directory fsync after rename, so the new name
-// itself survives power loss on POSIX. Directory fsync is skipped
-// where unsupported (Windows cannot open a directory handle).
+// Atomic config writes: same-directory temp + fdatasync + rename, so a crash leaves old or new,
+// never a truncated settings.json. Same-dir keeps rename on one filesystem (atomic POSIX;
+// MoveFileEx+REPLACE_EXISTING on Windows). fdatasync before rename (cheaper than fsync, enough:
+// name metadata is the rename's own) + best-effort dir fsync after, skipped where unsupported.
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -17,11 +10,8 @@ import * as path from "node:path";
 // Injection points: only the fs surface used here, so tests can
 // pass a counting/failing subset instead of the whole module.
 export interface AtomicWriteOptions {
-    // Permission bits for the written file (e.g. 0o600 for
-    // settings.json, which can hold a MaxMind license key).
-    // Applied to the temp file before rename, so the target
-    // never exists with looser permissions. POSIX only; Windows
-    // ignores mode bits beyond read-only.
+    // Permission bits for the written file (0o600 for settings.json, which can hold a MaxMind key),
+    // applied to the temp before rename so the target never exists looser. POSIX only.
     mode?: number;
 }
 
@@ -42,10 +32,8 @@ export interface AtomicWriteFs {
 }
 
 function tmpPathFor(filePath: string): string {
-    // Unpredictable suffix + O_EXCL ("wx" / COPYFILE_EXCL) at
-    // creation: a pre-planted symlink at a guessed temp path
-    // must not redirect the write (userData is 0700, but the
-    // same helper writes themes/keyboards in shared dirs).
+    // Unpredictable suffix + O_EXCL at creation: a pre-planted symlink at a guessed temp path must
+    // not redirect the write (userData is 0700, but this helper also writes shared theme dirs).
     return `${filePath}.tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
 }
 

@@ -1,13 +1,6 @@
-// Start-directory migration.
-//
-// Upstream's default settings.cwd is the config/userData dir, so the
-// terminal (and the filesystem panel following it) opens there. The fork
-// defaults to the home directory instead. Changing only the fresh-install
-// default would not affect existing installs, whose settings.json
-// already carries the old default — so migrate exactly that value:
-// if settings.cwd is the old default config dir, rewrite it to the
-// home directory once. Any other value was deliberately set by the
-// user and is never touched.
+// Start-directory migration: upstream default cwd is the config dir; the fork defaults to home.
+// Existing installs already carry the old default, so migrate exactly that value to home once;
+// any other value was deliberately set and is never touched.
 import * as path from "node:path";
 
 export interface CwdSettings {

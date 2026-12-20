@@ -1,17 +1,9 @@
-// Loopback side channel for fs.readFileBytes: Electrobun RPC is
-// JSON-only (32MiB cap), but the PDF reader needs up to 256MiB of
-// raw bytes. The bridge handler validates capability + size cap,
-// then registers the path here and returns an opaque marker; the
-// renderer adapter fetches the URL once and hands pdf.js a
-// Uint8Array, preserving the old bridge contract.
-//
-// Security: loopback-only bind, random port, per-launch token in
-// the query string, 256-bit single-use id, 60s expiry. The file
-// identity (dev+ino) recorded at registration is re-checked at
-// serve time, so a path swapped for a symlink/other file after
-// the capability check cannot redirect the serve. CORS reflects
-// only a views:// origin (the app page), never "*": a local web
-// page that somehow learns a URL still cannot read the response.
+// Loopback side channel for readFileBytes: RPC is JSON-only (32MiB cap) but the PDF reader
+// needs up to 256MiB raw. Bridge validates capability + cap, registers the path, returns an
+// opaque marker; adapter fetches once into a Uint8Array for pdf.js. Security: loopback bind,
+// random port, per-launch token, 256-bit single-use id, 60s expiry; dev+ino+nlink re-checked
+// on the opened handle at serve time so a swapped path (or a hardlink name gained after the
+// read confirmation) cannot redirect; CORS reflects only views://, never "*".
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -24,6 +16,10 @@ export interface FileBytesMarker {
 export interface FileIdentity {
     dev: number;
     ino: number;
+    // Name count the read confirmation approved: a hardlink name
+    // gained after registration refuses serving, like the read
+    // path's post-dialog re-check.
+    nlink: number;
 }
 
 interface PendingFile {
@@ -35,13 +31,9 @@ interface PendingFile {
 
 const pending = new Map<string, PendingFile>();
 
-// Media preview (img/audio/video in the filesystem modal): under
-// Electron the renderer used the absolute fs path as src on the
-// file:// page; on views:// that resolves inside the bundle.
-// Unlike readFileBytes this is multi-fetch (media elements probe,
-// seek and re-request), so entries live longer and support Range.
-// The bridge handler does the same capability check as
-// readFileBytes and restricts content types to image/audio/video.
+// Media preview: views:// cannot use the absolute fs path as src (resolves inside the bundle).
+// Multi-fetch (probe/seek/re-request), so entries live longer and support Range. Same
+// capability check as readFileBytes; content types restricted to image/audio/video.
 interface MediaFile {
     path: string;
     contentType: string;
@@ -51,14 +43,15 @@ interface MediaFile {
 
 const media = new Map<string, MediaFile>();
 const MEDIA_TTL_MS = 30 * 60_000;
+// Entry cap: the 30min sliding TTL at the 60/s method rate would
+// otherwise hold ~100k entries. A preview modal uses one entry at
+// a time, so 256 is far above legitimate use; at the cap the
+// soonest-expiring (least recently fetched) entry is evicted.
+const MAX_MEDIA_FILES = 256;
 let server: ReturnType<typeof Bun.serve> | null = null;
 let token = "";
-// User fonts dir served under /fonts/<token>/<name>: under
-// Electron the renderer loaded FontFaces from the absolute
-// fontsDir path on the file:// page; on views:// that path
-// resolves inside the bundle and 404s. getPaths hands the
-// renderer this base URL as fontsDir instead (its only use is
-// building font URLs).
+// User fonts under /fonts/<token>/<name>: views:// resolves the absolute fontsDir inside the
+// bundle and 404s. getPaths hands the renderer this base URL as fontsDir (only use: font URLs).
 let fontsDir = "";
 
 function tokenMatches(candidate: string | null): boolean {
@@ -66,10 +59,8 @@ function tokenMatches(candidate: string | null): boolean {
     return crypto.timingSafeEqual(Buffer.from(candidate), Buffer.from(token));
 }
 
-// CORS for the app page only: reflect a views:// Origin, omit
-// the header otherwise (media elements in no-cors mode and the
-// token check are unaffected; fetch/font loads from the app page
-// keep working, other origins cannot read responses).
+// CORS for the app page only: reflect a views:// Origin, omit otherwise (media no-cors and the
+// token check unaffected; app-page fetch/font loads keep working, other origins cannot read).
 function corsHeaders(req: Request): Record<string, string> {
     const origin = req.headers.get("origin");
     if (origin && origin.startsWith("views://")) {
@@ -79,7 +70,69 @@ function corsHeaders(req: Request): Record<string, string> {
 }
 
 function identityMatches(stat: fs.Stats, identity: FileIdentity): boolean {
-    return stat.dev === identity.dev && stat.ino === identity.ino;
+    return stat.dev === identity.dev && stat.ino === identity.ino && stat.nlink === identity.nlink;
+}
+
+interface OpenedFile {
+    handle: fs.promises.FileHandle;
+    stat: fs.Stats;
+}
+
+// Open first, then stat the handle: stat(path) followed by
+// Bun.file(path) re-resolves the name, so a swap between the two
+// served a different inode than the identity check approved.
+// The handle pins the checked inode for the whole response.
+async function openChecked(filePath: string, identity?: FileIdentity): Promise<OpenedFile | null> {
+    const handle = await fs.promises.open(filePath, "r").catch(() => null);
+    if (!handle) return null;
+    const stat = await handle.stat().catch(() => null);
+    if (!stat || !stat.isFile() || (identity && !identityMatches(stat, identity))) {
+        await handle.close().catch(() => {});
+        return null;
+    }
+    return { handle, stat };
+}
+
+// Stream [start, end) from the checked handle in bounded chunks
+// (a 256MiB PDF must not buffer in main). Positioned reads keep
+// Range slices exact; the handle closes on completion, error or
+// client cancel, so a dropped fetch cannot leak the fd.
+function streamHandle(handle: fs.promises.FileHandle, start: number, end: number): ReadableStream<Uint8Array> {
+    let position = start;
+    let closed = false;
+    const close = async (): Promise<void> => {
+        if (closed) return;
+        closed = true;
+        await handle.close().catch(() => {});
+    };
+    return new ReadableStream<Uint8Array>({
+        async pull(controller) {
+            if (position >= end) {
+                await close();
+                controller.close();
+                return;
+            }
+            const chunk = new Uint8Array(Math.min(512 * 1024, end - position));
+            try {
+                const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+                if (bytesRead === 0) {
+                    // Truncated after stat: end short rather than
+                    // hang; content-length mismatch fails the fetch.
+                    await close();
+                    controller.close();
+                    return;
+                }
+                position += bytesRead;
+                controller.enqueue(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+            } catch (err) {
+                await close();
+                controller.error(err);
+            }
+        },
+        async cancel() {
+            await close();
+        },
+    });
 }
 
 function ensureServer(): number {
@@ -108,12 +161,12 @@ function ensureServer(): number {
                 if (!real || !realDir || path.dirname(real) !== realDir) {
                     return new Response("not found", { status: 404 });
                 }
-                const stat = await fs.promises.stat(real).catch(() => null);
-                if (!stat || !stat.isFile()) return new Response("not found", { status: 404 });
-                return new Response(Bun.file(real), {
+                const opened = await openChecked(real);
+                if (!opened) return new Response("not found", { status: 404 });
+                return new Response(streamHandle(opened.handle, 0, opened.stat.size), {
                     headers: {
                         "content-type": "font/woff2",
-                        "content-length": String(stat.size),
+                        "content-length": String(opened.stat.size),
                         ...corsHeaders(req),
                     },
                 });
@@ -128,10 +181,11 @@ function ensureServer(): number {
                     media.delete(mediaMatch[1] as string);
                     return new Response("gone", { status: 410 });
                 }
-                const stat = await fs.promises.stat(entry.path).catch(() => null);
-                if (!stat || !stat.isFile() || !identityMatches(stat, entry.identity)) {
+                const opened = await openChecked(entry.path, entry.identity);
+                if (!opened) {
                     return new Response("gone", { status: 410 });
                 }
+                const stat = opened.stat;
                 // Sliding expiry: a long video paused past the TTL
                 // must still seek/resume; each successful fetch
                 // renews the entry.
@@ -156,6 +210,7 @@ function ensureServer(): number {
                         end = rangeMatch[2] === "" ? stat.size - 1 : Math.min(Number(rangeMatch[2]), stat.size - 1);
                     }
                     if (start > end || start >= stat.size) {
+                        await opened.handle.close().catch(() => {});
                         return new Response("range not satisfiable", {
                             status: 416,
                             headers: { "content-range": `bytes */${stat.size}` },
@@ -163,13 +218,13 @@ function ensureServer(): number {
                     }
                     headers["content-range"] = `bytes ${start}-${end}/${stat.size}`;
                     headers["content-length"] = String(end - start + 1);
-                    return new Response(Bun.file(entry.path).slice(start, end + 1), {
+                    return new Response(streamHandle(opened.handle, start, end + 1), {
                         status: 206,
                         headers,
                     });
                 }
                 headers["content-length"] = String(stat.size);
-                return new Response(Bun.file(entry.path), { headers });
+                return new Response(streamHandle(opened.handle, 0, stat.size), { headers });
             }
             const match = /^\/bytes\/([0-9a-f]{64})$/.exec(url.pathname);
             if (!match || !tokenMatches(url.searchParams.get("t"))) {
@@ -181,14 +236,15 @@ function ensureServer(): number {
             if (!entry || entry.expiresAt < Date.now()) {
                 return new Response("gone", { status: 410 });
             }
-            const stat = await fs.promises.stat(entry.path).catch(() => null);
-            if (!stat || !stat.isFile() || stat.size > entry.maxBytes || !identityMatches(stat, entry.identity)) {
+            const opened = await openChecked(entry.path, entry.identity);
+            if (!opened || opened.stat.size > entry.maxBytes) {
+                await opened?.handle.close().catch(() => {});
                 return new Response("gone", { status: 410 });
             }
-            return new Response(Bun.file(entry.path), {
+            return new Response(streamHandle(opened.handle, 0, opened.stat.size), {
                 headers: {
                     "content-type": "application/octet-stream",
-                    "content-length": String(stat.size),
+                    "content-length": String(opened.stat.size),
                     ...corsHeaders(req),
                 },
             });
@@ -226,6 +282,18 @@ export function registerMediaFile(path: string, contentType: string, identity: F
     const now = Date.now();
     for (const [id, entry] of media) {
         if (entry.expiresAt < now) media.delete(id);
+    }
+    while (media.size >= MAX_MEDIA_FILES) {
+        let oldestId: string | null = null;
+        let oldestExpiry = Infinity;
+        for (const [id, entry] of media) {
+            if (entry.expiresAt < oldestExpiry) {
+                oldestExpiry = entry.expiresAt;
+                oldestId = id;
+            }
+        }
+        if (oldestId === null) break;
+        media.delete(oldestId);
     }
     const id = crypto.randomBytes(32).toString("hex");
     media.set(id, { path, contentType, expiresAt: now + MEDIA_TTL_MS, identity });

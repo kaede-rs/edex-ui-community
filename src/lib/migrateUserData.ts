@@ -1,25 +1,75 @@
-// One-time userData migration for the fork rename.
-//
-// The productName change (eDEX-UI -> eDEX-UI Community) moves the
-// userData directory, which would silently reset every existing
-// install's settings/themes/keyboards/fonts. On startup, if the new
-// userData has no settings.json yet and the old eDEX-UI userData
-// does, copy the user-owned items across once. Existing files in the
-// new directory are never overwritten, symlinks are never followed
-// (neither as sources nor as destination parents), and any failure
-// is logged and ignored: migration must never block startup.
+// One-time userData migration (fork rename + Electron -> Electrobun): both moves relocate
+// userData (Electron: ~/.config, %APPDATA%, ~/Library/Application Support; Electrobun:
+// ~/.local/share, %LOCALAPPDATA%, same macOS folder) and would silently reset settings/themes/
+// keyboards/fonts. If new userData lacks settings.json and an old one has it, copy user-owned
+// items once. Never overwrite existing files, never follow symlinks (source or dest parent),
+// log-and-ignore failures: migration must never block startup.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export const MIGRATION_ITEMS: string[] = ["settings.json", "shortcuts.json", "themes", "keyboards", "fonts"];
+const MIGRATION_ITEMS: string[] = ["settings.json", "shortcuts.json", "themes", "keyboards", "fonts"];
 const MAX_FILES = 10000;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 
-// Pure planning: given the old tree's entries and the set of relative
-// paths already present in the new tree, decide which files to copy.
-// Only allowlisted top-level items, regular files only, never onto an
-// existing path, and nothing under a destination symlink.
+export interface MigrationSourceOptions {
+    platform: string;
+    homeDir: string;
+    // Electrobun Utils.paths.appData of the running build.
+    appDataDir: string;
+    // The running build's userData; excluded from the candidates.
+    userDataDir?: string;
+    env?: Record<string, string | undefined>;
+}
+
+// Candidate generation, newest first: per app name (Community before upstream), Electron-era
+// userData then Electrobun appData; macOS bases coincide so dedupe leaves two. Absolute only:
+// a relative env override/empty home must never become a cwd-relative source.
+export function migrationSourceCandidates(options: MigrationSourceOptions): string[] {
+    const isWindows = options.platform === "win32";
+    const pathImpl = isWindows ? path.win32 : path.posix;
+    const env = options.env ?? {};
+
+    const absoluteEnvDir = (value: string | undefined): string | null => {
+        if (!value || !pathImpl.isAbsolute(value)) return null;
+        const normalized = pathImpl.resolve(value);
+        return normalized === pathImpl.parse(normalized).root ? null : normalized;
+    };
+
+    let electronAppData: string;
+    if (options.platform === "darwin") {
+        electronAppData = pathImpl.join(options.homeDir, "Library", "Application Support");
+    } else if (isWindows) {
+        electronAppData = absoluteEnvDir(env.APPDATA) ?? pathImpl.join(options.homeDir, "AppData", "Roaming");
+    } else {
+        electronAppData = absoluteEnvDir(env.XDG_CONFIG_HOME) ?? pathImpl.join(options.homeDir, ".config");
+    }
+
+    const candidates: string[] = [];
+    const seen = new Set<string>();
+    const add = (candidate: string): void => {
+        if (!pathImpl.isAbsolute(candidate)) return;
+        const resolved = pathImpl.resolve(candidate);
+        // Windows paths compare case-insensitively; POSIX do not.
+        const key = isWindows ? resolved.toLowerCase() : resolved;
+        if (seen.has(key)) return;
+        if (options.userDataDir && pathImpl.isAbsolute(options.userDataDir)) {
+            const userData = pathImpl.resolve(options.userDataDir);
+            if ((isWindows ? userData.toLowerCase() : userData) === key) return;
+        }
+        seen.add(key);
+        candidates.push(resolved);
+    };
+
+    for (const appName of ["eDEX-UI Community", "eDEX-UI"]) {
+        add(pathImpl.join(electronAppData, appName));
+        add(pathImpl.join(options.appDataDir, appName));
+    }
+    return candidates;
+}
+
+// Pure planning: from old-tree entries + paths already in the new tree, decide copies. Only
+// allowlisted top-level items, regular files, never onto an existing path or under a dest symlink.
 export interface TreeEntry {
     rel: string;
     type: "file" | "dir" | "symlink" | "other";
@@ -123,10 +173,8 @@ export function migrateUserData(
                     log(`userData migration: skipping oversized ${rel} (${stat.size} bytes)`);
                     continue;
                 }
-                // Check destination parents before mkdir: creating
-                // directories through a symlinked parent would write
-                // outside userData. Only existing components can be
-                // symlinks; missing ones are created by mkdir below.
+                // Check destination parents before mkdir: creating dirs through a symlinked parent would write
+                // outside userData. Only existing components can be symlinks; missing ones mkdir creates.
                 let parent = path.dirname(dest);
                 let parentIsSymlink = false;
                 while (path.resolve(parent) !== path.resolve(newUserDataDir)) {

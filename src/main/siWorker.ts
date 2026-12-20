@@ -1,9 +1,6 @@
-// systeminformation worker, run as a Bun Worker from
-// src/main/sysinfo.ts. Replaces the Electron utilityProcess
-// worker (src/_siWorker.ts): Electrobun's main process is Bun,
-// so a Worker thread needs no extra process or native module.
-//
-// Protocol: { id, type, args } in, { id, ok, result | error } out.
+// systeminformation worker as a Bun Worker (main/sysinfo.ts): Electrobun main is Bun, so a
+// Worker thread needs no extra process/native module. Protocol: {id,type,args} in,
+// {id,ok,result|error} out.
 import * as si from "systeminformation";
 import { safeParseSysinfoCall } from "../lib/sysinfoSchema.js";
 
@@ -16,10 +13,8 @@ interface SiRequest {
 self.onmessage = async (event: MessageEvent<SiRequest>) => {
     const msg = event.data;
     try {
-        // Defense in depth: re-validate in the worker so a
-        // compromised primary message cannot call arbitrary si
-        // properties either. The valibot schema throws the same
-        // messages the main side does (unit-tested parity).
+        // Defense in depth: re-validate in the worker so a compromised primary message cannot call
+        // arbitrary si properties. Schema throws the same messages as main (unit-tested parity).
         const parsed = safeParseSysinfoCall(msg?.type, msg?.args === undefined ? [] : msg.args);
         if (!parsed.success) throw new Error(parsed.issues[0].message);
         const method = (si as unknown as Record<string, unknown>)[parsed.output.type];

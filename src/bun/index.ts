@@ -1,7 +1,5 @@
-// Electrobun main-process entry: boot() owns settings/window/
-// paths; this module wires the subsystems behind its hooks —
-// bridge handler registration, sysinfo service, and the
-// Bun.Terminal-backed terminal servers.
+// Electrobun main entry: boot() owns settings/window/paths; this wires subsystems behind its
+// hooks — bridge registration, sysinfo service, Bun.Terminal terminal servers.
 import { boot } from "../main/boot.js";
 import type { BootContext, TerminalBootInfo } from "../main/bootContext.js";
 import { SysinfoService } from "../main/sysinfo.js";
@@ -49,10 +47,8 @@ function registerHandlers(ctx: BootContext): void {
 
 async function startTerminal(ctx: BootContext, info: TerminalBootInfo): Promise<void> {
     const { log } = ctx;
-    // The port probe in boot and the bind here are a TOCTOU
-    // window: await the actual bind and retry the next ports
-    // (bounded) on conflict; the renderer re-reads getAppInfo on
-    // each connect attempt, so it learns the bound port.
+    // Port probe vs bind is a TOCTOU window: await the actual bind, retry next ports (bounded) on
+    // conflict; renderer re-reads getAppInfo per connect, learning the bound port.
     const candidatePorts = Array.from({ length: 10 }, (_, i) => info.configuredPort + i).filter(
         (port) => port <= 65535
     );
