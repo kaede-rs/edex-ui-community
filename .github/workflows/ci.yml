@@ -298,8 +298,16 @@ jobs:
                           || tar -xzf "${installers[0]}" -C "$arch_tmp"
                       arch_target="$(find "$arch_tmp" -maxdepth 3 -name installer -type f | head -n 1)"
                   elif [ "$RUNNER_OS" = "Windows" ]; then
-                      if command -v unzip > /dev/null 2>&1; then
-                          unzip -q -o "${installers[0]}" -d "$arch_tmp"
+                      # Git Bash on the windows-2025 runner has no
+                      # unzip (verified in CI 2026-12-20: the smoke
+                      # leg died on it), and its tar is GNU tar,
+                      # which cannot read zip. PowerShell's
+                      # Expand-Archive is stock on the runner;
+                      # paths go through env vars so no quoting
+                      # of the file names is involved.
+                      if command -v powershell.exe > /dev/null 2>&1 && command -v cygpath > /dev/null 2>&1; then
+                          EDEX_ZIP="$(cygpath -w "${installers[0]}")" EDEX_DEST="$(cygpath -w "$arch_tmp")" \
+                              powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:EDEX_ZIP -DestinationPath $env:EDEX_DEST -Force'
                           find "$arch_tmp" -iname '*.exe' -type f
                           # Prefer the Setup exe by name: the first
                           # .exe could be the bundled bun.exe (same
@@ -314,10 +322,10 @@ jobs:
                               fi
                           fi
                       else
-                          echo "::error::unzip not found on this runner; installer arch cannot be verified (fail-closed)"
+                          echo "::error::powershell.exe/cygpath not found on this runner; installer arch cannot be verified (fail-closed)"
                           echo "runner diagnostics: RUNNER_OS=$RUNNER_OS RUNNER_ARCH=${RUNNER_ARCH:-<unset>} uname=$(uname -a 2>/dev/null || echo unknown)"
                           echo "PATH=$PATH"
-                          command -v unzip tar file sha256sum || true
+                          command -v powershell.exe cygpath tar file sha256sum || true
                           exit 1
                       fi
                   elif [ "$RUNNER_OS" = "macOS" ]; then
@@ -524,6 +532,11 @@ jobs:
             # .github/scripts/launch-smoke.sh.
             - name: Launch dev build, wait for frontend connection
               id: dev-smoke
+              # Explicit cap (script waits are bounded at ~95s;
+              # this only fires on a hang outside them). A
+              # cancel far below this cap is external, and the
+              # script's timestamped phase lines show where.
+              timeout-minutes: 10
               shell: bash
               run: |
                   : > launch.log
@@ -579,26 +592,35 @@ jobs:
             # outcomes count toward green, see job comment).
             - run: bun run build:stable
               if: ${{ !cancelled() }}
-            # Installer names/contents are inferred except on
-            # Linux x64 (artifacts/linux-x64-...-Setup.tar.gz
-            # containing ./installer, verified locally): the
-            # Windows zip's Setup exe name and the dmg's .app
-            # name/layout are unseen from a real build.
-            # Discovery is therefore glob/find-based with tree
-            # dumps into the log. Linux/Windows run the
-            # installer in the smoke script's installer mode
-            # (verified on Linux x64: it installs under the
-            # profile, launches the app detached, and exits, so
-            # the script stops that instance and judges a fresh
-            # launch of the installed launcher; Windows
-            # behaving the same is inferred). macOS: copy the
-            # .app out of the mounted dmg (the drag-to-
-            # Applications shape) and launch its executable
-            # directly; a Finder/`open` first launch and the
-            # Gatekeeper prompt remain unverified.
+            # Installer names/contents: Linux verified locally
+            # and in CI (both arches green 2026-12-20); the
+            # Windows zip contains a Setup exe (build log) but
+            # it has never been run; the dmg contains
+            # "eDEX-UI Community.app" (CI 2026-12-20).
+            # Discovery is glob/find-based with tree dumps into
+            # the log. Every leg runs the smoke script's
+            # installer mode: the Linux installer and the macOS
+            # .app launcher are both the self-extractor (macOS
+            # verified in CI: it installs under the profile,
+            # prints the completion line, then stays alive
+            # without connecting), so the script stops the
+            # auto-launched instance and judges a fresh launch
+            # of the installed launcher under the profile.
+            # Windows Setup behaving the same, and the macOS
+            # installed-launcher path, are inferred; a miss
+            # fails with the profile tree in the log. A
+            # Finder/`open` first launch and the Gatekeeper
+            # prompt remain unverified.
             - name: Launch stable installer, wait for frontend connection
               id: stable-smoke
               if: ${{ !cancelled() }}
+              # Explicit cap: extraction + installer wait
+              # (~300s) + relaunch verdict (~150s) fit well
+              # inside it; a cancel far below the cap is
+              # external (2026-12-20 Linux x64: cancelled ~56s
+              # into the step, ~2s after the frontend
+              # connected, job timeout 45m nowhere near).
+              timeout-minutes: 15
               shell: bash
               run: |
                   : > launch-stable.log
@@ -625,12 +647,19 @@ jobs:
                       target="$(find "$work" -maxdepth 2 -name installer -type f | head -n 1)"
                       [ -n "$target" ] && chmod +x "$target" || true
                   elif [ "$RUNNER_OS" = "Windows" ]; then
-                      if ! command -v unzip > /dev/null 2>&1; then
-                          echo "::error::unzip not found on this runner; cannot extract ${installers[0]}"
+                      # No unzip in Git Bash on windows-2025
+                      # (CI 2026-12-20) and its GNU tar cannot
+                      # read zip; Expand-Archive is stock.
+                      # Paths via env vars, no name quoting.
+                      if ! command -v powershell.exe > /dev/null 2>&1 || ! command -v cygpath > /dev/null 2>&1; then
+                          echo "::error::powershell.exe/cygpath not found on this runner; cannot extract ${installers[0]}"
+                          echo "PATH=$PATH"
+                          command -v powershell.exe cygpath tar || true
                           cat launch-stable.log
                           exit 1
                       fi
-                      unzip -q -o "${installers[0]}" -d "$work"
+                      EDEX_ZIP="$(cygpath -w "${installers[0]}")" EDEX_DEST="$(cygpath -w "$work")" \
+                          powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:EDEX_ZIP -DestinationPath $env:EDEX_DEST -Force'
                       find "$work" -maxdepth 3 >> launch-stable.log 2>&1 || true
                       # Setup by name first; the fallback never
                       # picks the bundled bun.exe or a helper
@@ -682,11 +711,6 @@ jobs:
                       echo "::error::no stable installer executable found inside ${installers[0]} (contents are inferred; tree in log)"
                       cat launch-stable.log
                       exit 1
-                  fi
-                  if [ "$RUNNER_OS" = "macOS" ]; then
-                      status=0
-                      bash .github/scripts/launch-smoke.sh launch-stable.log "$target" || status=$?
-                      exit "$status"
                   fi
                   EDEX_SMOKE_INSTALLER=1 bash .github/scripts/launch-smoke.sh launch-stable.log "$target" launch-smoke-stable.png
             # Green is a step-outcome verdict (see job comment):

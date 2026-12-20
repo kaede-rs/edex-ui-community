@@ -13,18 +13,28 @@
 # unverified on Windows/macOS, where the layout itself is
 # still inferred (see ci.yml).
 #
-# Installer mode (EDEX_SMOKE_INSTALLER=1, Linux/Windows stable
-# step): the executable is the self-extracting installer, not
-# the app. Verified locally on Linux x64: it installs under
-# the profile, launches the app detached (its stdout is not
-# captured here), and exits. So: run it, wait for it to exit
-# (or to stay in the foreground as the app, in which case the
-# normal verdict applies), stop the instance it auto-launched,
-# then boot the installed launcher it left under the profile
-# and judge that launch normally. Whether the Windows Setup
-# behaves the same way is inferred, not verified; the
-# profile-process stop there is best-effort and a miss shows
-# up as the second launch hitting the instance lock.
+# Installer mode (EDEX_SMOKE_INSTALLER=1, every stable step):
+# the executable is the self-extracting installer, not the
+# app. Verified locally on Linux x64 and in CI on Linux
+# arm64: it installs under the profile, launches the app
+# detached (its stdout is not captured here), prints
+# "Installation completed successfully." and exits. Verified
+# in CI on macOS arm64 (2026-12-20): the stable .app's
+# Contents/MacOS/launcher is the same self-extractor (it
+# extracted, installed the uninstaller under the profile and
+# printed the completion line) but the extractor process then
+# stayed alive without ever logging a frontend connection,
+# so judging it as the app can never pass. So: run it, wait
+# for it to exit, for the completion line (then give it a
+# short grace to exit on its own before killing it), or to
+# stay in the foreground as the app with a connection (in
+# which case the normal verdict applies); stop the instance
+# it auto-launched, then boot the installed launcher it left
+# under the profile and judge that launch normally. Whether
+# the Windows Setup and the macOS installed-launcher path
+# behave the same way is inferred, not verified; a miss
+# shows up as the profile tree dump / instance lock in the
+# log, with the real names.
 #
 # Usage: launch-smoke.sh <log-file> <executable> [screenshot]
 # Env: RUNNER_OS (Linux/macOS/Windows, from the runner),
@@ -43,6 +53,30 @@ SCREENSHOT="${3:-}"
 
 : >> "$LOG"
 echo "launcher: $LAUNCHER" >> "$LOG"
+
+# Phase lines go to stdout (not only the log file) with a
+# timestamp, so a step that is cancelled from outside (the
+# Linux x64 stable step on 2026-12-20 was cancelled ~2s after
+# "frontend connected", inside the post-connect sleep, with
+# no step/job timeout anywhere near expiring) still shows
+# exactly which phase it died in and when.
+phase() {
+    echo "[smoke $(date '+%H:%M:%S')] $*" | tee -a "$LOG"
+}
+
+# On an external cancel/timeout the runner SIGTERMs the step;
+# dump what we have instead of leaving a bare "operation was
+# canceled". Normal completion never signals this script
+# (only the app child is killed), so the trap cannot fire on
+# the success path.
+on_cancel() {
+    echo "::warning::launch-smoke received SIGTERM/SIGINT (external cancel or step timeout); dumping $LOG and profile processes"
+    ps aux 2>/dev/null | grep -i edex | grep -v grep || true
+    cat "$LOG"
+    exit 130
+}
+trap on_cancel TERM INT
+phase "start: launcher=$LAUNCHER runner_os=${RUNNER_OS:-<unset>} installer_mode=${EDEX_SMOKE_INSTALLER:-0}"
 
 # Fresh profile dir where the redirect is known to take:
 # first-run defaults, settings migration and asset mirror are
@@ -101,7 +135,18 @@ grep_launch() {
 
 find_installed_launcher() {
     local found
-    found="$(find "$PROFILE_DIR" -type f \( -name launcher -o -name launcher.exe \) 2>/dev/null | head -n 1)"
+    # Prefer the launcher under .../stable/app/ (verified on
+    # Linux: stable/app/bin/launcher; macOS inferred as
+    # stable/app/<App>.app/Contents/MacOS/launcher) over any
+    # other launcher-named file the extractor may have left
+    # in a staging/self-extraction dir.
+    found="$(find "$PROFILE_DIR" -type f -path '*/stable/app/*' \( -name launcher -o -name launcher.exe \) 2>/dev/null | head -n 1)"
+    if [ -z "$found" ]; then
+        found="$(find "$PROFILE_DIR" -type f \( -name launcher -o -name launcher.exe \) 2>/dev/null | head -n 1)"
+        if [ -n "$found" ]; then
+            echo "::warning::installed launcher not under stable/app/, using: $found" | tee -a "$LOG" >&2
+        fi
+    fi
     # Fallbacks mirror ci.yml's dev-launcher discovery: prefer an
     # eDEX/launcher-named exe under bin/, then the first remaining
     # exe there; the bundled bun.exe and helpers are never picked
@@ -126,26 +171,45 @@ find_installed_launcher() {
 installer_status=""
 foreground_pid=""
 if [ "${EDEX_SMOKE_INSTALLER:-}" = "1" ]; then
-    echo "installer mode: running $LAUNCHER" >> "$LOG"
+    phase "installer mode: running $LAUNCHER"
     "$LAUNCHER" >> "$LOG" 2>&1 &
     INSTALLER_PID=$!
     # Extraction is slow (the bundle is ~190MiB); give the
-    # installer up to ~5 minutes to exit or connect.
+    # installer up to ~5 minutes to exit, print its completion
+    # line, or connect as the app. Exit is checked before the
+    # connect line: an auto-launched instance can write
+    # "Connected to frontend" into this log (inherited stdout)
+    # in the same instant the installer exits, and that must
+    # take the installed-relaunch path, not the foreground one.
+    # The completion line (Linux/macOS verified, Windows
+    # inferred) starts a ~10s grace for a self-exit; an
+    # extractor still alive after that (macOS, 2026-12-20) is
+    # killed and the installed launcher is judged instead.
+    marker_grace=0
     for i in $(seq 1 150); do
-        if grep -q "Connected to frontend" "$LOG"; then
-            echo "installer stayed in the foreground and connected after ~$((i * 2))s"
-            break
-        fi
         if ! kill -0 "$INSTALLER_PID" 2>/dev/null; then
             wait "$INSTALLER_PID"
             installer_status=$?
-            echo "installer exited with status $installer_status after ~$((i * 2))s" >> "$LOG"
+            phase "installer exited with status $installer_status after ~$((i * 2))s"
+            break
+        fi
+        if grep -q "Installation completed successfully" "$LOG"; then
+            marker_grace=$((marker_grace + 1))
+            if [ "$marker_grace" -gt 5 ]; then
+                phase "installer printed completion line but is still alive after ~10s grace; killing it and judging the installed launcher"
+                kill "$INSTALLER_PID" 2>/dev/null || true
+                wait "$INSTALLER_PID" 2>/dev/null || true
+                installer_status=0
+                break
+            fi
+        elif grep -q "Connected to frontend" "$LOG"; then
+            phase "installer stayed in the foreground and connected after ~$((i * 2))s"
             break
         fi
         sleep 2
     done
     if [ -z "$installer_status" ] && ! grep -q "Connected to frontend" "$LOG"; then
-        echo "::error::installer neither exited nor connected within ~300s"
+        echo "::error::installer neither exited, completed, nor connected within ~300s"
         kill "$INSTALLER_PID" 2>/dev/null || true
         stop_profile_processes
         cat "$LOG"
@@ -162,7 +226,11 @@ if [ "${EDEX_SMOKE_INSTALLER:-}" = "1" ]; then
             [ -n "$installed" ] && break
             sleep 2
         done
-        find "$PROFILE_DIR" -maxdepth 5 >> "$LOG" 2>&1 || true
+        # Depth 9 reaches the inferred macOS installed
+        # launcher (Library/Application Support/<id>/stable/
+        # app/<App>.app/Contents/MacOS/launcher); head caps
+        # the CEF tree so the log stays readable.
+        find "$PROFILE_DIR" -maxdepth 9 2>/dev/null | head -n 400 >> "$LOG" || true
         stop_profile_processes
         if [ "$installer_status" -ne 0 ]; then
             echo "::error::installer exited with status $installer_status"
@@ -192,22 +260,27 @@ else
         # Second phase of installer mode launches the app itself.
         LAUNCH_ARGS="--nointro"
     fi
+    phase "launching app: $LAUNCHER"
     # shellcheck disable=SC2086 # LAUNCH_ARGS is a deliberate word list
     "$LAUNCHER" $LAUNCH_ARGS >> "$LOG" 2>&1 &
     APP_PID=$!
 fi
+# Bounded wait: ~90s for the frontend, then a 5s survival
+# window. No unbounded wait anywhere in this script
+# (installer ~300s, launcher search ~60s, profile stop ~30s).
 for i in $(seq 1 45); do
     if grep_launch -q "Connected to frontend"; then
-        echo "frontend connected after ~$((i * 2))s"
+        phase "frontend connected after ~$((i * 2))s; survival window 5s"
         break
     fi
     if ! kill -0 "$APP_PID" 2>/dev/null; then
-        echo "launcher exited before the frontend connected"
+        phase "launcher exited before the frontend connected"
         break
     fi
     sleep 2
 done
 sleep 5
+phase "survival window done; stopping app and judging"
 # Survival check: the connect line alone would also pass a
 # shell that died right after connecting, so the launcher
 # must still be alive here.
