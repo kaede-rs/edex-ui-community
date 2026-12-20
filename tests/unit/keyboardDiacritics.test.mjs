@@ -6,13 +6,8 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 const { DIACRITIC_TABLES } = require("../../src/renderer/components/keyboardState.ts");
 
-// Parity fixture captured from the original switch implementations:
-// every BMP code point was run through each diacritic method and
-// the non-identity mappings recorded. The table conversion must
-// reproduce this exactly — mapped chars map, everything else is
-// identity, including multi-char and non-string inputs. compose()
-// in Keyboard.svelte is `table.has(char) ? table.get(char) : char`,
-// mirrored here against the exported tables.
+// Parity fixture from the original switch implementations over every BMP code point: table conversion must
+// reproduce it exactly (mapped chars map, else identity incl. multi-char/non-string), mirroring compose().
 const fixture = JSON.parse(fs.readFileSync(new URL("./fixtures/diacritics.json", import.meta.url), "utf8"));
 
 function compose(method, char) {

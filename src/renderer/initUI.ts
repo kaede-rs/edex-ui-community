@@ -1,9 +1,7 @@
-// Shell construction and the initUI animation sequence: tab
-// strip + terminal clients, columns, filesystem/keyboard
-// reveal, panel fade. Delay tables and DOM construction order
-// are unchanged from the Vanilla renderer.
+// Shell construction + initUI animation: tab strip/terminals, columns, filesystem/keyboard
+// reveal, panel fade. Delay tables and DOM order unchanged from the Vanilla renderer.
 import { flushSync, mount } from "svelte";
-import { loadScriptOnce } from "../lib/pollWhileVisible.js";
+import { loadScriptOnce } from "../lib/lazyAssetLoader.js";
 import { _delay, removeIntroSkip, runtime } from "./context.js";
 import { initPanels } from "./panels.js";
 import { initKeyboard } from "./keyboard.js";
@@ -14,17 +12,20 @@ import { filesystem } from "./components/filesystemState.js";
 import TerminalClient, { type TerminalClientHandle } from "./components/TerminalClient.svelte";
 import type { TerminalSpawnResult } from "../shared/rpcSchema.js";
 
-// Build the tab strip + main terminal client. Called at the very
-// start of initUI so connection overlaps the intro animation.
-// xterm UMD bundles (~490KB) load in parallel with boot IPC /
-// intro instead of blocking first paint in ui.html head.
-// createMainTerminal waits for this via prepareEarlyTerminal.
-export const XTERM_SCRIPTS = [
-    "node_modules/@xterm/xterm/lib/xterm.js",
-    "node_modules/@xterm/addon-attach/lib/addon-attach.js",
-    "node_modules/@xterm/addon-fit/lib/addon-fit.js",
-] as const;
-const xtermReady = Promise.all(XTERM_SCRIPTS.map((src) => loadScriptOnce(src)));
+// Tab strip + main terminal at initUI start, so connection overlaps the intro; xterm loads in
+// parallel instead of blocking first paint. Core is ESM build (345KB vs UMD 489KB) dynamic-
+// imported by path; fit stays UMD (3.2KB, .mjs larger). createMainTerminal waits via
+// prepareEarlyTerminal.
+export const XTERM_SCRIPTS = ["node_modules/@xterm/addon-fit/lib/addon-fit.js"] as const;
+const xtermReady = Promise.all([
+    import("./node_modules/@xterm/xterm/lib/xterm.mjs").then((mod) => {
+        // TerminalClient construction is synchronous and reads the ctor off window (tests stub it),
+        // so publish the ESM export under the global the UMD build set.
+        // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
+        window.Terminal = mod.Terminal as unknown as typeof window.Terminal;
+    }),
+    ...XTERM_SCRIPTS.map((src) => loadScriptOnce(src)),
+]);
 xtermReady.catch(() => {}); // awaited in prepareEarlyTerminal
 let mainTerminalReady: Promise<void> | null = null;
 export function prepareEarlyTerminal(): Promise<void> | null {
@@ -42,6 +43,15 @@ export function prepareEarlyTerminal(): Promise<void> | null {
 
 export function createMainTerminal(): void {
     if (window.term && window.term[0]) return;
+    // xterm loads async (xtermReady); a synchronous call before it
+    // resolves (initUI's early create, BootLog sequence) must not
+    // mount TerminalClient against an undefined window.Terminal.
+    // prepareEarlyTerminal creates the shell and re-runs this once
+    // xterm lands; initUI awaits that promise before reveal.
+    if (typeof window.Terminal !== "function") {
+        prepareEarlyTerminal();
+        return;
+    }
     const shellContainer = document.getElementById("main_shell") as HTMLElement;
     shellContainer.insertAdjacentHTML(
         "beforeend",
@@ -77,10 +87,8 @@ export function createMainTerminal(): void {
                     role: "client",
                     parentId: "terminal0",
                     port: runtime.appInfo.terminalPort || window.settings.port || 3000,
-                    // Main may still be starting, or may move the
-                    // terminal to the next port on a bind conflict;
-                    // the client retries and re-reads the actual
-                    // port (see TerminalClient.svelte).
+                    // Main may still be starting, or move the terminal to the next port on bind conflict; the
+                    // client retries and re-reads the actual port (TerminalClient.svelte).
                     retryConnect: true,
                 },
             },
@@ -102,13 +110,9 @@ export function createMainTerminal(): void {
     );
 }
 
-// Create the UI's html structure and initialize the terminal client and the keyboard
-// initUI split into shell construction, keyboard, panels and
-// terminal reveal. Animation order/delays are unchanged for
-// viewers who do not skip; keyboard creation now runs parallel
-// with the shell-expand delays, and the terminal is revealed +
-// focused as soon as the shell reaches final size (before the
-// greeting/keyboard animation finishes) instead of after it.
+// initUI split into shell construction, keyboard, panels, terminal reveal. Order/delays
+// unchanged for non-skippers; keyboard creation parallels shell-expand delays, terminal
+// revealed+focused at final shell size, before greeting/keyboard animation finishes.
 export function buildShell(): void {
     prepareEarlyTerminal();
     const shell = document.getElementById("main_shell") as HTMLElement;
@@ -124,16 +128,10 @@ export function buildShell(): void {
         <h3 class="title"><p>PANEL</p><p>NETWORK</p></h3>
     </section>`
     );
-    // Filesystem/keyboard sections start hidden and zero-width:
-    // body is a wrapping flex row centered on its contents, so a
-    // full-width invisible keyboard (55.5vw) or the filesystem
-    // margin would share the shell's row while it expands and
-    // push the shell left of center until it wraps. Inline styles
-    // are cleared at reveal, restoring the final layout.
-    // Filesystem skeleton mounts deferred (start() at the old
-    // FilesystemDisplay construction point in initUI); the
-    // keyboard section is a placeholder the Keyboard component
-    // replaces at initKeyboard, same position/style.
+    // Filesystem/keyboard start hidden zero-width: body is a wrapping flex row, so a full-width
+    // invisible keyboard (55.5vw) would share the shell's row and push it left of center until
+    // wrap. Inline styles cleared at reveal. Filesystem skeleton mounts deferred (start() at the
+    // old construction point); keyboard section is a placeholder Keyboard replaces in place.
     flushSync(() => mount(Filesystem, { target: document.body, props: { deferred: true } }));
     document.body.insertAdjacentHTML(
         "beforeend",
@@ -149,11 +147,8 @@ export function revealTerminal(): void {
     // type seconds earlier. Same end state as before.
     const mainTerm = window.term[0] as TerminalClientHandle;
     mainTerm.fit();
-    // When animation is skipped, reveal can happen while the
-    // shell's CSS size transition is still running and fit()
-    // measures a near-zero box (observed: 3 columns, welcome
-    // text wrapped per-character). Refit once layout settles;
-    // harmless when not skipping (same dimensions, no resize).
+    // Skipped animation: reveal can run while the shell CSS transition still runs and fit() measures
+    // a near-zero box (observed 3 columns). Refit once layout settles; harmless when not skipping.
     setTimeout(() => {
         if (window.term && window.term[0]) window.term[0].fit();
     }, 700);
@@ -173,12 +168,8 @@ export function revealTerminal(): void {
 export async function initUI(): Promise<void> {
     buildShell();
 
-    // Create + connect the terminal NOW, in parallel with the
-    // intro animation delays below: the shell is invisible
-    // (height/opacity 0) until the animation reveals it, so
-    // appearance is unchanged but the socket/shell are ready
-    // seconds earlier instead of after serial delays. Keyboard
-    // creation overlaps the same delays.
+    // Create + connect terminal NOW, parallel with intro delays: shell is invisible until reveal,
+    // so appearance is unchanged but socket/shell are ready seconds earlier. Keyboard overlaps too.
     createMainTerminal();
     const keyboardReady = initKeyboard();
     keyboardReady.catch(() => {}); // awaited below; no unhandled rejection meanwhile
@@ -338,7 +329,7 @@ window.focusShellTab = async (tabIndex: number): Promise<void> => {
                 (document.getElementById("shell_tab" + tabIndex) as HTMLElement).innerHTML = "<p>EMPTY</p>";
                 // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
                 (document.getElementById("terminal" + tabIndex) as HTMLElement).innerHTML = "";
-                (extraTerm.term as unknown as { dispose: () => void }).dispose();
+                extraTerm.term.dispose();
                 // Only a visible tab's disconnect moves focus; a
                 // background tab dying must not yank the user away
                 // from the tab they are looking at.

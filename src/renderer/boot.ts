@@ -1,21 +1,18 @@
-// App shell boot sequence: same boot/initUI delay tables, DOM
-// construction order and window publications as the Vanilla
-// _renderer.ts this replaces. Shared types/helpers live in
-// context.ts; panel construction in panels.ts, keyboard mount
-// in keyboard.ts, shell construction + initUI in initUI.ts.
-// Components render identical markup; global CSS and cascade
-// order are untouched.
+// Boot sequence: same delay tables, DOM construction order and window publications as the
+// Vanilla renderer this replaces. Shared types/helpers in context.ts, panels in panels.ts,
+// keyboard in keyboard.ts, shell+initUI in initUI.ts. Markup/CSS/cascade untouched.
 import { flushSync, mount } from "svelte";
 import { installIntroSkip, removeIntroSkip, runtime } from "./context.js";
-import { initPanels, loadPanelClasses } from "./panels.js";
+import { claimExclusiveModal, initPanels, loadPanelClasses, releaseExclusiveModal } from "./panels.js";
 import { initKeyboard } from "./keyboard.js";
 import { buildShell, createMainTerminal, initUI, prepareEarlyTerminal, revealTerminal } from "./initUI.js";
 import { AudioManager } from "./audiofx.js";
 import { initSystemInformationProxy } from "./siProxy.js";
 import { displayLine } from "./components/BootLog.svelte";
 import { Modal } from "./components/modalApi.js";
+import { createOpenFuzzyFinder, createUseAppShortcut, handleShortcutTrigger } from "./appShortcut.js";
+import { createFrameThrottler, sameWindowSize, windowSizeSnapshot, type WindowSize } from "../lib/resizeThrottle.js";
 import type { TerminalClientHandle } from "./components/TerminalClient.svelte";
-import type { FuzzyFinderHandle } from "./components/FuzzyFinder.svelte";
 import type { AudioManagerSounds, EdexBridge, EdexState, Mods } from "./context.js";
 import type { Theme, ThemeInput } from "../shared/rpcSchema.js";
 
@@ -47,10 +44,8 @@ export async function boot(): Promise<void> {
     ]);
     runtime.appInfo = appInfo;
     runtime.paths = paths;
-    // _loadTheme and the components read these as window properties
-    // (window.edexPaths.fontsDir, window.edexAppInfo.platform, ...);
-    // the module-level lets alone do not create window properties
-    // (top-level `let` never does), so publish them here.
+    // Components read these as window properties; module-level lets do not create them (top-level
+    // `let` never does), so publish here.
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.edexAppInfo = runtime.appInfo;
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
@@ -152,11 +147,9 @@ window._loadTheme = async (theme: ThemeInput): Promise<void> => {
         existingTheming.remove();
     }
 
-    // Theme files live in userData and are user-installed, but every
-    // value interpolated into CSS/DOM is schema-validated anyway
-    // Rgb components are integers 0-255, font names and
-    // colors match strict patterns, and injectCSS cannot break out
-    // of the style element or load remote resources (_purifyCSS).
+    // Theme files are user-installed, but every value interpolated into CSS/DOM is schema-validated:
+    // rgb integers 0-255, font/color strict patterns, injectCSS cannot break out of <style> or
+    // load remote resources (_purifyCSS).
     const colors: Record<string, unknown> = theme.colors || {};
     const cssvars: Record<string, unknown> = theme.cssvars || {};
     const terminal: Record<string, unknown> = theme.terminal || {};
@@ -171,12 +164,9 @@ window._loadTheme = async (theme: ThemeInput): Promise<void> => {
     const fontMain = window._safeFontName(cssvars.font_main, "IBM Plex Sans Condensed");
     const fontMainLight = window._safeFontName(cssvars.font_main_light, "IBM Plex Sans Condensed Light");
     const fontMono = window._safeFontName(terminal.fontFamily, "Fira Mono");
-    // Overwrite every theme color with its validated form:
-    // classes interpolate theme.colors.light_black into SVG
-    // fill attributes via innerHTML, so the raw theme value must
-    // never survive load. Trust boundary: themes are user-installed
-    // customization (injectCSS is purified, colors/fonts validated
-    // here) — only install themes you trust, see README.
+    // Overwrite every theme color with its validated form: classes interpolate light_black into SVG
+    // fill via innerHTML, so the raw value must never survive load. Themes are user-installed
+    // customization — only install themes you trust (README).
     const colorFallbacks: Record<string, string | undefined> = {
         black: "#000000",
         light_black: "#05080d",
@@ -252,11 +242,8 @@ window._loadTheme = async (theme: ThemeInput): Promise<void> => {
     window.theme.g = g;
     window.theme.b = b;
 
-    // Terminal xterm palette, computed in main (`color` is ESM-only):
-    // cached here so the terminal client can read it synchronously at
-    // construction. On failure (e.g. a theme with non-numeric r/g/b),
-    // leave it undefined and the terminal falls back to the unfiltered
-    // base colors.
+    // xterm palette computed in main (`color` ESM-only), cached for synchronous terminal construction.
+    // On failure (non-numeric r/g/b) leave undefined; terminal falls back to unfiltered base colors.
     try {
         // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
         window.termColors = await window.edex.terminal.computeColors(terminal.colorFilter, `rgb(${r}, ${g}, ${b})`);
@@ -283,18 +270,11 @@ export function initGraphicalErrorHandling(): void {
     };
 }
 
-// document.fonts.ready resolves once all pending font loads finish,
-// and immediately if none are pending — so it covers every state this
-// is called in. The old code only attached its onloadingdone handler
-// inside a readystatechange listener: when boot() reached this point
-// after readyState was already "complete" but the theme fonts (started
-// in _loadTheme) were still loading, that listener never fired again
-// and initUI never ran. The app sat on a black screen with "Waiting
-// for frontend connection..." and zero console output
-// (appInfo/paths/settings/audio all set, boot_screen removed,
-// main_shell never created).
-// Upstream bug, not a regression; the fix is a one-liner
-// because FontFaceSet.ready already is the promise this wanted.
+// document.fonts.ready resolves when pending font loads finish, immediately if none — covers
+// every state here. Old code attached onloadingdone inside readystatechange: reaching this
+// after readyState "complete" with theme fonts still loading meant the listener never fired
+// and initUI never ran (black screen, zero console output). Upstream bug; FontFaceSet.ready
+// already is the promise this wanted.
 export function waitForFonts(): Promise<FontFaceSet> {
     return document.fonts.ready;
 }
@@ -316,10 +296,14 @@ window.toggleFullScreen = async (): Promise<void> => {
     window.lastWindowState["useFullscreen"] = useFullscreen;
 };
 
-// Display available keyboard shortcuts and custom shortcuts helper
+// Display available keyboard shortcuts and custom shortcuts helper.
+// Synchronous guard like settings: a double-press must not stack
+// two modals with duplicate accordion ids (detach is refcounted,
+// but the duplicate DOM ids break the toggle wiring below).
+let shortcutsHelpOpen = false;
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
 window.openShortcutsHelp = (): void => {
-    if (document.getElementById("settingsEditor")) return;
+    if (shortcutsHelpOpen || document.getElementById("settingsEditor")) return;
 
     const shortcutsDefinition: Record<string, string> = {
         COPY: "Copy selected buffer from the terminal.",
@@ -366,12 +350,18 @@ window.openShortcutsHelp = (): void => {
                         </tr>`;
         });
 
+    // Shared claim (synchronous up to here, so no race window):
+    // Settings/FuzzyFinder opening or open excludes this too.
+    const claim = claimExclusiveModal();
+    if (!claim) return;
+    shortcutsHelpOpen = true;
     window.keyboard.detach();
-    new Modal(
-        {
-            type: "custom",
-            titleHtml: `Available Keyboard Shortcuts <i>(v${window._escapeHtml(runtime.appInfo.version)})</i>`,
-            html: `<h5>Using either the on-screen or a physical keyboard, you can use the following shortcuts:</h5>
+    try {
+        new Modal(
+            {
+                type: "custom",
+                titleHtml: `Available Keyboard Shortcuts <i>(v${window._escapeHtml(runtime.appInfo.version)})</i>`,
+                html: `<h5>Using either the on-screen or a physical keyboard, you can use the following shortcuts:</h5>
                 <details open id="shortcutsHelpAccordeon1">
                     <summary>Emulator shortcuts</summary>
                     <table class="shortcutsHelp">
@@ -396,22 +386,31 @@ window.openShortcutsHelp = (): void => {
                     </table>
                 </details>
                 <br>`,
-            buttons: [
-                {
-                    label: "Open Shortcuts File",
-                    action: async () => {
-                        await window.edex.shell.openPath(`${window.edexPaths.userData}/shortcuts.json`);
-                        await window.edex.window.minimize();
+                buttons: [
+                    {
+                        label: "Open Shortcuts File",
+                        action: async () => {
+                            await window.edex.shell.openPath(`${window.edexPaths.userData}/shortcuts.json`);
+                            await window.edex.window.minimize();
+                        },
                     },
-                },
-                { label: "Reload UI", action: () => window.location.reload() },
-            ],
-        },
-        () => {
-            window.keyboard.attach();
-            (window.term[window.currentTerm] as TerminalClientHandle).term.focus();
-        }
-    );
+                    { label: "Reload UI", action: () => window.location.reload() },
+                ],
+            },
+            () => {
+                shortcutsHelpOpen = false;
+                releaseExclusiveModal(claim);
+                window.keyboard.attach();
+                (window.term[window.currentTerm] as TerminalClientHandle).term.focus();
+            }
+        );
+    } catch (err) {
+        // Modal construction threw: no onclose will restore state.
+        shortcutsHelpOpen = false;
+        releaseExclusiveModal(claim);
+        window.keyboard.attach();
+        throw err;
+    }
 
     const wrap1 = document.getElementById("shortcutsHelpAccordeon1") as HTMLDetailsElement;
     const wrap2 = document.getElementById("shortcutsHelpAccordeon2") as HTMLDetailsElement;
@@ -425,95 +424,54 @@ window.openShortcutsHelp = (): void => {
     });
 };
 
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.useAppShortcut = async (action: string): Promise<boolean> => {
-    switch (action) {
-        case "COPY":
-            (window.term[window.currentTerm] as TerminalClientHandle).clipboard.copy();
-            return true;
-        case "PASTE":
-            (window.term[window.currentTerm] as TerminalClientHandle).clipboard.paste();
-            return true;
-        case "NEXT_TAB":
-            if (window.term[window.currentTerm + 1]) {
-                window.focusShellTab(window.currentTerm + 1);
-            } else if (window.term[window.currentTerm + 2]) {
-                window.focusShellTab(window.currentTerm + 2);
-            } else if (window.term[window.currentTerm + 3]) {
-                window.focusShellTab(window.currentTerm + 3);
-            } else if (window.term[window.currentTerm + 4]) {
-                window.focusShellTab(window.currentTerm + 4);
-            } else {
-                window.focusShellTab(0);
-            }
-            return true;
-        case "PREVIOUS_TAB": {
-            const i = window.currentTerm || 4;
-            if (window.term[i] && i !== window.currentTerm) {
-                window.focusShellTab(i);
-            } else if (window.term[i - 1]) {
-                window.focusShellTab(i - 1);
-            } else if (window.term[i - 2]) {
-                window.focusShellTab(i - 2);
-            } else if (window.term[i - 3]) {
-                window.focusShellTab(i - 3);
-            } else if (window.term[i - 4]) {
-                window.focusShellTab(i - 4);
-            }
-            return true;
+// Claim token for the finder below: the mount closure releases it
+// on close, the opener releases it when nothing mounted; owner
+// checking makes the double release harmless.
+let fuzzyClaim: object | null = null;
+const openFuzzyFinderClaimed = createOpenFuzzyFinder({
+    load: async () => {
+        const [, { default: FuzzyFinder }] = await Promise.all([
+            loadPanelClasses(),
+            import("./components/FuzzyFinder.svelte"),
+        ]);
+        return FuzzyFinder;
+    },
+    mount: (FuzzyFinder, fuzzyHandle) => {
+        flushSync(() => mount(FuzzyFinder, { target: document.body, props: { handle: fuzzyHandle } }));
+        // Hold the shared claim until the modal closes (its onclose
+        // deletes activeFuzzyFinder/re-attaches; wrap, don't replace).
+        // Blocked mount leaves disp.onclose unset and the caller
+        // releases the claim instead.
+        const prevOnclose = fuzzyHandle.disp?.onclose;
+        if (prevOnclose) {
+            fuzzyHandle.disp.onclose = () => {
+                releaseExclusiveModal(fuzzyClaim);
+                prevOnclose();
+            };
         }
-        case "TAB_1":
-            window.focusShellTab(0);
-            return true;
-        case "TAB_2":
-            window.focusShellTab(1);
-            return true;
-        case "TAB_3":
-            window.focusShellTab(2);
-            return true;
-        case "TAB_4":
-            window.focusShellTab(3);
-            return true;
-        case "TAB_5":
-            window.focusShellTab(4);
-            return true;
-        case "SETTINGS":
-            window.openSettings();
-            return true;
-        case "SHORTCUTS":
-            window.openShortcutsHelp();
-            return true;
-        case "FUZZY_SEARCH": {
-            const [, { default: FuzzyFinder }] = await Promise.all([
-                loadPanelClasses(),
-                import("./components/FuzzyFinder.svelte"),
-            ]);
-            const fuzzyHandle = {} as FuzzyFinderHandle;
-            // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-            window.activeFuzzyFinder = fuzzyHandle;
-            flushSync(() => mount(FuzzyFinder, { target: document.body, props: { handle: fuzzyHandle } }));
-            return true;
-        }
-        case "FS_LIST_VIEW":
-            window.fsDisp.toggleListview();
-            return true;
-        case "FS_DOTFILES":
-            window.fsDisp.toggleHidedotfiles();
-            return true;
-        case "KB_PASSMODE":
-            window.keyboard.togglePasswordMode();
-            return true;
-        case "DEV_DEBUG":
-            await window.edex.window.toggleDevTools();
-            return true;
-        case "DEV_RELOAD":
-            window.location.reload();
-            return true;
-        default:
-            console.warn(`Unknown "${action}" app shortcut action`);
-            return false;
+    },
+    isMounted: () => Boolean(document.getElementById("fuzzyFinder")),
+});
+// Shared claim taken before the chunk load: Settings/ShortcutsHelp
+// cannot open during the load window or while the finder is open.
+const openFuzzyFinderExclusive = async (): Promise<void> => {
+    const claim = claimExclusiveModal();
+    if (!claim) return;
+    fuzzyClaim = claim;
+    try {
+        await openFuzzyFinderClaimed();
+    } catch (err) {
+        releaseExclusiveModal(claim);
+        throw err;
     }
+    // Blocked mount (nothing rendered, no onclose coming) or an
+    // already-claimed finder that mounted nothing new: free the claim.
+    if (!document.getElementById("fuzzyFinder")) releaseExclusiveModal(claim);
 };
+// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
+window.useAppShortcut = createUseAppShortcut({
+    openFuzzyFinder: openFuzzyFinderExclusive,
+});
 
 // Global keyboard shortcuts (main owns registration; the renderer only
 // supplies the list and receives trigger events — see #361 for the
@@ -539,18 +497,10 @@ window.registerKeyboardShortcuts = async (): Promise<string[]> => {
     }
 };
 
-// Trigger dispatch: app actions go through the existing useAppShortcut
-// switch; shell commands are written into the active terminal by the
-// renderer, exactly as before (main never executes them).
+// Trigger dispatch lives in appShortcut.ts (ready guards and
+// the shell-trigger intro window are unit-tested there).
 window.edex.shortcuts.onTrigger((shortcut) => {
-    if (shortcut.type === "app") {
-        window.useAppShortcut(shortcut.action);
-    } else if (shortcut.type === "shell") {
-        const fn = shortcut.linebreak ? "writelr" : "write";
-        (window.term[window.currentTerm] as TerminalClientHandle)[fn](shortcut.action);
-    } else {
-        console.warn(`${(shortcut as unknown as { trigger: string }).trigger} has unknown type`);
-    }
+    handleShortcutTrigger(shortcut, (action) => window.useAppShortcut(action));
 });
 
 // See #361
@@ -588,15 +538,25 @@ window.addEventListener("keyup", (e) => {
     }
 });
 
-// Resize terminal with window
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.onresize = () => {
+// Resize terminal with window: rAF-throttled (drag-resize fires
+// per pixel; fit measures layout + SIGWINCHes), unchanged
+// size/DPR skipped, final size always fitted (throttler reads
+// the active term at fire time, timer fallback if rAF pauses).
+let lastResizeSize: WindowSize | null = null;
+const resizeFitThrottler = createFrameThrottler(() => {
     if (typeof window.currentTerm !== "undefined") {
         const activeTerm = window.term[window.currentTerm];
         if (typeof activeTerm !== "undefined" && activeTerm !== null) {
             activeTerm.fit();
         }
     }
+});
+// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
+window.onresize = () => {
+    const size = windowSizeSnapshot(window);
+    if (sameWindowSize(size, lastResizeSize)) return;
+    lastResizeSize = size;
+    resizeFitThrottler.request();
 };
 
 // See #413
@@ -629,12 +589,9 @@ window.edex.window.onLeaveFullscreen(() => {
     window.edex.window.setSize(960, 540);
 });
 
-// Classic-script compatibility: top-level function declarations
-// used to land on window implicitly, and BootLog's timed sequence
-// still calls initUI/reportBootFailure/initGraphicalErrorHandling/
-// waitForFonts as bare globals. Publish the same names explicitly;
-// module evaluation reaches here synchronously, before boot()'s
-// first await resolves, so no caller can observe them missing.
+// Classic-script compat: BootLog's timed sequence calls initUI/reportBootFailure/
+// initGraphicalErrorHandling/waitForFonts as bare globals. Publish explicitly; module eval
+// reaches here synchronously before boot()'s first await, so none can be observed missing.
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
 window.installIntroSkip = installIntroSkip;
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
