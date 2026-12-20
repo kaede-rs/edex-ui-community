@@ -73,9 +73,9 @@ test("payload caps from ipcGuard apply to envelope args", async () => {
         cursor = cursor.next;
     }
     await assert.rejects(dispatchInvoke({ ns: "test", method: "echo", args: [deep] }), /too deeply nested/);
-    // array cap: 10000
+    // array cap: 20000 (matches listDir/matchIcons, see ipcGuard)
     await assert.rejects(
-        dispatchInvoke({ ns: "test", method: "echo", args: [new Array(10001).fill(0)] }),
+        dispatchInvoke({ ns: "test", method: "echo", args: [new Array(20001).fill(0)] }),
         /array too large/
     );
     // object keys cap: 1000

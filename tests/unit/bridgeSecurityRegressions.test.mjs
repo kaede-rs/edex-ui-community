@@ -1,18 +1,17 @@
-// Grill-wave regressions: navigation pin, secret redaction, RPC
+// Bridge security regressions: navigation pin, secret redaction, RPC
 // bounds, side-channel identity, terminal early output, shortcut
 // duplicates, sysinfo cache TTL sharing, atomic-write mode.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 const require = createRequire(import.meta.url);
 const { dispatchInvoke, registerInvoke, resetRPCRegistry, sanitizeRpcName } = require("../../src/main/rpcRegistry.ts");
-const { registerSettings } = require("../../src/bridge/settings.ts");
-const { registerShortcuts } = require("../../src/bridge/shortcuts.ts");
-const { registerAssets } = require("../../src/bridge/assets.ts");
+const { registerSettingsBridge } = require("../../src/bridge/settings.ts");
+const { registerShortcutsBridge } = require("../../src/bridge/shortcuts.ts");
+const { registerAssetsBridge } = require("../../src/bridge/assets.ts");
 const { MAXMIND_UNCHANGED } = require("../../src/shared/settingsSecrets.ts");
 const { settingsChangeConfirmation } = require("../../src/lib/confirmPolicy.ts");
 const { writeFileAtomicSync } = require("../../src/lib/atomicWrite.ts");
@@ -20,6 +19,8 @@ const { registerFileBytes, registerMediaFile } = require("../../src/main/fileByt
 const { TerminalServer } = require("../../src/main/terminalServer.ts");
 const { findFreePort } = require("../../src/lib/portProbe.ts");
 const { SysinfoService } = require("../../src/main/sysinfo.ts");
+import { waitFor } from "./waitFor.mjs";
+import { tmpDir } from "./fsHelpers.mjs";
 
 function fakeCtx(overrides = {}) {
     resetRPCRegistry();
@@ -37,7 +38,7 @@ function fakeCtx(overrides = {}) {
         readSettingsSync: () => ({}),
         validateSettingsSemantics: async () => {},
         writeFileAtomicSync: () => {},
-        confirmInMain: async () => true,
+        confirmInMain: async () => ({ allowed: true }),
         reject: (message) => {
             throw new Error(message);
         },
@@ -66,7 +67,7 @@ test("getSettings redacts MaxMind credentials; sentinel save keeps them", async 
     const stored = { shell: "/bin/bash", maxmindAccountId: "123456", maxmindLicenseKey: "secret-key-123" };
     let written = null;
     let writeOptions = null;
-    registerSettings(
+    registerSettingsBridge(
         fakeCtx({
             readSettingsSync: () => ({ ...stored }),
             readJsonFile: () => ({ ...stored }),
@@ -106,14 +107,20 @@ test("rpc envelope name caps, log sanitization, in-flight cap", async () => {
     assert.equal(await invoke("test", "block"), "done");
 });
 
-test("confirm dialog truncation is explicit, never silent", () => {
+test("confirm dialog shows values in full, never truncated", () => {
     const long = "x".repeat(300);
     const confirmation = settingsChangeConfirmation({ shellArgs: [] }, { shellArgs: [long] });
-    assert.match(confirmation.detail, /\[truncated, 300 chars total\]/);
+    assert.ok(confirmation.detail.includes(long), "full 300-char value shown");
+    assert.ok(!confirmation.detail.includes("truncated"));
+    // Past the show-in-full budget the change is refused, not cut.
+    assert.throws(
+        () => settingsChangeConfirmation({ shellArgs: [] }, { shellArgs: ["y".repeat(20000)] }),
+        /too large to show in full/
+    );
 });
 
 test("shortcut duplicates in one batch fail; bad trigger charset fails", async () => {
-    registerShortcuts(fakeCtx({ readJsonFile: () => [] }));
+    registerShortcutsBridge(fakeCtx({ readJsonFile: () => [] }));
     const result = await invoke("shortcuts", "registerAll", [
         [
             { type: "app", trigger: "Ctrl+Shift+C", action: "COPY", enabled: true },
@@ -129,14 +136,14 @@ test("shortcut duplicates in one batch fail; bad trigger charset fails", async (
 });
 
 test("theme/keyboard listing strips only the trailing .json", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edex-assets-"));
+    const dir = tmpDir("edex-assets-");
     try {
         fs.writeFileSync(path.join(dir, "my.json.theme.json"), "{}");
         fs.writeFileSync(path.join(dir, "plain.json"), "{}");
         const ctx = fakeCtx();
         ctx.paths.themesDir = dir;
         ctx.paths.kblayoutsDir = dir;
-        registerAssets(ctx);
+        registerAssetsBridge(ctx);
         assert.deepEqual((await invoke("assets", "listThemes")).sort(), ["my.json.theme", "plain"]);
         assert.deepEqual((await invoke("assets", "listKeyboards")).sort(), ["my.json.theme", "plain"]);
     } finally {
@@ -145,7 +152,7 @@ test("theme/keyboard listing strips only the trailing .json", async () => {
 });
 
 test("atomic write mode option pins 0o600", () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edex-atomic-"));
+    const dir = tmpDir("edex-atomic-");
     try {
         const file = path.join(dir, "settings.json");
         writeFileAtomicSync(file, "{}", undefined, { mode: 0o600 });
@@ -156,12 +163,12 @@ test("atomic write mode option pins 0o600", () => {
 });
 
 test("side channel: identity pin, token check, CORS reflection", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edex-bytes-"));
+    const dir = tmpDir("edex-bytes-");
     try {
         const file = path.join(dir, "doc.pdf");
         fs.writeFileSync(file, "hello-bytes");
         const stat = fs.statSync(file);
-        const marker = registerFileBytes(file, stat.size, 1024, { dev: stat.dev, ino: stat.ino });
+        const marker = registerFileBytes(file, stat.size, 1024, { dev: stat.dev, ino: stat.ino, nlink: stat.nlink });
         const res = await fetch(marker.__edexBytesUrl, { headers: { origin: "views://mainview" } });
         assert.equal(res.status, 200);
         assert.equal(res.headers.get("access-control-allow-origin"), "views://mainview");
@@ -171,11 +178,15 @@ test("side channel: identity pin, token check, CORS reflection", async () => {
         const other = path.join(dir, "other.pdf");
         fs.writeFileSync(other, "other-bytes!");
         const otherStat = fs.statSync(other);
-        const swapped = registerFileBytes(file, stat.size, 1024, { dev: otherStat.dev, ino: otherStat.ino });
+        const swapped = registerFileBytes(file, stat.size, 1024, {
+            dev: otherStat.dev,
+            ino: otherStat.ino,
+            nlink: otherStat.nlink,
+        });
         assert.equal((await fetch(swapped.__edexBytesUrl)).status, 410);
 
         // Bad token and foreign origin get nothing readable.
-        const media = registerMediaFile(file, "image/png", { dev: stat.dev, ino: stat.ino });
+        const media = registerMediaFile(file, "image/png", { dev: stat.dev, ino: stat.ino, nlink: stat.nlink });
         assert.equal((await fetch(media.replace(/t=[0-9a-f]+/, `t=${"0".repeat(64)}`))).status, 404);
         const foreign = await fetch(media, { headers: { origin: "http://evil.example" } });
         assert.equal(foreign.status, 200);
@@ -186,41 +197,57 @@ test("side channel: identity pin, token check, CORS reflection", async () => {
     }
 });
 
-test("terminal output before connect is buffered and flushed on open", async () => {
-    const port = await findFreePort(33000 + Math.floor(Math.random() * 2000));
-    const server = new TerminalServer({
-        shell: "bash",
-        params: ["-c", "echo EARLY_MARKER; cd /tmp; sleep 3"],
-        cwd: "/",
-        env: { ...process.env, TERM: "xterm-256color" },
-        port,
-        onPush: () => {},
-    });
-    try {
-        await server.whenListening;
-        await new Promise((r) => setTimeout(r, 700));
-        const text = await new Promise((resolve, reject) => {
-            const ws = new WebSocket(`ws://127.0.0.1:${server.port}`, ["edex-terminal", server.token]);
-            const chunks = [];
-            const timer = setTimeout(() => resolve(chunks.join("")), 3000);
-            ws.addEventListener("message", (e) => {
-                chunks.push(String(e.data));
-                if (chunks.join("").includes("EARLY_MARKER")) {
-                    clearTimeout(timer);
-                    ws.close();
-                    resolve(chunks.join(""));
-                }
-            });
-            ws.addEventListener("error", () => reject(new Error("ws error")));
+test(
+    "terminal output before connect is buffered and flushed on open",
+    { skip: process.platform === "win32" ? "win32: needs bash -c / sleep / POSIX paths" : false },
+    async () => {
+        const port = await findFreePort(33000 + Math.floor(Math.random() * 2000));
+        const server = new TerminalServer({
+            shell: "bash",
+            // CD_DONE re-arms the cwd tick flag after cd, so a probe racing ahead cannot strand _cwd at "/" (flag is
+            // only set by terminal output). sleep 10 outlives the 2s probe gate + 1s tick; close() kills it.
+            params: ["-c", "echo EARLY_MARKER; cd /tmp; echo CD_DONE; sleep 10"],
+            cwd: "/",
+            env: { ...process.env, TERM: "xterm-256color" },
+            port,
+            onPush: () => {},
         });
-        assert.match(text, /EARLY_MARKER/);
-        // cwd tick flags were set pre-connect, so tracking ran.
-        await new Promise((r) => setTimeout(r, 1500));
-        assert.equal(server._cwd, "/tmp");
-    } finally {
-        server.close();
+        try {
+            await server.whenListening;
+            // The shell spawns on first Resize, so drive that before
+            // connecting: output must land in the early buffer, not
+            // go straight to a connected client.
+            server.handleRendererMessage(["Resize", "80", "24"]);
+            await waitFor(
+                () => String(server._earlyBuffer).includes("EARLY_MARKER"),
+                "early output buffered pre-connect"
+            );
+            const chunks = [];
+            const ws = new WebSocket(`ws://127.0.0.1:${server.port}`, ["edex-terminal", server.token]);
+            try {
+                ws.addEventListener("message", (e) => chunks.push(String(e.data)));
+                const wsError = new Promise((_, reject) =>
+                    ws.addEventListener("error", () => reject(new Error("ws error")))
+                );
+                wsError.catch(() => {}); // race loser must not reject unhandled
+                await Promise.race([
+                    waitFor(() => chunks.join("").includes("EARLY_MARKER"), "early buffer flushed on open"),
+                    wsError,
+                ]);
+            } finally {
+                ws.close();
+            }
+            assert.match(chunks.join(""), /EARLY_MARKER/);
+            // cwd tick flags were set pre-connect, so tracking ran. Compare
+            // realpaths: macOS lsof reports the resolved /private/tmp.
+            const tmpReal = fs.realpathSync("/tmp");
+            await waitFor(() => server._cwd === tmpReal, "cwd tracked to /tmp");
+            assert.equal(server._cwd, tmpReal);
+        } finally {
+            server.close();
+        }
     }
-});
+);
 
 test("processes cache expires at the shortest view TTL", async () => {
     let executions = 0;

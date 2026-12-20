@@ -24,6 +24,26 @@ test("compareUpdateStatus strips -pre from current before comparing", () => {
     assert.equal(compareUpdateStatus("2.2.8-pre", "v2.2.7"), "dev");
 });
 
+test("compareUpdateStatus compares core segments numerically, not concatenated", () => {
+    // Digit concatenation read 3.10.0 as 3100 > 400 and called
+    // the 4.0.0 release a dev build.
+    assert.equal(compareUpdateStatus("3.10.0", "v4.0.0"), "available");
+    assert.equal(compareUpdateStatus("4.0.0", "v3.10.0"), "dev");
+    assert.equal(compareUpdateStatus("3.10.0", "v3.9.9"), "dev");
+    assert.equal(compareUpdateStatus("3.9.9", "v3.10.0"), "available");
+    assert.equal(compareUpdateStatus("2.2", "v2.2.0"), "latest");
+});
+
+test("compareUpdateStatus follows semver prerelease precedence", () => {
+    assert.equal(compareUpdateStatus("4.0.0-pre", "v4.0.0"), "available");
+    assert.equal(compareUpdateStatus("4.0.0", "v4.0.0-pre"), "dev");
+    assert.equal(compareUpdateStatus("4.0.0-pre", "v4.0.0-pre"), "latest");
+    assert.equal(compareUpdateStatus("4.0.0-alpha.1", "v4.0.0-alpha.beta"), "available");
+    assert.equal(compareUpdateStatus("4.0.0-alpha.beta", "v4.0.0-beta"), "available");
+    assert.equal(compareUpdateStatus("4.0.0-beta.2", "v4.0.0-beta.11"), "available");
+    assert.equal(compareUpdateStatus("4.0.0+build1", "v4.0.0"), "latest");
+});
+
 test("validateSettings accepts the default settings shape", () => {
     validateSettings({
         shell: "bash",

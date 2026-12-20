@@ -1,11 +1,16 @@
-// pollWhileVisible clears its interval while hidden (no wakeups
-// on another workspace), restarts with one immediate run on
-// return, and clear() removes both timer and listener.
-// stopChartsWhenHidden's cleanup must detach its listener so
-// destroyed panels do not accumulate handlers.
-import { describe, expect, test } from "bun:test";
+// pollWhileVisible clears its interval while hidden, restarts with one immediate run on return, clear()
+// removes timer + listener; stopChartsWhenHidden cleanup detaches. Positive waits are condition waits;
+// negative ones keep their window via assertStays, where longer only strengthens the check.
+import { describe, test, after } from "node:test";
+import assert from "node:assert/strict";
+import { waitFor, assertStays } from "./waitFor.mjs";
 
 const listeners = new Map();
+const previousDocument = globalThis.document;
+after(() => {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+});
 globalThis.document = {
     hidden: false,
     addEventListener: (type, fn) => {
@@ -18,7 +23,6 @@ const setHidden = (hidden) => {
     document.hidden = hidden;
     for (const fn of [...(listeners.get("visibilitychange") ?? [])]) fn();
 };
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const { pollWhileVisible, stopChartsWhenHidden } = await import("../../src/lib/pollWhileVisible.ts");
 
@@ -26,37 +30,41 @@ describe("pollWhileVisible", () => {
     test("ticks while visible, stops while hidden, immediate run on return", async () => {
         let calls = 0;
         const handle = pollWhileVisible(() => calls++, 20);
-        await sleep(55);
-        const visibleCalls = calls;
-        expect(visibleCalls).toBeGreaterThanOrEqual(2);
+        try {
+            await waitFor(() => calls >= 2, "two ticks while visible");
+            const visibleCalls = calls;
 
-        setHidden(true);
-        await sleep(55);
-        expect(calls).toBe(visibleCalls);
+            setHidden(true);
+            await assertStays(() => calls === visibleCalls, "no tick while hidden", 60); // three intervals
 
-        setHidden(false);
-        expect(calls).toBe(visibleCalls + 1); // immediate run
-        await sleep(45);
-        expect(calls).toBeGreaterThan(visibleCalls + 1);
+            setHidden(false);
+            assert.equal(calls, visibleCalls + 1); // immediate run
+            await waitFor(() => calls > visibleCalls + 1, "tick after return");
 
-        handle.clear();
-        const afterClear = calls;
-        setHidden(true);
-        setHidden(false);
-        await sleep(45);
-        expect(calls).toBe(afterClear);
-        expect(listeners.get("visibilitychange").size).toBe(0);
+            handle.clear();
+            const afterClear = calls;
+            setHidden(true);
+            setHidden(false);
+            await assertStays(() => calls === afterClear, "no tick after clear", 60);
+            assert.equal(listeners.get("visibilitychange").size, 0);
+        } finally {
+            handle.clear();
+            document.hidden = false;
+        }
     });
 
     test("starting hidden does not tick until visible", async () => {
         document.hidden = true;
         let calls = 0;
         const handle = pollWhileVisible(() => calls++, 20);
-        await sleep(45);
-        expect(calls).toBe(0);
-        setHidden(false);
-        expect(calls).toBe(1);
-        handle.clear();
+        try {
+            await assertStays(() => calls === 0, "no tick while starting hidden", 60); // three intervals
+            setHidden(false);
+            assert.equal(calls, 1);
+        } finally {
+            handle.clear();
+            document.hidden = false;
+        }
     });
 });
 
@@ -65,13 +73,18 @@ describe("stopChartsWhenHidden", () => {
         const events = [];
         const chart = { stop: () => events.push("stop"), start: () => events.push("start") };
         const cleanup = stopChartsWhenHidden([chart]);
-        setHidden(true);
-        setHidden(false);
-        expect(events).toEqual(["stop", "start"]);
-        cleanup();
-        setHidden(true);
-        setHidden(false);
-        expect(events).toEqual(["stop", "start"]);
-        expect(listeners.get("visibilitychange").size).toBe(0);
+        try {
+            setHidden(true);
+            setHidden(false);
+            assert.deepEqual(events, ["stop", "start"]);
+            cleanup();
+            setHidden(true);
+            setHidden(false);
+            assert.deepEqual(events, ["stop", "start"]);
+            assert.equal(listeners.get("visibilitychange").size, 0);
+        } finally {
+            cleanup();
+            document.hidden = false;
+        }
     });
 });

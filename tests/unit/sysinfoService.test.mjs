@@ -1,12 +1,12 @@
+import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SysinfoService } from "../../src/main/sysinfo.ts";
 import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue } from "../../src/lib/siPollSchedule.ts";
+import { waitFor, assertStays } from "./waitFor.mjs";
 
-// SysinfoService (Bun Worker port of _multithread): cache/dedupe,
-// processes views, poller diff-push, schema boundary. Worker
-// dispatch is replaced via the execute seam; one smoke test uses
-// the real worker + systeminformation when it is installed.
+// SysinfoService: cache/dedupe, processes views, poller diff-push, schema boundary. Worker dispatch is
+// replaced via the execute seam; one smoke test uses the real worker + systeminformation if installed.
 
 function fakeService(execute, pushes = []) {
     return new SysinfoService((channel, payload) => pushes.push({ channel, payload }), { execute });
@@ -73,8 +73,12 @@ test("processes views derive from one processes() execution, top-25 trimmed", as
 test("poller pushes changed values once, diff-gated, exact payload shape", async () => {
     const pushes = [];
     let load = 1;
+    let loadExecutions = 0;
     const svc = fakeService(async (type) => {
-        if (type === "currentLoad") return { currentLoad: load };
+        if (type === "currentLoad") {
+            loadExecutions++;
+            return { currentLoad: load };
+        }
         if (type === "processes") return { all: 0, list: [] };
         if (type === "networkStats") return [{ iface: "eth0" }];
         return {};
@@ -82,7 +86,10 @@ test("poller pushes changed values once, diff-gated, exact payload shape", async
     svc.subscribe();
     svc.setActive(true);
     svc.setIface("eth0");
-    await new Promise((r) => setTimeout(r, 400));
+    await waitFor(() => {
+        const keys = pushes.flatMap((push) => Object.keys(push.payload));
+        return keys.includes("currentLoad") && keys.includes("networkStats:eth0") && keys.includes("processesCount");
+    }, "first poll pushes");
     assert.ok(pushes.length >= 1);
     for (const { channel } of pushes) assert.equal(channel, "edex:sysinfo:update");
     const first = Object.assign({}, ...pushes.map((p) => p.payload));
@@ -90,17 +97,77 @@ test("poller pushes changed values once, diff-gated, exact payload shape", async
     assert.deepEqual(first["networkStats:eth0"], { value: [{ iface: "eth0" }], intervalMs: 1000 });
     assert.deepEqual(first.processesCount, { value: { all: 0 }, intervalMs: 2000 });
 
-    // Unchanged values are not re-pushed (heartbeat is 30s away).
+    // Unchanged values are not re-pushed (heartbeat is 30s away):
+    // wait for the next 1s tick to actually run, then confirm no
+    // currentLoad push followed it.
     const before = pushes.length;
-    await new Promise((r) => setTimeout(r, 1100));
+    const executionsBefore = loadExecutions;
+    await waitFor(() => loadExecutions > executionsBefore, "next currentLoad tick ran", 5000);
+    await assertStays(
+        () => !pushes.slice(before).some((push) => "currentLoad" in push.payload),
+        "unchanged currentLoad not re-pushed",
+        200
+    );
     const repushed = pushes.slice(before).flatMap((p) => Object.keys(p.payload));
     assert.ok(!repushed.includes("currentLoad"), `unchanged currentLoad re-pushed: ${repushed}`);
 
     // A changed value pushes again on its interval.
     load = 2;
-    await new Promise((r) => setTimeout(r, 1600));
+    await waitFor(
+        () => pushes.slice(before).some((push) => push.payload.currentLoad?.value.currentLoad === 2),
+        "changed currentLoad pushed",
+        5000
+    );
     const later = Object.assign({}, ...pushes.slice(before).map((p) => p.payload));
     assert.deepEqual(later.currentLoad, { value: { currentLoad: 2 }, intervalMs: 1000 });
+    svc.dispose();
+});
+
+test("poller timer wakes at next due entry, not on a 250ms interval", async () => {
+    const loadRunsAt = [];
+    const svc = fakeService(async (type) => {
+        if (type === "currentLoad") loadRunsAt.push(Date.now());
+        if (type === "processes") return { all: 0, list: [] };
+        return {};
+    });
+    svc.subscribe();
+    svc.setActive(true);
+    await waitFor(() => loadRunsAt.length >= 1 && svc.poller.timer, "first tick done, poll timer scheduled");
+    // Cadence is the 1s wall-second grid, not a 250ms interval:
+    // the gap between grid-aligned runs is ~1s (a 250ms poll
+    // would show ~250ms gaps; no re-arm would time out here).
+    await waitFor(() => loadRunsAt.length >= 3, "currentLoad keeps polling", 5000);
+    const gap = loadRunsAt[2] - loadRunsAt[1];
+    assert.ok(gap >= 600 && gap <= 1600, `currentLoad grid gap ${gap}ms`);
+    svc.setActive(false);
+    assert.equal(svc.poller.timer, null);
+    svc.dispose();
+});
+
+test("poller timer has a minimum delay when entries are overdue", async () => {
+    let loadExecutions = 0;
+    const svc = fakeService(async (type) => {
+        if (type === "currentLoad") loadExecutions++;
+        if (type === "processes") return { all: 0, list: [] };
+        return {};
+    });
+    svc.subscribe();
+    svc.setActive(true);
+    await waitFor(
+        () => loadExecutions >= 1 && !svc.poller.ticking && svc.poller.timer,
+        "first tick done, poll timer scheduled"
+    );
+    // Simulate an overrun tick: every entry long overdue, so the
+    // computed delay is negative and only the 100ms floor keeps
+    // the next tick from chaining immediately.
+    for (const entry of SI_POLL_SCHEDULE) svc.poller.lastRunAt.set(entry.type, Date.now() - 60000);
+    svc.schedulePollTimer();
+    assert.ok(svc.poller.timer, "poll timer scheduled");
+    // lastRunAt is the tick marker (executions may cache-hit).
+    const before = svc.poller.lastRunAt.get("currentLoad");
+    await assertStays(() => svc.poller.lastRunAt.get("currentLoad") === before, "overdue tick delayed by floor", 50);
+    await waitFor(() => svc.poller.lastRunAt.get("currentLoad") !== before, "overdue tick eventually runs", 5000);
+    svc.setActive(false);
     svc.dispose();
 });
 
@@ -119,7 +186,7 @@ test("real worker smoke: call('cpu') via Bun Worker", async (t) => {
     try {
         // Resolve as src/main/sysinfo.ts would (src/node_modules or
         // root node_modules, wherever the bundle puts the dep).
-        Bun.resolveSync("systeminformation", new URL("../../src/main/", import.meta.url).pathname);
+        Bun.resolveSync("systeminformation", fileURLToPath(new URL("../../src/main/", import.meta.url)));
     } catch {
         t.skip("systeminformation not installed");
         return;

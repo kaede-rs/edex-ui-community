@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
-const { MAX_SHORTCUTS, DEFAULT_SHORTCUTS } = require("../../src/lib/shortcutsPolicy.ts");
-const { registerShortcuts } = require("../../src/bridge/shortcuts.ts");
-const { registerSettings } = require("../../src/bridge/settings.ts");
+const { MAX_SHORTCUTS, DEFAULT_SHORTCUTS, darwinCmdTrigger } = require("../../src/lib/shortcutsPolicy.ts");
+const { registerShortcutsBridge } = require("../../src/bridge/shortcuts.ts");
+const { registerSettingsBridge } = require("../../src/bridge/settings.ts");
 const { dispatchInvoke, resetRPCRegistry } = require("../../src/main/rpcRegistry.ts");
 
 test("default shortcuts fit under the registration cap with headroom", () => {
@@ -49,7 +49,7 @@ function fakeCtx(onDisk, warnings) {
         readSettingsSync: () => ({}),
         validateSettingsSemantics: async () => {},
         writeFileAtomicSync: () => {},
-        confirmInMain: async () => true,
+        confirmInMain: async () => ({ allowed: true }),
         reject: (message) => {
             throw new Error(message);
         },
@@ -64,7 +64,7 @@ function fakeCtx(onDisk, warnings) {
 test("registerAll truncates over-cap lists instead of rejecting, warns once", async () => {
     const list = appShortcuts(MAX_SHORTCUTS + 1);
     const warnings = [];
-    registerShortcuts(fakeCtx(list, warnings));
+    registerShortcutsBridge(fakeCtx(list, warnings));
     const registerAll = (shortcuts) => dispatchInvoke({ ns: "shortcuts", method: "registerAll", args: [shortcuts] });
 
     const first = await registerAll(list);
@@ -81,10 +81,14 @@ test("registerAll truncates over-cap lists instead of rejecting, warns once", as
 
 test("registerAll at the cap does not warn; non-array still rejects", async () => {
     const warnings = [];
-    registerShortcuts(fakeCtx([], warnings));
+    // On disk already (the real at-cap flow): a renderer-invented
+    // set this large cannot be shown in full in one confirmation
+    // dialog and is refused instead of hidden behind a cap.
+    const list = appShortcuts(MAX_SHORTCUTS);
+    registerShortcutsBridge(fakeCtx(list, warnings));
     const registerAll = (shortcuts) => dispatchInvoke({ ns: "shortcuts", method: "registerAll", args: [shortcuts] });
 
-    const atCap = await registerAll(appShortcuts(MAX_SHORTCUTS));
+    const atCap = await registerAll(list);
     assert.equal(atCap.registered.length, MAX_SHORTCUTS);
     assert.equal(warnings.length, 0);
     await assert.rejects(() => registerAll("nope"), /shortcuts must be an array/);
@@ -93,7 +97,7 @@ test("registerAll at the cap does not warn; non-array still rejects", async () =
 test("getShortcuts truncates over-cap lists, warns once", async () => {
     const list = appShortcuts(MAX_SHORTCUTS + 5);
     const warnings = [];
-    registerSettings(fakeCtx(list, warnings));
+    registerSettingsBridge(fakeCtx(list, warnings));
     const getShortcuts = () => dispatchInvoke({ ns: "settings", method: "getShortcuts", args: [] });
 
     const first = await getShortcuts();
@@ -102,4 +106,88 @@ test("getShortcuts truncates over-cap lists, warns once", async () => {
     assert.equal(first.at(-1), list[MAX_SHORTCUTS - 1]);
     assert.equal((await getShortcuts()).length, MAX_SHORTCUTS);
     assert.equal(warnings.length, 1);
+});
+
+test("darwinCmdTrigger: Cmd twin only on darwin, only for plain Ctrl triggers", () => {
+    assert.equal(darwinCmdTrigger("Ctrl+Shift+C", "darwin"), "Cmd+Shift+C");
+    // System-reserved Cmd combos get no twin: Cmd+Tab app
+    // switcher (incl. the default NEXT_TAB/PREVIOUS_TAB
+    // triggers), Cmd+Space Spotlight, Cmd+` window cycling.
+    assert.equal(darwinCmdTrigger("ctrl+tab", "darwin"), null);
+    assert.equal(darwinCmdTrigger("Ctrl+Tab", "darwin"), null);
+    assert.equal(darwinCmdTrigger("Ctrl+Shift+Tab", "darwin"), null);
+    assert.equal(darwinCmdTrigger("Ctrl+Space", "darwin"), null);
+    assert.equal(darwinCmdTrigger("Ctrl+`", "darwin"), null);
+    assert.equal(darwinCmdTrigger("Ctrl+Shift+`", "darwin"), null);
+    // Extra modifiers are a different combo the system does not
+    // reserve, so those still twin.
+    assert.equal(darwinCmdTrigger("Ctrl+Alt+Tab", "darwin"), "Cmd+Alt+Tab");
+    assert.equal(darwinCmdTrigger("Ctrl+Shift+Space", "darwin"), "Cmd+Shift+Space");
+    assert.equal(darwinCmdTrigger("Ctrl+Shift+C", "linux"), null);
+    assert.equal(darwinCmdTrigger("Ctrl+Shift+C", "win32"), null);
+    assert.equal(darwinCmdTrigger("Alt+F4", "darwin"), null);
+    assert.equal(darwinCmdTrigger("Cmd+Shift+C", "darwin"), null);
+    assert.equal(darwinCmdTrigger("Ctrl+Cmd+C", "darwin"), null);
+    assert.equal(darwinCmdTrigger("Ctrl", "darwin"), null);
+});
+
+test("registerAll on darwin adds Cmd twins; user claims and failures ride the same lists", async () => {
+    const warnings = [];
+    const ctx = fakeCtx([], warnings);
+    ctx.platform = "darwin";
+    // Cmd+Shift+V is taken at the OS level: its twin must land
+    // in failed, not vanish or throw.
+    ctx.registerGlobalShortcut = (trigger) => trigger !== "Cmd+Shift+V";
+    registerShortcutsBridge(ctx);
+    const registerAll = (shortcuts) => dispatchInvoke({ ns: "shortcuts", method: "registerAll", args: [shortcuts] });
+    const list = [
+        { type: "app", trigger: "Ctrl+Shift+C", action: "COPY", enabled: true },
+        { type: "app", trigger: "Ctrl+Shift+V", action: "PASTE", enabled: true },
+        // User already claims Cmd+Shift+F (for another action):
+        // no twin is added over their entry.
+        { type: "app", trigger: "Ctrl+Shift+F", action: "FUZZY_SEARCH", enabled: true },
+        { type: "app", trigger: "Cmd+Shift+F", action: "SETTINGS", enabled: true },
+        // Disabled entries get no twin; shell entries neither.
+        { type: "app", trigger: "Ctrl+Shift+P", action: "KB_PASSMODE", enabled: false },
+        { type: "shell", trigger: "Ctrl+Shift+Alt+Space", action: "neofetch", linebreak: true, enabled: true },
+        // TAB_X twins expand per tab.
+        { type: "app", trigger: "Ctrl+X", action: "TAB_X", enabled: true },
+    ];
+    const { registered, failed } = await registerAll(list);
+    assert.deepEqual(registered, [
+        "Ctrl+Shift+C",
+        "Cmd+Shift+C",
+        "Ctrl+Shift+V",
+        "Ctrl+Shift+F",
+        "Cmd+Shift+F",
+        "Ctrl+Shift+Alt+Space",
+        "Ctrl+1",
+        "Cmd+1",
+        "Ctrl+2",
+        "Cmd+2",
+        "Ctrl+3",
+        "Cmd+3",
+        "Ctrl+4",
+        "Cmd+4",
+        "Ctrl+5",
+        "Cmd+5",
+    ]);
+    assert.deepEqual(failed, ["Cmd+Shift+V"]);
+});
+
+test("registerAll off darwin registers exactly the user list, no Cmd twins", async () => {
+    for (const platform of ["linux", "win32"]) {
+        const warnings = [];
+        const ctx = fakeCtx([], warnings);
+        ctx.platform = platform;
+        registerShortcutsBridge(ctx);
+        const registerAll = (shortcuts) =>
+            dispatchInvoke({ ns: "shortcuts", method: "registerAll", args: [shortcuts] });
+        const { registered, failed } = await registerAll(DEFAULT_SHORTCUTS);
+        assert.ok(
+            registered.every((trigger) => !trigger.startsWith("Cmd+")),
+            platform
+        );
+        assert.deepEqual(failed, [], platform);
+    }
 });

@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { quoteShellArg } from "../../src/lib/shellQuote.ts";
 import { generateTerminalToken, isAuthorizedTerminalClient, isLoopbackAddress } from "../../src/lib/terminalAuth.ts";
@@ -10,6 +9,7 @@ import { assertPayload } from "../../src/lib/ipcGuard.ts";
 import { validateSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
 import { normalizeEnv, normalizeShellArgs } from "../../src/lib/settingsNormalize.ts";
 import { validateSettings } from "../../src/lib/settingsSchema.ts";
+import { makeTree as makeHomeTree } from "./fsHelpers.mjs";
 
 // Security regression tests: terminal socket auth, shell
 // quoting, filesystem capabilities, IPC payload caps, sysinfo
@@ -68,19 +68,15 @@ test("shell quoting doubles single quotes for PowerShell", () => {
     assert.equal(quoteShellArg("$(evil)", "win32"), "'$(evil)'");
 });
 
-function makeTree() {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-caps-"));
-    const home = path.join(base, "home");
-    const outside = path.join(base, "outside");
-    fs.mkdirSync(path.join(home, "sub"), { recursive: true });
-    fs.mkdirSync(outside, { recursive: true });
-    fs.writeFileSync(path.join(home, "note.txt"), "hello");
-    fs.writeFileSync(path.join(home, "sub", "inner.txt"), "inner");
-    fs.writeFileSync(path.join(outside, "secret.txt"), "secret");
-    fs.symlinkSync(path.join(outside, "secret.txt"), path.join(home, "link.txt"));
-    fs.symlinkSync(outside, path.join(home, "linkdir"));
-    return { base, home, outside };
-}
+const makeTree = () =>
+    makeHomeTree("edex-caps-", {
+        outside: true,
+        files: { "home/note.txt": "hello", "home/sub/inner.txt": "inner", "outside/secret.txt": "secret" },
+        links: [
+            ["outside/secret.txt", "home/link.txt", "file"],
+            ["outside", "home/linkdir", "dir"],
+        ],
+    });
 
 test("fs capabilities: listing a seed root grants its entries for read", () => {
     const { home } = makeTree();
@@ -107,24 +103,28 @@ test("fs capabilities: arbitrary paths outside granted roots are denied", () => 
     assert.equal(caps.canWrite(path.join(home, "note.txt")), false);
 });
 
-test("fs capabilities: symlink escape is denied, in-root symlink reads exact target", () => {
-    const { home, outside } = makeTree();
-    const caps = new FsCapabilities({ seedRoots: [home] });
-    caps.recordListing(home, [{ path: path.join(home, "link.txt"), isFile: true }], true);
-    // link.txt resolves outside every granted root, so
-    // listing it grants nothing (escape via terminal cd / confirmed
-    // mount grant instead).
-    assert.equal(caps.canRead(path.join(home, "link.txt")), false);
-    assert.equal(caps.canRead(path.join(outside, "secret.txt")), false);
-    // A symlink to a file inside the root reads only the exact
-    // displayed target; swapping it after listing is denied.
-    fs.symlinkSync(path.join(home, "note.txt"), path.join(home, "inner-link.txt"));
-    caps.recordListing(home, [{ path: path.join(home, "inner-link.txt"), isFile: true }], true);
-    assert.equal(caps.canRead(path.join(home, "inner-link.txt")), true);
-    fs.unlinkSync(path.join(home, "inner-link.txt"));
-    fs.symlinkSync(path.join(home, "sub", "inner.txt"), path.join(home, "inner-link.txt"));
-    assert.equal(caps.canRead(path.join(home, "inner-link.txt")), false);
-});
+test(
+    "fs capabilities: symlink escape is denied, in-root symlink reads exact target",
+    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege" : false },
+    () => {
+        const { home, outside } = makeTree();
+        const caps = new FsCapabilities({ seedRoots: [home] });
+        caps.recordListing(home, [{ path: path.join(home, "link.txt"), isFile: true }], true);
+        // link.txt resolves outside every granted root, so
+        // listing it grants nothing (escape via terminal cd / confirmed
+        // mount grant instead).
+        assert.equal(caps.canRead(path.join(home, "link.txt")), false);
+        assert.equal(caps.canRead(path.join(outside, "secret.txt")), false);
+        // A symlink to a file inside the root reads only the exact
+        // displayed target; swapping it after listing is denied.
+        fs.symlinkSync(path.join(home, "note.txt"), path.join(home, "inner-link.txt"), "file");
+        caps.recordListing(home, [{ path: path.join(home, "inner-link.txt"), isFile: true }], true);
+        assert.equal(caps.canRead(path.join(home, "inner-link.txt")), true);
+        fs.unlinkSync(path.join(home, "inner-link.txt"));
+        fs.symlinkSync(path.join(home, "sub", "inner.txt"), path.join(home, "inner-link.txt"), "file");
+        assert.equal(caps.canRead(path.join(home, "inner-link.txt")), false);
+    }
+);
 
 test("fs capabilities: write only to a file previously read as text", () => {
     const { home } = makeTree();
@@ -153,7 +153,10 @@ test("fs capabilities: ancestors may be listed but are not granted as roots", ()
 
 test("ipc payload caps reject oversized strings, arrays and nesting", () => {
     assert.throws(() => assertPayload(["x".repeat(11 * 1024 * 1024)]), /too large/);
-    assert.throws(() => assertPayload([new Array(10001).fill(0)]), /array too large/);
+    // Array cap is 20000 so a full listDir listing's names can go
+    // back to matchIcons in one call (see ipcGuard).
+    assertPayload([new Array(20000).fill(0)]);
+    assert.throws(() => assertPayload([new Array(20001).fill(0)]), /array too large/);
     const deep = {};
     let cursor = deep;
     for (let i = 0; i < 12; i++) {
@@ -192,6 +195,26 @@ test("normalizeEnv handles object, JSON string and empty forms; rejects bad keys
     assert.throws(() => normalizeEnv("[object Object]"), /JSON object/);
     assert.throws(() => normalizeEnv({ "BAD-KEY": "x" }), /not a valid environment variable name/);
     assert.throws(() => normalizeEnv({ "1FOO": "x" }), /not a valid environment variable name/);
+});
+
+test("normalizeEnv drops denylisted keys with a warning, keeps the rest (settings migration)", () => {
+    // An existing settings file carrying a now-denylisted key
+    // (PATH/HOME were settable in older builds) must not lose
+    // its whole env: only the denied keys go, each warned.
+    const dropped = [];
+    const collect = (key) => dropped.push(key);
+    assert.deepEqual(normalizeEnv({ PATH: "/evil", FOO: "bar", home: "/evil", BAR: "baz" }, collect), {
+        FOO: "bar",
+        BAR: "baz",
+    });
+    assert.deepEqual(dropped, ["PATH", "home"]);
+    // JSON-string form (the settings editor shape) behaves the same.
+    dropped.length = 0;
+    assert.deepEqual(normalizeEnv('{"LD_PRELOAD":"/evil.so","FOO":"bar"}', collect), { FOO: "bar" });
+    assert.deepEqual(dropped, ["LD_PRELOAD"]);
+    // Non-denylist violations still reject the whole env.
+    assert.throws(() => normalizeEnv({ PATH: "/evil", "BAD-KEY": "x" }, collect), /not a valid/);
+    assert.throws(() => normalizeEnv({ PATH: "/evil", FOO: 42 }, collect), /must be a string/);
 });
 
 test("validateSettings enforces semantic ranges", () => {

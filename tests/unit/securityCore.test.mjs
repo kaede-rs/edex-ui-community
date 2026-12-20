@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { tmpDir } from "./fsHelpers.mjs";
 
 const require = createRequire(import.meta.url);
 const { openPathVerdict } = require("../../src/lib/openPathPolicy.ts");
@@ -101,7 +101,7 @@ test("openPath: executable bit refused on POSIX even when allowlisted", () => {
 const { FsCapabilities } = require("../../src/lib/fsCapabilities.ts");
 
 function makeUserData() {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-caps13-"));
+    const base = tmpDir("edex-caps13-");
     const userData = path.join(base, "userData");
     const themes = path.join(userData, "themes");
     const keyboards = path.join(userData, "keyboards");
@@ -172,7 +172,7 @@ test("protectedDirs prompt on mac/win-shaped userData (no .config segment)", () 
 });
 
 test("cwd grant cap: only current + 4 recent kept, browsed/seed unaffected", () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-cwd13-"));
+    const base = tmpDir("edex-cwd13-");
     const seed = path.join(base, "seed");
     fs.mkdirSync(seed);
     const dirs = [];
@@ -227,7 +227,7 @@ test("sensitive additions: envrc/yarnrc/tfvars/tfstate/kdbx/browser profiles", (
 });
 
 test("write inode pinning: replaced file denied, normal + save-after-delete ok", () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-ino13-"));
+    const base = tmpDir("edex-ino13-");
     const note = path.join(base, "note.txt");
     fs.writeFileSync(note, "hello");
     const caps = new FsCapabilities({ seedRoots: [base] });
@@ -249,7 +249,7 @@ test("write inode pinning: replaced file denied, normal + save-after-delete ok",
 });
 
 test("save-after-delete denied when the root was revoked", () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-ino13b-"));
+    const base = tmpDir("edex-ino13b-");
     const dirs = [];
     for (let i = 0; i < 6; i++) {
         const dir = path.join(base, `d${i}`);
@@ -288,27 +288,39 @@ test("confirmQueue: serializes dialogs, one at a time in order", async () => {
     assert.equal(await b, false);
 });
 
-test("confirmQueue: identical pending requests coalesce", async () => {
+test("confirmQueue: pending requests coalesce only for the same contentKey", async () => {
     let calls = 0;
-    let resolveDialog;
+    const resolvers = [];
     const queue = new ConfirmQueue(() => {
         calls++;
-        return new Promise((resolve) => {
-            resolveDialog = resolve;
-        });
+        return new Promise((resolve) => resolvers.push(resolve));
     });
-    const first = queue.confirm("Write?", "/x/.bashrc");
-    const second = queue.confirm("Write?", "/x/.bashrc");
-    const other = queue.confirm("Write?", "/x/.zshrc");
+    // Same title+detail, different content (two saves to one
+    // path): one Allow must not approve both.
+    const first = queue.confirm("Write?", "/x/.bashrc", "hash-a");
+    const second = queue.confirm("Write?", "/x/.bashrc", "hash-b");
+    // Truly the same operation coalesces onto the first dialog.
+    const dupe = queue.confirm("Write?", "/x/.bashrc", "hash-a");
+    // No contentKey: never coalesces, even with identical detail.
+    const unkeyed = queue.confirm("Write?", "/x/.bashrc");
+    const unkeyed2 = queue.confirm("Write?", "/x/.bashrc");
     await new Promise((resolve) => setImmediate(resolve));
     assert.equal(calls, 1);
-    resolveDialog(true);
+    resolvers[0](true);
     assert.equal(await first, true);
-    assert.equal(await second, true);
+    assert.equal(await dupe, true);
     await new Promise((resolve) => setImmediate(resolve));
-    assert.equal(calls, 2); // different detail: its own dialog
-    resolveDialog(true);
-    assert.equal(await other, true);
+    assert.equal(calls, 2); // different content: its own dialog
+    resolvers[1](false);
+    assert.equal(await second, false);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 3);
+    resolvers[2](true);
+    assert.equal(await unkeyed, true);
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(calls, 4);
+    resolvers[3](true);
+    assert.equal(await unkeyed2, true);
 });
 
 test("confirmQueue: identical request after Cancel auto-cancels during cooldown", async () => {
@@ -379,7 +391,7 @@ test("confirmQueue: global pending cap and rate limit auto-cancel excess", async
 });
 
 const { displayOnlyEntries } = require("../../src/lib/fsCapabilities.ts");
-const { registerAssets } = require("../../src/bridge/assets.ts");
+const { registerAssetsBridge } = require("../../src/bridge/assets.ts");
 const { dispatchInvoke, resetRPCRegistry } = require("../../src/main/rpcRegistry.ts");
 
 test("displayOnlyEntries: exact keys, no size/mtime metadata", () => {
@@ -395,14 +407,10 @@ test("displayOnlyEntries: exact keys, no size/mtime metadata", () => {
             mtimeMs: 123,
         },
     ]);
-    assert.deepEqual(Object.keys(entry).sort(), [
-        "isDirectory",
-        "isFile",
-        "isSymbolicLink",
-        "name",
-        "path",
-        "targetIsDirectory",
-    ]);
+    // No path either: direct-child entries rebuild dirpath + name
+    // in the renderer, so the wire form drops the duplicated prefix.
+    assert.deepEqual(Object.keys(entry).sort(), ["kind", "name"]);
+    assert.equal(entry.kind, 1);
 });
 
 test("getIcons: returns only the requested subset, no whole-object channel", async () => {
@@ -412,7 +420,7 @@ test("getIcons: returns only the requested subset, no whole-object channel", asy
         python: { width: 24, height: 24, svg: "<path/>" },
     };
     resetRPCRegistry();
-    registerAssets({
+    registerAssetsBridge({
         paths: { themesDir: "/nonexistent", kblayoutsDir: "/nonexistent", assetsDir: "/nonexistent" },
         mirrorReady: Promise.resolve(),
         requireName: (value) => value,
@@ -448,17 +456,17 @@ test("filesystem fixed icon names all exist in file-icons.json", () => {
     for (const name of names) assert.ok(Object.hasOwn(allIcons, name), name);
 });
 
-const { registerFs } = require("../../src/bridge/fs.ts");
+const { registerFsBridge } = require("../../src/bridge/fs.ts");
 
 function fsBridge(caps) {
     resetRPCRegistry();
-    registerFs({
+    registerFsBridge({
         fsCaps: caps,
         requireAbsolutePath: (value) => value,
         reject: (message) => {
             throw new Error(message);
         },
-        confirmInMain: async () => true,
+        confirmInMain: async () => ({ allowed: true }),
         log: { warn: () => {} },
         win: null,
         pushToRenderer: () => false,
@@ -472,7 +480,7 @@ function fsBridge(caps) {
 }
 
 test("writeFile bridge: atomic rename save preserves mode, hardlink/symlink keep inode semantics", async () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-write13b-"));
+    const base = tmpDir("edex-write13b-");
     const caps = new FsCapabilities({ seedRoots: [base] });
     const writeFile = fsBridge(caps).get("edex:fs:writeFile");
 
@@ -485,7 +493,7 @@ test("writeFile bridge: atomic rename save preserves mode, hardlink/symlink keep
     await writeFile(null, note, "new content");
     assert.equal(fs.readFileSync(note, "utf-8"), "new content");
     assert.notEqual(fs.statSync(note).ino, inoBefore);
-    assert.equal(fs.statSync(note).mode & 0o777, 0o640);
+    if (process.platform !== "win32") assert.equal(fs.statSync(note).mode & 0o777, 0o640);
     assert.deepEqual(fs.readdirSync(base), ["note.txt"]);
     await writeFile(null, note, "again");
     assert.equal(fs.readFileSync(note, "utf-8"), "again");
@@ -504,14 +512,17 @@ test("writeFile bridge: atomic rename save preserves mode, hardlink/symlink keep
 
     // Symlink: rename would replace the link itself; the save must
     // write through to the target and leave the link a link.
-    const target = path.join(base, "target.txt");
-    const link = path.join(base, "link.txt");
-    fs.writeFileSync(target, "target old");
-    fs.symlinkSync(target, link);
-    caps.recordRead(link);
-    await writeFile(null, link, "target new");
-    assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
-    assert.equal(fs.readFileSync(target, "utf-8"), "target new");
+    // (Skipped on Windows: symlink creation needs privilege.)
+    if (process.platform !== "win32") {
+        const target = path.join(base, "target.txt");
+        const link = path.join(base, "link.txt");
+        fs.writeFileSync(target, "target old");
+        fs.symlinkSync(target, link, "file");
+        caps.recordRead(link);
+        await writeFile(null, link, "target new");
+        assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+        assert.equal(fs.readFileSync(target, "utf-8"), "target new");
+    }
 
     // Read-only directory, writable file: rename is impossible, so
     // the save falls back to the pinned handle write.
@@ -532,7 +543,7 @@ test("writeFile bridge: atomic rename save preserves mode, hardlink/symlink keep
 });
 
 test("writeFile bridge: handle write, swap denied, save-after-delete recreates", async () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-write13-"));
+    const base = tmpDir("edex-write13-");
     const note = path.join(base, "note.txt");
     fs.writeFileSync(note, "a much longer original content");
     const caps = new FsCapabilities({ seedRoots: [base] });

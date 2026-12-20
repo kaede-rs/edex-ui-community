@@ -23,6 +23,11 @@ test("extra tab onclose: identity guard, focus moves only for the visible tab", 
     assert.match(terminal, /function notifyClose\(e: unknown\): void \{\s*if \(closeNotified\) return;/);
 });
 
+test("createMainTerminal defers until xterm lands instead of mounting on undefined Terminal", () => {
+    const renderer = source("src/renderer/initUI.ts");
+    assert.match(renderer, /if \(typeof window\.Terminal !== "function"\) \{\s*prepareEarlyTerminal\(\);\s*return;/);
+});
+
 test("openSettings stub cannot recurse into itself", () => {
     const renderer = source("src/renderer/panels.ts");
     // The stub delegates to the real editor, never to window.openSettings.

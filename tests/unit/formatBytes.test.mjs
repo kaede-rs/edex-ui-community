@@ -2,10 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import formatBytes from "../../src/lib/formatBytes.ts";
 
-// formatBytes is a port of the pretty-bytes algorithm with default options
-// only; pin its output against the real package for a value sweep.
-// pretty-bytes 7 is ESM-only, so the reference is loaded by dynamic
-// import (require() would return the module namespace, not the function).
+// formatBytes ports pretty-bytes (default options); pin output against the real package over a sweep.
+// pretty-bytes 7 is ESM-only, so the reference loads by dynamic import, not require().
 const { default: prettyBytes } = await import("../../node_modules/pretty-bytes/index.js");
 
 const VALUES = [

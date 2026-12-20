@@ -1,7 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
 import { validateSettings } from "../../src/lib/settingsSchema.ts";
@@ -11,21 +9,17 @@ import {
     shellShortcutsNeedConfirmation,
 } from "../../src/lib/confirmPolicy.ts";
 import { isAuthorizedTerminalClient, generateTerminalToken } from "../../src/lib/terminalAuth.ts";
+import fs from "node:fs";
+import { makeTree as makeHomeTree, tmpDir } from "./fsHelpers.mjs";
 
 // Regressions: chained-listing capability escape,
 // sensitive-dir deny, mount grant, confirmation policy, env
 // denylist, settings validation holes, subprotocol token.
 
-function makeTree() {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-caps11-"));
-    const home = path.join(base, "home");
-    fs.mkdirSync(path.join(home, ".ssh"), { recursive: true });
-    fs.mkdirSync(path.join(base, "etc"), { recursive: true });
-    fs.writeFileSync(path.join(home, ".ssh", "id_rsa"), "key");
-    fs.writeFileSync(path.join(home, ".bashrc"), "rc");
-    fs.writeFileSync(path.join(base, "etc", "passwd"), "root:x");
-    return { base, home };
-}
+const makeTree = () =>
+    makeHomeTree("edex-caps-confirm-", {
+        files: { "home/.ssh/id_rsa": "key", "home/.bashrc": "rc", "etc/passwd": "root:x" },
+    });
 
 test("fs capabilities: ancestor listing cannot chain into sibling dirs/files", () => {
     const { base, home } = makeTree();
@@ -104,9 +98,21 @@ test("shell shortcut confirmation: on-disk set never prompts, additions do", () 
 });
 
 test("validateSettings: env denylist, audioVolume NaN, IPv6 pingAddr, port floor", () => {
-    assert.throws(() => validateSettings({ env: { LD_PRELOAD: "/tmp/x.so" } }), /not allowed/);
-    assert.throws(() => validateSettings({ env: { NODE_OPTIONS: "--require /tmp/x" } }), /not allowed/);
-    assert.throws(() => validateSettings({ env: { DYLD_INSERT_LIBRARIES: "/tmp/x" } }), /not allowed/);
+    // Denylisted env keys no longer reject the whole settings
+    // object: normalizeEnv drops just those keys with a warning
+    // (existing settings files keep their other env entries).
+    const warnings = [];
+    const originalWarn = console.warn;
+    console.warn = (...args) => warnings.push(args.join(" "));
+    try {
+        validateSettings({ env: { LD_PRELOAD: "/tmp/x.so", FOO: "bar" } });
+        validateSettings({ env: { NODE_OPTIONS: "--require /tmp/x" } });
+        validateSettings({ env: { DYLD_INSERT_LIBRARIES: "/tmp/x" } });
+    } finally {
+        console.warn = originalWarn;
+    }
+    assert.equal(warnings.length, 3);
+    assert.match(warnings[0], /LD_PRELOAD/);
     validateSettings({ env: { FOO: "bar" } });
     assert.throws(() => validateSettings({ audioVolume: NaN }), /audioVolume/);
     validateSettings({ pingAddr: "2606:4700:4700::1111" });
@@ -141,4 +147,32 @@ test("confirmation: GeoIP opt-in and MaxMind credential changes prompt, values h
     // No baseline: enabling GeoIP still prompts.
     assert.ok(settingsChangeConfirmation(null, { geoIpLookup: true }));
     assert.equal(settingsChangeConfirmation(null, { geoIpLookup: false }), null);
+});
+
+test("tmpDir: TMPDIR with a dot segment still yields a dot-free fixture path", () => {
+    // Capability checks treat any dot segment as hidden/sensitive;
+    // a TMPDIR like ~/workspace/.tmp-xxx must not poison fixtures.
+    const parent = tmpDir("edex-tmpdir-shape-");
+    const dotBase = path.join(parent, ".tmp-shape");
+    fs.mkdirSync(dotBase);
+    const saved = process.env.TMPDIR;
+    let dir;
+    try {
+        process.env.TMPDIR = dotBase;
+        dir = tmpDir("edex-dotfree-");
+    } finally {
+        if (saved === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = saved;
+    }
+    try {
+        assert.ok(!dir.split(path.sep).some((segment) => segment.length > 1 && segment.startsWith(".")), dir);
+        assert.ok(fs.statSync(dir).isDirectory());
+        // The granted-root shape the capability tests rely on.
+        const caps = new FsCapabilities({ seedRoots: [dir] });
+        assert.equal(caps.canList(dir).ok, true);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+        fs.rmSync(path.join(parent, "tmp-shape"), { recursive: true, force: true });
+        fs.rmSync(parent, { recursive: true, force: true });
+    }
 });

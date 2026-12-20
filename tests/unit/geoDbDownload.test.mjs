@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
+import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
 
 const require = createRequire(import.meta.url);
 const {
@@ -18,12 +18,9 @@ const {
     REFRESH_INTERVAL_MS,
 } = require("../../src/lib/geoDbDownload.ts");
 
-// The database is downloaded from MaxMind with the
-// user's own credentials (the fork never redistributes it), the
-// tarball sha256 is verified before the atomic rename, downloads
-// are capped while streaming, and the EULA lifecycle applies:
-// refresh at most daily, delete copies older than 30 days that
-// cannot refresh, unknown-age copies count as expired.
+// GeoIP db downloads from MaxMind with the user's own credentials (never redistributed): sha256 verified
+// before atomic rename, size-capped while streaming, EULA lifecycle (daily refresh, >30d unrefreshable and
+// unknown-age copies deleted/expired).
 
 function tarEntry(name, data, type = "0") {
     const header = Buffer.alloc(512);
@@ -44,9 +41,7 @@ const DB_BYTES = Buffer.from("fake-mmdb-contents".repeat(100));
 const CREDS = { accountId: "123456", licenseKey: "test-license-key" };
 const NOW = 1_800_000_000_000;
 
-function tmpDir() {
-    return fs.mkdtempSync(path.join(os.tmpdir(), "edex-geo-"));
-}
+const tmpDir = () => makeTmpDir("edex-geo-");
 
 function seedDb(dir, downloadedAt) {
     fs.writeFileSync(path.join(dir, "GeoLite2-City.mmdb"), DB_BYTES);

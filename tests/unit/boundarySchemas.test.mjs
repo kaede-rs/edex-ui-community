@@ -18,13 +18,8 @@ import {
     validateSysinfoCall,
 } from "../../src/lib/sysinfoSchema.ts";
 
-// Valibot boundary schemas and their throwing
-// compatibility exports (validateSettings/validateWindowState/
-// validateSysinfoCall, formerly lib/validateSettings.js and
-// lib/sysinfoPolicy.js): same verdicts, and for single-fault
-// inputs the same first error message the existing tests match on.
-// The case tables below pin those messages independently of the
-// implementation. Run with bun test (the schemas are TypeScript).
+// Valibot boundary schemas + throwing compat exports: same verdicts, and for single-fault inputs the same
+// first error message existing tests match on; case tables pin those messages independently.
 
 function thrownMessage(fn) {
     try {
@@ -43,6 +38,14 @@ const SETTINGS_CASES = [
     [{ termFontSize: 15, audio: true, audioVolume: 1.0, clockHours: 24, pingAddr: "1.1.1.1", port: 3000 }, true],
     [{ env: "", iface: false, monitor: 0, keepGeometry: true, username: "example" }, true],
     [{ env: { FOO: "bar" } }, true],
+    // Denylisted env keys are dropped with a warning by
+    // normalizeEnv, not a whole-settings rejection, so an
+    // existing settings file carrying one still validates.
+    [{ env: { LD_PRELOAD: "/tmp/x.so" } }, true],
+    [{ env: { NODE_OPTIONS: "--require /tmp/x" } }, true],
+    [{ env: { DYLD_INSERT_LIBRARIES: "/tmp/x" } }, true],
+    [{ env: { path: "/tmp" } }, true],
+    [{ env: { GIT_CONFIG_KEY_0: "core.sshCommand" } }, true],
     [{ env: '{"FOO":"bar"}' }, true],
     [{ env: null }, true],
     [{ env: undefined }, true],
@@ -97,11 +100,6 @@ const SETTINGS_CASES = [
     [{ iface: "eth 0" }, false],
     [{ iface: "x".repeat(65) }, false],
     [{ env: { FOO: 42 } }, false],
-    [{ env: { LD_PRELOAD: "/tmp/x.so" } }, false],
-    [{ env: { NODE_OPTIONS: "--require /tmp/x" } }, false],
-    [{ env: { DYLD_INSERT_LIBRARIES: "/tmp/x" } }, false],
-    [{ env: { path: "/tmp" } }, false],
-    [{ env: { GIT_CONFIG_KEY_0: "core.sshCommand" } }, false],
     [{ env: { "BAD-KEY": "x" } }, false],
     [{ env: "[object Object]" }, false],
     [{ env: 42 }, false],
@@ -122,6 +120,17 @@ const SETTINGS_CASES = [
 ];
 
 test("settingsSchema matches validateSettings verdicts and first messages", () => {
+    // The denylisted-env cases warn on drop; keep test output clean.
+    const originalWarn = console.warn;
+    console.warn = () => {};
+    try {
+        runSettingsCases();
+    } finally {
+        console.warn = originalWarn;
+    }
+});
+
+function runSettingsCases() {
     for (const [input, valid] of SETTINGS_CASES) {
         const legacyMessage = thrownMessage(() => validateSettings(input));
         assert.equal(legacyMessage === null, valid, `legacy verdict for ${JSON.stringify(input)}`);
@@ -131,7 +140,7 @@ test("settingsSchema matches validateSettings verdicts and first messages", () =
             assert.equal(result.issues[0].message, legacyMessage, `message for ${JSON.stringify(input)}`);
         }
     }
-});
+}
 
 test("settingsSchema covers all 32 settings keys", () => {
     assert.equal(Object.keys(settingSchemas).length, 32);

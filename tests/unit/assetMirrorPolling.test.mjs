@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { mirrorAssetsAsync, mirrorDecision } from "../../src/lib/assetMirror.ts";
+import { tmpDir } from "./fsHelpers.mjs";
 
 // Regressions: async asset mirror (boot path), aggregated
 // sysinfo polling, filesystem row diff.
@@ -18,7 +18,7 @@ test("mirrorDecision: copy missing/bundle-updated, preserve user edits, skip ide
 });
 
 test("mirrorAssetsAsync matches sync semantics: fresh copy, user edit preserved, bundle update applied", async () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-mirror12b-"));
+    const base = tmpDir("edex-mirror12b-");
     const src = path.join(base, "src");
     const dest = path.join(base, "dest");
     fs.mkdirSync(src);
@@ -50,11 +50,11 @@ test("si poll schedule: chart data 1s, slow panels lengthened, cpu bounded", () 
     assert.equal(byType.get("mem"), 2000);
     assert.equal(byType.get("battery"), 15000);
     assert.equal(byType.get("cpu"), 3600000);
-    assert.equal(byType.get("cpuTemperature"), 5000);
-    // Effective executions/s: schedule rate minus main-cache hits
-    // (networkInterfaces 30s TTL, system/chassis/cpu ~static).
-    // Old panel-driven rate measured ~4.5 exec/s + ~6 invokes/s;
-    // the invoke collapse is the big win, exec drops modestly.
+    assert.equal(byType.get("system"), 3600000);
+    assert.equal(byType.get("chassis"), 3600000);
+    assert.equal(byType.get("cpuTemperature"), 10000);
+    // Effective executions/s: schedule rate minus main-cache hits (networkInterfaces 30s TTL, static types).
+    // Old panel-driven rate was ~4.5 exec/s + ~6 invokes/s; the invoke collapse is the big win.
     const cacheHitTypes = new Set(["networkInterfaces", "system", "chassis", "cpu"]);
     const execPerSec = SI_POLL_SCHEDULE.filter((e) => !cacheHitTypes.has(e.type)).reduce(
         (sum, e) => sum + 1000 / e.intervalMs,
@@ -96,26 +96,43 @@ test("sysinfo policy allows processesAggTop view, still rejects unknown", () => 
 
 import { planRowDiff } from "../../src/lib/fsRowDiff.ts";
 
-test("planRowDiff: reuse unchanged, create new, changed on signature, remove vanished", () => {
+test("planRowDiff: reuse unchanged, create new, changed on signature, remove vanished", async () => {
     const prev = new Map([
         ["open-file:/a.txt", "sig-a"],
         ["open-file:/b.txt", "sig-b"],
         ["cd-dir:/gone", "sig-g"],
     ]);
-    const plan = planRowDiff(prev, [
+    const plan = await planRowDiff(prev, [
         { key: "open-file:/a.txt", html: "sig-a" },
         { key: "open-file:/b.txt", html: "sig-b2" },
         { key: "open-file:/c.txt", html: "sig-c" },
     ]);
-    assert.deepEqual(plan.reuse, ["open-file:/a.txt"]);
+    assert.ok(plan.nextKeys.has("open-file:/a.txt"), "nextKeys carries every next key for the caller prune");
+    assert.equal(plan.nextKeys.size, 3);
     assert.deepEqual(plan.changed, ["open-file:/b.txt"]);
     assert.deepEqual(plan.create, ["open-file:/c.txt"]);
     assert.deepEqual(plan.remove, ["cd-dir:/gone"]);
-    const identical = planRowDiff(
+    const identical = await planRowDiff(
         prev,
         [...prev].map(([key, html]) => ({ key, html }))
     );
     assert.deepEqual(identical.create, []);
     assert.deepEqual(identical.changed, []);
     assert.deepEqual(identical.remove, []);
+});
+
+test("planRowDiff: sliced plan yields and aborts null when superseded", async () => {
+    const prev = new Map(Array.from({ length: 5000 }, (_, i) => [`k${i}`, "sig"]));
+    const next = Array.from({ length: 5000 }, (_, i) => ({ key: `k${i}`, html: "sig" }));
+    let yields = 0;
+    const plan = await planRowDiff(prev, next, async () => {
+        yields++;
+        return false;
+    });
+    assert.ok(yields >= 4, `plan checked the slice budget (${yields} times)`);
+    assert.deepEqual(plan.create, []);
+    assert.deepEqual(plan.remove, []);
+    // Superseded at the first slice check: no partial plan leaks
+    // to the caller, which re-plans against untouched signatures.
+    assert.equal(await planRowDiff(prev, next, async () => true), null);
 });

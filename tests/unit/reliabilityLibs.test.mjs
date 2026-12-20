@@ -2,13 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
-import os from "node:os";
 import path from "node:path";
 import { writeFileAtomicSync, writeFileAtomic, copyFileAtomicSync, copyFileAtomic } from "../../src/lib/atomicWrite.ts";
 import { reserveExtraTerminalSlot, releaseExtraTerminalSlot } from "../../src/lib/terminalSlots.ts";
 import { isPortFree, findFreePort, isBindConflict, attemptPorts } from "../../src/lib/portProbe.ts";
 import { createWorkerBackoff } from "../../src/lib/workerBackoff.ts";
 import { terminalFitCorrection } from "../../src/lib/terminalFit.ts";
+import { tmpDir } from "./fsHelpers.mjs";
 
 // Regressions: extra-terminal slot leak,
 // worker respawn backoff, port fallback, atomic config writes,
@@ -91,6 +91,37 @@ test("port probe: occupied port detected, findFreePort skips it", async () => {
     assert.equal(await findFreePort(65535, { attempts: 3, probe: async (p) => p > 65535 }), null);
 });
 
+test("findFreePort: free start probes once; busy range scans in parallel batches, first free wins", async () => {
+    let calls = 0;
+    assert.equal(
+        await findFreePort(41000, {
+            attempts: 100,
+            probe: async () => {
+                calls++;
+                return true;
+            },
+        }),
+        41000
+    );
+    assert.equal(calls, 1, "common case stays one probe");
+    // 40 busy then free, each probe yields: serial would never
+    // overlap; batches must, and the answer is still the first free.
+    let active = 0;
+    let maxActive = 0;
+    const free = await findFreePort(41000, {
+        attempts: 100,
+        probe: async (port) => {
+            active++;
+            maxActive = Math.max(maxActive, active);
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            active--;
+            return port >= 41040;
+        },
+    });
+    assert.equal(free, 41040);
+    assert.ok(maxActive > 1, `probes overlapped (max ${maxActive})`);
+});
+
 test("attemptPorts: bind conflict retries next port, other errors propagate, exhaustion is bounded", async () => {
     const conflict = () => Object.assign(new Error("listen EADDRINUSE"), { code: "EADDRINUSE" });
     assert.equal(isBindConflict(conflict()), true);
@@ -132,7 +163,7 @@ test("attemptPorts: bind conflict retries next port, other errors propagate, exh
 });
 
 test("atomic write: replaces content, leaves no temp, failure keeps original", async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edex-atomic-"));
+    const dir = tmpDir("edex-atomic-");
     const file = path.join(dir, "settings.json");
     fs.writeFileSync(file, '{"old":true}');
     writeFileAtomicSync(file, '{"new":true}');

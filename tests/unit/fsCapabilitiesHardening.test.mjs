@@ -1,7 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { FsCapabilities, displayOnlyEntries } from "../../src/lib/fsCapabilities.ts";
 import { validateSettings } from "../../src/lib/settingsSchema.ts";
@@ -13,26 +12,21 @@ import {
 import { quoteShellArg } from "../../src/lib/shellQuote.ts";
 import { sanitizePasteText } from "../../src/lib/pasteSanitize.ts";
 import { mirrorAssets } from "../../src/lib/assetMirror.ts";
+import { makeTree as makeHomeTree, tmpDir, trySymlink } from "./fsHelpers.mjs";
 
-// Regressions: mount-grant confirmation, protected config
-// files, symlink escape, sensitive-name expansion, shell-quote
-// control chars / cmd.exe, confirmation diffs, paste sanitizing,
-// asset-mirror user-edit preservation.
+// Regressions: mount-grant confirmation, protected config files, symlink escape, sensitive-name expansion,
+// shell-quote control chars/cmd.exe, confirmation diffs, paste sanitizing, asset-mirror edit preservation.
 
-function makeTree() {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-caps12-"));
-    const home = path.join(base, "home");
-    const outside = path.join(base, "outside");
-    fs.mkdirSync(path.join(home, "Documents"), { recursive: true });
-    fs.mkdirSync(outside, { recursive: true });
-    fs.writeFileSync(path.join(home, "note.txt"), "hello");
-    fs.writeFileSync(path.join(home, "Documents", "doc.txt"), "doc");
-    fs.writeFileSync(path.join(outside, "secret.txt"), "secret");
-    fs.symlinkSync(path.join(home, "Documents"), path.join(home, "docs-link"));
-    fs.symlinkSync(outside, path.join(home, "escape-dir"));
-    fs.symlinkSync(path.join(outside, "secret.txt"), path.join(home, "escape-file.txt"));
-    return { base, home, outside };
-}
+const makeTree = () =>
+    makeHomeTree("edex-caps-hardening-", {
+        outside: true,
+        files: { "home/note.txt": "hello", "home/Documents/doc.txt": "doc", "outside/secret.txt": "secret" },
+        links: [
+            ["home/Documents", "home/docs-link", "dir"],
+            ["outside", "home/escape-dir", "dir"],
+            ["outside/secret.txt", "home/escape-file.txt", "file"],
+        ],
+    });
 
 test("grantMount: renderer-origin grant of an uncovered mount needs confirmation", () => {
     const { base, home } = makeTree();
@@ -60,7 +54,8 @@ test("protected config files: no bridge read/write on any platform shape, open a
     const shortcuts = path.join(home, "shortcuts.json");
     fs.writeFileSync(settings, "{}");
     fs.writeFileSync(shortcuts, "[]");
-    fs.symlinkSync(settings, path.join(home, "settings-link.json"));
+    // Link assertion below is conditional on creation succeeding.
+    const settingsLink = trySymlink(settings, path.join(home, "settings-link.json"), "file");
     const caps = new FsCapabilities({ seedRoots: [home], protectedFiles: [settings, shortcuts] });
     caps.recordListing(
         home,
@@ -74,7 +69,7 @@ test("protected config files: no bridge read/write on any platform shape, open a
     );
     assert.equal(caps.canRead(settings), false);
     assert.equal(caps.canRead(shortcuts), false);
-    assert.equal(caps.canRead(path.join(home, "settings-link.json")), false);
+    if (settingsLink) assert.equal(caps.canRead(path.join(home, "settings-link.json")), false);
     caps.recordRead(settings);
     assert.equal(caps.canWrite(settings), false);
     assert.equal(caps.canOpen(settings), true); // external editor only
@@ -110,33 +105,37 @@ test("protected config files: no bridge read/write on any platform shape, open a
     assert.equal(winCaps.canRead("c:\\users\\x\\appdata\\roaming\\edex-ui\\SETTINGS.JSON"), false);
 });
 
-test("symlink escape denied, in-root symlink browsing intact", () => {
-    const { home, outside } = makeTree();
-    const caps = new FsCapabilities({ seedRoots: [home] });
-    caps.recordListing(
-        home,
-        [
-            { path: path.join(home, "docs-link"), targetIsDirectory: true },
-            { path: path.join(home, "escape-dir"), targetIsDirectory: true },
-            { path: path.join(home, "escape-file.txt"), isFile: true },
-            { path: path.join(home, "note.txt"), isFile: true },
-        ],
-        true
-    );
-    assert.equal(caps.canList(path.join(home, "docs-link")).ok, true);
-    assert.equal(caps.canList(path.join(home, "escape-dir")).ok, false);
-    assert.equal(caps.canRead(path.join(home, "escape-file.txt")), false);
-    assert.equal(caps.canRead(path.join(outside, "secret.txt")), false);
-    assert.equal(caps.canRead(path.join(home, "note.txt")), true);
-    // Listing the in-root symlink target records its entries.
-    const verdict = caps.canList(path.join(home, "docs-link"));
-    caps.recordListing(
-        path.join(home, "docs-link"),
-        [{ path: path.join(home, "Documents", "doc.txt"), isFile: true }],
-        verdict.grant
-    );
-    assert.equal(caps.canRead(path.join(home, "Documents", "doc.txt")), true);
-});
+test(
+    "symlink escape denied, in-root symlink browsing intact",
+    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege" : false },
+    () => {
+        const { home, outside } = makeTree();
+        const caps = new FsCapabilities({ seedRoots: [home] });
+        caps.recordListing(
+            home,
+            [
+                { path: path.join(home, "docs-link"), targetIsDirectory: true },
+                { path: path.join(home, "escape-dir"), targetIsDirectory: true },
+                { path: path.join(home, "escape-file.txt"), isFile: true },
+                { path: path.join(home, "note.txt"), isFile: true },
+            ],
+            true
+        );
+        assert.equal(caps.canList(path.join(home, "docs-link")).ok, true);
+        assert.equal(caps.canList(path.join(home, "escape-dir")).ok, false);
+        assert.equal(caps.canRead(path.join(home, "escape-file.txt")), false);
+        assert.equal(caps.canRead(path.join(outside, "secret.txt")), false);
+        assert.equal(caps.canRead(path.join(home, "note.txt")), true);
+        // Listing the in-root symlink target records its entries.
+        const verdict = caps.canList(path.join(home, "docs-link"));
+        caps.recordListing(
+            path.join(home, "docs-link"),
+            [{ path: path.join(home, "Documents", "doc.txt"), isFile: true }],
+            verdict.grant
+        );
+        assert.equal(caps.canRead(path.join(home, "Documents", "doc.txt")), true);
+    }
+);
 
 test("sensitive names denied case-insensitively, incl. new credential files/profiles", () => {
     const { home } = makeTree();
@@ -180,15 +179,8 @@ test("ancestor listing is display-only metadata; watch requires a grant", () => 
         { name: "etc", path: "/etc", isDirectory: true, size: 4096, mtimeMs: 123 },
         { name: "x", path: "/x", isFile: true, size: 1, mtimeMs: 2, lstatFailed: true },
     ]);
-    assert.deepEqual(stripped[0], {
-        name: "etc",
-        path: "/etc",
-        isDirectory: true,
-        isFile: false,
-        isSymbolicLink: false,
-        targetIsDirectory: false,
-    });
-    assert.equal(stripped[1].lstatFailed, true);
+    assert.deepEqual(stripped[0], { name: "etc", kind: 1 });
+    assert.equal(stripped[1].kind, 2 | 8);
     assert.equal("size" in stripped[1], false);
 });
 
@@ -218,10 +210,9 @@ test("confirmation diffs: shell/shellArgs/env keys/cwd/pingAddr, unreadable base
     const shell = settingsChangeConfirmation(current, { ...current, shell: "/bin/zsh" });
     assert.match(shell.detail, /shell: bash -> \/bin\/zsh/);
     const env = settingsChangeConfirmation(current, { ...current, env: { FOO: "2", NEW: "y" } });
-    assert.match(env.detail, /added: NEW/);
-    assert.match(env.detail, /changed: FOO/);
-    assert.match(env.detail, /removed: OLD/);
-    assert.doesNotMatch(env.detail, /: 2|: y/); // values never shown
+    assert.match(env.detail, /added: NEW=y/);
+    assert.match(env.detail, /changed: FOO: 1 -> 2/);
+    assert.match(env.detail, /removed: OLD=x/);
     const args = settingsChangeConfirmation(current, { ...current, shellArgs: "--login -i" });
     assert.match(args.detail, /shellArgs: \(none\) -> --login -i/);
     assert.match(settingsChangeConfirmation(current, { ...current, cwd: "/tmp" }).reason, /cwd/);
@@ -244,7 +235,7 @@ test("shortcut confirmation detail shows trigger and command", () => {
     assert.match(detail, /Ctrl\+Alt\+X -> id; rm -rf ~/);
 });
 
-test("env denylist: command hooks and PATH/HOME rejected, geoIpLookup accepted", () => {
+test("env denylist: command hooks and PATH/HOME dropped with warning, geoIpLookup accepted", () => {
     for (const key of [
         "PROMPT_COMMAND",
         "GIT_SSH_COMMAND",
@@ -270,7 +261,17 @@ test("env denylist: command hooks and PATH/HOME rejected, geoIpLookup accepted",
         "NODE_EXTRA_CA_CERTS",
         "SSL_CERT_FILE",
     ]) {
-        assert.throws(() => validateSettings({ env: { [key]: "x" } }), /not allowed/, key);
+        // Dropped with a warning, not a whole-settings rejection.
+        const warnings = [];
+        const originalWarn = console.warn;
+        console.warn = (...args) => warnings.push(args.join(" "));
+        try {
+            validateSettings({ env: { [key]: "x", FOO: "bar" } });
+        } finally {
+            console.warn = originalWarn;
+        }
+        assert.equal(warnings.length, 1, key);
+        assert.match(warnings[0], /dropping it/, key);
     }
     validateSettings({ env: { FOO: "bar" }, geoIpLookup: false, externalIpLookup: false });
 });
@@ -298,7 +299,7 @@ test("paste sanitize strips bracketed-paste escapes and controls, keeps text", (
 });
 
 test("asset mirror preserves user edits, applies bundle updates to untouched files", () => {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-mirror12-"));
+    const base = tmpDir("edex-mirror12-");
     const src = path.join(base, "src");
     const dest = path.join(base, "dest");
     fs.mkdirSync(src);
@@ -323,4 +324,44 @@ test("asset mirror preserves user edits, applies bundle updates to untouched fil
     fs.writeFileSync(path.join(legacyDest, "tron.json"), '{"legacy":true}');
     mirrorAssets(src, legacyDest);
     assert.equal(fs.readFileSync(path.join(legacyDest, "tron.json"), "utf-8"), '{"legacy":true}');
+});
+
+test("recordListing direct-child fast path keeps sensitive/protected denial", () => {
+    const base = tmpDir("edex-fastpath-");
+    const home = path.join(base, "home");
+    fs.mkdirSync(path.join(home, ".config", "gh"), { recursive: true });
+    fs.mkdirSync(path.join(home, ".ssh"), { recursive: true });
+    for (const name of ["ok.txt", ".env", "cert.pem", "settings.json"]) {
+        fs.writeFileSync(path.join(home, name), "x");
+    }
+    const caps = new FsCapabilities({ seedRoots: [home], protectedFiles: [path.join(home, "settings.json")] });
+    const entry = (dir, name, extra = {}) => ({
+        name,
+        path: path.join(dir, name),
+        isFile: true,
+        isSymbolicLink: false,
+        ...extra,
+    });
+    caps.recordListing(
+        home,
+        [
+            entry(home, "ok.txt"),
+            entry(home, ".env"),
+            entry(home, "cert.pem"),
+            entry(home, "settings.json"),
+            entry(home, ".ssh", { isFile: false, isDirectory: true }),
+            entry(home, ".config", { isFile: false, isDirectory: true }),
+        ],
+        true
+    );
+    assert.equal(caps.canRead(path.join(home, "ok.txt")), true);
+    assert.equal(caps.canRead(path.join(home, ".env")), false);
+    assert.equal(caps.canRead(path.join(home, "cert.pem")), false);
+    assert.equal(caps.canRead(path.join(home, "settings.json")), false);
+    assert.equal(caps.canList(path.join(home, ".ssh")).ok, false);
+    // The .config/gh pair spans dir + child name.
+    const configDir = path.join(home, ".config");
+    caps.recordListing(configDir, [entry(configDir, "gh", { isFile: false, isDirectory: true })], true);
+    assert.equal(caps.canList(path.join(configDir, "gh")).ok, false);
+    fs.rmSync(base, { recursive: true, force: true });
 });

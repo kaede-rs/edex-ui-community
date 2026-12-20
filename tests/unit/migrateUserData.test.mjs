@@ -1,12 +1,110 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
+import { tmpDir } from "./fsHelpers.mjs";
 
 const require = createRequire(import.meta.url);
-const { planUserDataMigration, migrateUserData } = require("../../src/lib/migrateUserData.ts");
+const {
+    planUserDataMigration,
+    migrateUserData,
+    migrationSourceCandidates,
+} = require("../../src/lib/migrateUserData.ts");
+
+test("candidates: Linux Electron ~/.config before Electrobun ~/.local/share", () => {
+    assert.deepEqual(
+        migrationSourceCandidates({
+            platform: "linux",
+            homeDir: "/home/example",
+            appDataDir: "/home/example/.local/share",
+            userDataDir: "/home/example/.local/share/io.github.kaede-rs.edex-ui-community/stable",
+            env: {},
+        }),
+        [
+            "/home/example/.config/eDEX-UI Community",
+            "/home/example/.local/share/eDEX-UI Community",
+            "/home/example/.config/eDEX-UI",
+            "/home/example/.local/share/eDEX-UI",
+        ]
+    );
+});
+
+test("candidates: Linux respects absolute XDG_CONFIG_HOME, ignores relative/root", () => {
+    const base = { platform: "linux", homeDir: "/home/example", appDataDir: "/data" };
+    assert.equal(
+        migrationSourceCandidates({ ...base, env: { XDG_CONFIG_HOME: "/xdg/config/" } })[0],
+        "/xdg/config/eDEX-UI Community"
+    );
+    for (const bad of ["relative/config", "/", ""]) {
+        assert.equal(
+            migrationSourceCandidates({ ...base, env: { XDG_CONFIG_HOME: bad } })[0],
+            "/home/example/.config/eDEX-UI Community",
+            bad
+        );
+    }
+});
+
+test("candidates: Windows Electron %APPDATA% (Roaming) before %LOCALAPPDATA%", () => {
+    assert.deepEqual(
+        migrationSourceCandidates({
+            platform: "win32",
+            homeDir: "C:\\Users\\example",
+            appDataDir: "C:\\Users\\example\\AppData\\Local",
+            env: { APPDATA: "C:\\Users\\example\\AppData\\Roaming" },
+        }),
+        [
+            "C:\\Users\\example\\AppData\\Roaming\\eDEX-UI Community",
+            "C:\\Users\\example\\AppData\\Local\\eDEX-UI Community",
+            "C:\\Users\\example\\AppData\\Roaming\\eDEX-UI",
+            "C:\\Users\\example\\AppData\\Local\\eDEX-UI",
+        ]
+    );
+    // Missing/relative APPDATA falls back to ~/AppData/Roaming.
+    for (const env of [{}, { APPDATA: "AppData\\Roaming" }]) {
+        assert.equal(
+            migrationSourceCandidates({
+                platform: "win32",
+                homeDir: "C:\\Users\\example",
+                appDataDir: "C:\\Users\\example\\AppData\\Local",
+                env,
+            })[0],
+            "C:\\Users\\example\\AppData\\Roaming\\eDEX-UI Community"
+        );
+    }
+});
+
+test("candidates: macOS Electron and Electrobun bases coincide and de-duplicate", () => {
+    assert.deepEqual(
+        migrationSourceCandidates({
+            platform: "darwin",
+            homeDir: "/Users/example",
+            appDataDir: "/Users/example/Library/Application Support",
+            env: {},
+        }),
+        [
+            "/Users/example/Library/Application Support/eDEX-UI Community",
+            "/Users/example/Library/Application Support/eDEX-UI",
+        ]
+    );
+});
+
+test("candidates: de-duplicates case-insensitively on Windows, excludes own userData, drops relative", () => {
+    assert.deepEqual(
+        migrationSourceCandidates({
+            platform: "win32",
+            homeDir: "C:\\Users\\example",
+            appDataDir: "c:\\users\\EXAMPLE\\appdata\\roaming",
+            userDataDir: "C:\\Users\\example\\AppData\\Roaming\\eDEX-UI Community",
+            env: {},
+        }),
+        ["C:\\Users\\example\\AppData\\Roaming\\eDEX-UI"]
+    );
+    assert.deepEqual(
+        migrationSourceCandidates({ platform: "linux", homeDir: "", appDataDir: "relative/share", env: {} }),
+        []
+    );
+});
 
 test("plan: copies allowlisted files, skips existing/symlink/unlisted", () => {
     const oldEntries = [
@@ -39,7 +137,7 @@ test("plan: nothing copies under a destination symlink dir", () => {
 });
 
 function tmpDirs() {
-    const base = fs.mkdtempSync(path.join(os.tmpdir(), "edex-migrate-"));
+    const base = tmpDir("edex-migrate-");
     const oldDir = path.join(base, "eDEX-UI");
     const newDir = path.join(base, "eDEX-UI Community");
     fs.mkdirSync(oldDir, { recursive: true });
@@ -71,28 +169,32 @@ test("migrate: copies settings/themes once, never overwrites, old untouched", ()
     }
 });
 
-test("migrate: symlinked source files and missing old settings are skipped", () => {
-    const { base, oldDir, newDir } = tmpDirs();
-    try {
-        const outside = path.join(base, "outside.json");
-        fs.writeFileSync(outside, "{}");
-        fs.writeFileSync(path.join(oldDir, "settings.json"), "{}");
-        fs.mkdirSync(path.join(oldDir, "themes"));
-        fs.symlinkSync(outside, path.join(oldDir, "themes", "linked.json"));
-        const copied = migrateUserData(newDir, oldDir, () => {});
-        assert.deepEqual(copied, ["settings.json"]);
-        assert.ok(!fs.existsSync(path.join(newDir, "themes", "linked.json")));
-
-        const empty = tmpDirs();
+test(
+    "migrate: symlinked source files and missing old settings are skipped",
+    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege" : false },
+    () => {
+        const { base, oldDir, newDir } = tmpDirs();
         try {
-            assert.deepEqual(
-                migrateUserData(empty.newDir, empty.oldDir, () => {}),
-                []
-            );
+            const outside = path.join(base, "outside.json");
+            fs.writeFileSync(outside, "{}");
+            fs.writeFileSync(path.join(oldDir, "settings.json"), "{}");
+            fs.mkdirSync(path.join(oldDir, "themes"));
+            fs.symlinkSync(outside, path.join(oldDir, "themes", "linked.json"), "file");
+            const copied = migrateUserData(newDir, oldDir, () => {});
+            assert.deepEqual(copied, ["settings.json"]);
+            assert.ok(!fs.existsSync(path.join(newDir, "themes", "linked.json")));
+
+            const empty = tmpDirs();
+            try {
+                assert.deepEqual(
+                    migrateUserData(empty.newDir, empty.oldDir, () => {}),
+                    []
+                );
+            } finally {
+                fs.rmSync(empty.base, { recursive: true, force: true });
+            }
         } finally {
-            fs.rmSync(empty.base, { recursive: true, force: true });
+            fs.rmSync(base, { recursive: true, force: true });
         }
-    } finally {
-        fs.rmSync(base, { recursive: true, force: true });
     }
-});
+);

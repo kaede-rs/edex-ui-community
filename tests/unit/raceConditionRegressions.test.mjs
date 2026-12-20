@@ -1,25 +1,23 @@
-// Grill round 2 regressions: openPath confirm TOCTOU, RPC send
-// rate limit, atomic-write temp exclusivity, instance-lock
-// empty-file race + relaunch wait, shortcut case duplicates,
-// setFullscreen non-persisting variant, terminal env flag strip.
+// Race regressions: openPath confirm TOCTOU, RPC rate limit, atomic-write exclusivity, instance-lock
+// empty-file race + relaunch wait, shortcut duplicates, setFullscreen variant, terminal env flag strip.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 const require = createRequire(import.meta.url);
 const { dispatchInvoke, dispatchSend, registerSend, resetRPCRegistry } = require("../../src/main/rpcRegistry.ts");
-const { registerShell } = require("../../src/bridge/shell.ts");
-const { registerShortcuts } = require("../../src/bridge/shortcuts.ts");
-const { registerWindow } = require("../../src/bridge/window.ts");
+const { registerShellBridge } = require("../../src/bridge/shell.ts");
+const { registerShortcutsBridge } = require("../../src/bridge/shortcuts.ts");
+const { registerWindowBridge } = require("../../src/bridge/window.ts");
 const { writeFileAtomicSync, copyFileAtomicSync } = require("../../src/lib/atomicWrite.ts");
 const { acquireInstanceLock } = require("../../src/lib/instanceLock.ts");
 const { sanitizeTerminalEnv } = require("../../src/lib/terminalEnv.ts");
+import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
 
 const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
-const tmpDir = () => fs.mkdtempSync(path.join(os.tmpdir(), "edex-grill2-"));
+const tmpDir = () => makeTmpDir("edex-race-");
 
 function fakeCtx(overrides = {}) {
     resetRPCRegistry();
@@ -27,7 +25,7 @@ function fakeCtx(overrides = {}) {
         paths: { shortcutsFile: "shortcuts.json", lastWindowStateFile: "lastWindowState.json" },
         readJsonFile: () => [],
         writeFileAtomicSync: () => {},
-        confirmInMain: async () => true,
+        confirmInMain: async () => ({ allowed: true }),
         reject: (message) => {
             throw new Error(message);
         },
@@ -42,36 +40,40 @@ function fakeCtx(overrides = {}) {
     };
 }
 
-test("openPath: file swapped during confirm is not opened", async () => {
-    const dir = tmpDir();
-    try {
-        const target = path.join(dir, "note.xyz123"); // unknown type -> confirm
-        const evil = path.join(dir, "evil.sh");
-        fs.writeFileSync(target, "hello");
-        fs.writeFileSync(evil, "#!/bin/sh\n");
-        let opened = null;
-        registerShell(
-            fakeCtx({
-                fsCaps: { canOpen: () => true, isProtected: () => false },
-                // Swap the listed file for a symlink to a script
-                // while the confirm dialog is "open".
-                confirmInMain: async () => {
-                    fs.unlinkSync(target);
-                    fs.symlinkSync(evil, target);
-                    return true;
-                },
-                openPath: (p) => {
-                    opened = p;
-                    return true;
-                },
-            })
-        );
-        await assert.rejects(invoke("shell", "openPath", [target]), /changed while confirming|denied/);
-        assert.equal(opened, null);
-    } finally {
-        fs.rmSync(dir, { recursive: true, force: true });
+test(
+    "openPath: file swapped during confirm is not opened",
+    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege/developer mode" : false },
+    async () => {
+        const dir = tmpDir();
+        try {
+            const target = path.join(dir, "note.xyz123"); // unknown type -> confirm
+            const evil = path.join(dir, "evil.sh");
+            fs.writeFileSync(target, "hello");
+            fs.writeFileSync(evil, "#!/bin/sh\n");
+            let opened = null;
+            registerShellBridge(
+                fakeCtx({
+                    fsCaps: { canOpen: () => true, isProtected: () => false },
+                    // Swap the listed file for a symlink to a script
+                    // while the confirm dialog is "open".
+                    confirmInMain: async () => {
+                        fs.unlinkSync(target);
+                        fs.symlinkSync(evil, target, "file");
+                        return { allowed: true };
+                    },
+                    openPath: (p) => {
+                        opened = p;
+                        return true;
+                    },
+                })
+            );
+            await assert.rejects(invoke("shell", "openPath", [target]), /changed while confirming|denied/);
+            assert.equal(opened, null);
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     }
-});
+);
 
 test("openPath: unchanged file opens after confirm; chmod +x during confirm denied", async () => {
     const dir = tmpDir();
@@ -79,7 +81,7 @@ test("openPath: unchanged file opens after confirm; chmod +x during confirm deni
         const target = path.join(dir, "note.xyz123");
         fs.writeFileSync(target, "hello");
         let opened = null;
-        registerShell(
+        registerShellBridge(
             fakeCtx({
                 fsCaps: { canOpen: () => true, isProtected: () => false },
                 openPath: (p) => {
@@ -93,12 +95,12 @@ test("openPath: unchanged file opens after confirm; chmod +x during confirm deni
 
         if (process.platform !== "win32") {
             opened = null;
-            registerShell(
+            registerShellBridge(
                 fakeCtx({
                     fsCaps: { canOpen: () => true, isProtected: () => false },
                     confirmInMain: async () => {
                         fs.chmodSync(target, 0o755);
-                        return true;
+                        return { allowed: true };
                     },
                     openPath: (p) => {
                         opened = p;
@@ -115,25 +117,34 @@ test("openPath: unchanged file opens after confirm; chmod +x during confirm deni
 });
 
 test("rpc send rate limit: log bucket 50/s, overall 200/s, drops not throws", () => {
-    resetRPCRegistry();
-    let logCount = 0;
-    registerSend("log", "log", () => logCount++);
-    let accepted = 0;
-    for (let i = 0; i < 80; i++) {
-        if (dispatchSend({ ns: "log", method: "log", args: ["info", "x"] })) accepted++;
-    }
-    assert.equal(accepted, 50);
-    assert.equal(logCount, 50);
+    // Freeze the clock the token buckets refill from: exact accepted counts
+    // must not depend on the loops finishing inside one refill window,
+    // which parallel-suite load can stretch past a second.
+    const realNow = Date.now;
+    Date.now = () => 1_700_000_000_000;
+    try {
+        resetRPCRegistry();
+        let logCount = 0;
+        registerSend("log", "log", () => logCount++);
+        let accepted = 0;
+        for (let i = 0; i < 80; i++) {
+            if (dispatchSend({ ns: "log", method: "log", args: ["info", "x"] })) accepted++;
+        }
+        assert.equal(accepted, 50);
+        assert.equal(logCount, 50);
 
-    resetRPCRegistry();
-    let noteCount = 0;
-    registerSend("test", "note", () => noteCount++);
-    accepted = 0;
-    for (let i = 0; i < 300; i++) {
-        if (dispatchSend({ ns: "test", method: "note", args: [i] })) accepted++;
+        resetRPCRegistry();
+        let noteCount = 0;
+        registerSend("test", "note", () => noteCount++);
+        accepted = 0;
+        for (let i = 0; i < 300; i++) {
+            if (dispatchSend({ ns: "test", method: "note", args: [i] })) accepted++;
+        }
+        assert.equal(accepted, 200);
+        assert.equal(noteCount, 200);
+    } finally {
+        Date.now = realNow;
     }
-    assert.equal(accepted, 200);
-    assert.equal(noteCount, 200);
 });
 
 test("atomic write: no temp leftovers, mode pinned, copy works", () => {
@@ -190,6 +201,43 @@ test("instance lock: empty lockfile never filled is stale after grace", async ()
     }
 });
 
+test("instance lock: fresh unparseable lock is not cleared on matching unparseable reads alone", async () => {
+    const dir = tmpDir();
+    try {
+        const lockFile = path.join(dir, ".instance.lock");
+        // Starter is slow to write its record: past the 500ms grace, still unparseable, but mtime is fresh, so it
+        // must be put back and re-read, not deleted; the record landing at 700ms is then a live holder.
+        fs.writeFileSync(lockFile, "");
+        const fill = setTimeout(() => {
+            fs.writeFileSync(
+                lockFile,
+                JSON.stringify({ pid: process.ppid, token: "slow-holder", startTime: null, createdAt: Date.now() })
+            );
+        }, 700);
+        const lock = await acquireInstanceLock(dir);
+        clearTimeout(fill);
+        assert.equal(lock, null, "slow starter's lock respected, not stolen");
+        assert.match(fs.readFileSync(lockFile, "utf-8"), /slow-holder/);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("instance lock: old unparseable lock is reclaimed", async () => {
+    const dir = tmpDir();
+    try {
+        const lockFile = path.join(dir, ".instance.lock");
+        fs.writeFileSync(lockFile, "not a lock record");
+        const old = new Date(Date.now() - 60_000);
+        fs.utimesSync(lockFile, old, old);
+        const lock = await acquireInstanceLock(dir);
+        assert.ok(lock, "mtime past the clear age: stale");
+        lock.release();
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
 test("instance lock: waitMs waits for the relaunch parent to release", async () => {
     const dir = tmpDir();
     try {
@@ -209,7 +257,7 @@ test("instance lock: waitMs waits for the relaunch parent to release", async () 
 });
 
 test("shortcut duplicates are case-insensitive within a batch", async () => {
-    registerShortcuts(fakeCtx());
+    registerShortcutsBridge(fakeCtx());
     const result = await invoke("shortcuts", "registerAll", [
         [
             { type: "app", trigger: "Ctrl+Shift+C", action: "COPY", enabled: true },
@@ -223,7 +271,7 @@ test("shortcut duplicates are case-insensitive within a batch", async () => {
 test("setFullscreen persist=false does not write window state", async () => {
     const writes = [];
     let fullscreen = false;
-    registerWindow(
+    registerWindowBridge(
         fakeCtx({
             getWin: () => ({
                 isFullScreen: () => fullscreen,

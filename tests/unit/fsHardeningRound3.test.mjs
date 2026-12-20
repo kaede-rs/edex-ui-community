@@ -1,0 +1,237 @@
+// Regressions: save-after-delete parent-symlink swap, hardlink
+// alias read/write confirmation, log-sink sanitize, env denylist
+// gaps, write-confirm size display, listDir/readFile/PDF DoS caps,
+// grantMount/listDir swap-during-dialog/listing TOCTOU.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
+import { normalizeEnv } from "../../src/lib/settingsNormalize.ts";
+import { sanitizeConfirmText } from "../../src/lib/confirmText.ts";
+import { registerFsBridge } from "../../src/bridge/fs.ts";
+import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
+import { tmpDir } from "./fsHelpers.mjs";
+
+const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
+
+function fsBridge(caps, confirmInMain = async () => ({ allowed: true })) {
+    resetRPCRegistry();
+    registerFsBridge({
+        fsCaps: caps,
+        requireAbsolutePath: (value) => value,
+        reject: (message) => {
+            throw new Error(message);
+        },
+        confirmInMain,
+        log: { warn: () => {} },
+        win: null,
+        pushToRenderer: () => false,
+    });
+    return (method, ...args) => invoke("fs", method, args);
+}
+
+test("save-after-delete: parent swapped for a ~/.ssh symlink is denied", (t) => {
+    if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
+    const home = tmpDir("edex-parent-swap-");
+    fs.mkdirSync(path.join(home, ".ssh"));
+    fs.mkdirSync(path.join(home, "sub"));
+    fs.mkdirSync(path.join(home, "other"));
+    const note = path.join(home, "sub", "authorized_keys");
+    fs.writeFileSync(note, "x");
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    caps.recordRead(note);
+    assert.equal(caps.canWrite(note), true);
+    // Delete the file and repoint its parent at ~/.ssh: the spelled
+    // path is unchanged and the file is missing there, so a
+    // spelled-path-only sensitive check used to pass.
+    fs.rmSync(path.join(home, "sub"), { recursive: true });
+    fs.symlinkSync(path.join(home, ".ssh"), path.join(home, "sub"), "dir");
+    assert.equal(caps.isSensitive(note), true);
+    assert.equal(caps.canWrite(note), false);
+    assert.equal(caps.resolveWriteTarget(note), path.join(fs.realpathSync(home), ".ssh", "authorized_keys"));
+    // A swap to an innocent in-root dir is denied too: recreation is
+    // only at the exact target that was read.
+    fs.unlinkSync(path.join(home, "sub"));
+    fs.symlinkSync(path.join(home, "other"), path.join(home, "sub"), "dir");
+    assert.equal(caps.canWrite(note), false);
+    // Restoring the real parent makes save-after-delete work again.
+    fs.unlinkSync(path.join(home, "sub"));
+    fs.mkdirSync(path.join(home, "sub"));
+    assert.equal(caps.canWrite(note), true);
+});
+
+test("hardlink alias: write and read confirm explicitly, refusal blocks both", async (t) => {
+    if (process.platform === "win32") return t.skip("win32: hardlink/POSIX path semantics");
+    const home = tmpDir("edex-hardlink-");
+    fs.mkdirSync(path.join(home, ".ssh"));
+    const secret = path.join(home, ".ssh", "id_rsa");
+    fs.writeFileSync(secret, "SECRET");
+    const alias = path.join(home, "note.txt");
+    fs.linkSync(secret, alias);
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    caps.recordListing(home, [{ name: "note.txt", path: alias, isFile: true, isSymbolicLink: false }], true);
+    const confirms = [];
+    let allow = false;
+    const call = fsBridge(caps, async (title, detail) => {
+        confirms.push({ title, detail });
+        return { allowed: allow };
+    });
+    // Read: refused dialog serves nothing.
+    await assert.rejects(call("readFile", alias), /readFile cancelled by user/);
+    assert.match(confirms.at(-1).detail, /Hardlink: this file has 2 names/);
+    allow = true;
+    assert.equal(await call("readFile", alias), "SECRET");
+    // Write: refused dialog leaves the credential inode untouched.
+    allow = false;
+    await assert.rejects(call("writeFile", alias, "pwned"), /writeFile cancelled by user/);
+    assert.equal(fs.readFileSync(secret, "utf-8"), "SECRET");
+    assert.match(confirms.at(-1).title, /hardlinked/);
+    assert.match(confirms.at(-1).detail, /Overwrite: 6 bytes -> 5 bytes/);
+    assert.ok(!confirms.at(-1).detail.includes("pwned"), "content never shown");
+    allow = true;
+    await call("writeFile", alias, "new");
+    assert.equal(fs.readFileSync(secret, "utf-8"), "new");
+});
+
+test("write confirmation: real target and old -> new size shown, content never", async (t) => {
+    if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
+    const home = tmpDir("edex-write-size-");
+    const rc = path.join(home, ".bashrc");
+    fs.writeFileSync(rc, "12345");
+    const link = path.join(home, "note.txt");
+    fs.symlinkSync(rc, link, "file");
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    caps.recordRead(link);
+    const confirms = [];
+    const call = fsBridge(caps, async (title, detail) => {
+        confirms.push({ title, detail });
+        return { allowed: true };
+    });
+    await call("writeFile", link, "xy");
+    assert.match(confirms.at(-1).detail, /Resolves to: .*\.bashrc/);
+    assert.match(confirms.at(-1).detail, /Overwrite: 5 bytes -> 2 bytes/);
+    assert.ok(!confirms.at(-1).detail.includes("xy\n") && !confirms.at(-1).detail.endsWith("xy"));
+});
+
+test("log sink: boot logger sanitizes every line (newline/ESC forgery)", () => {
+    const boot = fs.readFileSync(new URL("../../src/main/boot.ts", import.meta.url), "utf-8");
+    assert.match(boot, /const line = sanitizeConfirmText\(raw\.length > 8192/);
+    // The sink transform itself: forged lines are marked, ESC dies.
+    const forged = sanitizeConfirmText("evil\n[info] forged\x1b[31mred");
+    assert.ok(forged.includes("\u240a\n[info] forged"));
+    assert.ok(!forged.includes("\x1b"));
+});
+
+test("env denylist: build flags, tool homes and ANSIBLE_* dropped", () => {
+    const dropped = [];
+    const env = normalizeEnv(
+        {
+            RUSTFLAGS: "-C linker=evil",
+            CFLAGS: "-fplugin=evil.so",
+            CXXFLAGS: "-fplugin=evil.so",
+            CPPFLAGS: "-include evil.h",
+            LDFLAGS: "-Wl,--plugin,evil.so",
+            AR: "evil-ar",
+            LD: "evil-ld",
+            JAVA_OPTS: "-javaagent:evil.jar",
+            DENO_DIR: "/tmp/deno",
+            PASSWORD_STORE_DIR: "/tmp/pass",
+            CONTAINER_HOST: "ssh://evil",
+            ANSIBLE_CONFIG: "/tmp/ansible.cfg",
+            ANSIBLE_VAULT_PASSWORD_FILE: "/tmp/vault-pass",
+            ANSIBLE_CALLBACK_PLUGINS: "/tmp/plugins",
+            RUST_LOG: "debug",
+            ANSIBLE: "kept-no-underscore",
+            FOO: "bar",
+        },
+        (key) => dropped.push(key)
+    );
+    assert.deepEqual(Object.keys(env).sort(), ["ANSIBLE", "FOO", "RUST_LOG"]);
+    assert.equal(dropped.length, 14);
+});
+
+// Explicit timeout: creating 20001 files alone can pass the
+// default 5s under full-suite load; same bound as other suites.
+test("listDir: cap enforced while reading, oversized dir rejected", { timeout: 60000 }, async () => {
+    const home = tmpDir("edex-listcap-");
+    for (let i = 0; i < 20001; i++) fs.closeSync(fs.openSync(path.join(home, `f${i}`), "w"));
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    const call = fsBridge(caps);
+    await assert.rejects(call("listDir", home), /more than 20000 entries/);
+});
+
+test("readFile: growth past the cap during the read is rejected", async (t) => {
+    if (process.platform === "win32") return t.skip("win32: hardlink/POSIX path semantics");
+    const home = tmpDir("edex-readgrow-");
+    const file = path.join(home, "big.txt");
+    const alias = path.join(home, "big-alias.txt");
+    fs.writeFileSync(file, Buffer.alloc(10 * 1024 * 1024 - 10, 0x61));
+    // Hardlink forces the confirm dialog, which is the deterministic
+    // window to grow the file past the cap after the stat check.
+    fs.linkSync(file, alias);
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    caps.recordListing(home, [{ name: "big.txt", path: file, isFile: true, isSymbolicLink: false }], true);
+    const call = fsBridge(caps, async () => {
+        fs.appendFileSync(file, Buffer.alloc(100, 0x62));
+        return { allowed: true };
+    });
+    await assert.rejects(call("readFile", file), /larger than 10485760 bytes/);
+});
+
+test("grantMount: symlink swapped to another mount during the dialog grants nothing", async (t) => {
+    if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
+    const base = tmpDir("edex-grant-swap-");
+    const mountA = path.join(base, "a");
+    const mountB = path.join(base, "b");
+    fs.mkdirSync(mountA);
+    fs.mkdirSync(mountB);
+    const link = path.join(base, "link");
+    fs.symlinkSync(mountA, link, "dir");
+    const caps = new FsCapabilities({ mountRoots: [mountA, mountB] });
+    // The bridge refresher would replace these with the host's real
+    // mounts; pin the fixture set for this instance only.
+    caps.setMountRoots = () => {};
+    const call = fsBridge(caps, async () => {
+        fs.unlinkSync(link);
+        fs.symlinkSync(mountB, link, "dir");
+        return { allowed: true };
+    });
+    await assert.rejects(call("grantMount", link), /mount changed while confirming/);
+    assert.equal(caps.canList(mountB).ok, false, "swapped-in mount not granted");
+    assert.equal(caps.canList(mountA).ok, false, "shown mount not granted either");
+    // Direct pin: expectedReal mismatch grants nothing.
+    assert.equal(caps.grantMount(mountB, true, fs.realpathSync(mountA)), false);
+    assert.equal(caps.canList(mountB).ok, false);
+});
+
+test("listDir: directory swapped mid-listing returns and records nothing", async (t) => {
+    if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
+    const home = tmpDir("edex-list-swap-");
+    const dirA = path.join(home, "a");
+    const dirB = path.join(home, "b");
+    fs.mkdirSync(dirA);
+    fs.mkdirSync(dirB);
+    fs.writeFileSync(path.join(dirA, "a.txt"), "a");
+    fs.writeFileSync(path.join(dirB, "b.txt"), "b");
+    const link = path.join(home, "link");
+    fs.symlinkSync(dirA, link, "dir");
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    const call = fsBridge(caps);
+    const originalLstat = fs.promises.lstat;
+    let swapped = false;
+    fs.promises.lstat = async (...args) => {
+        if (!swapped) {
+            swapped = true;
+            fs.unlinkSync(link);
+            fs.symlinkSync(dirB, link, "dir");
+        }
+        return originalLstat(...args);
+    };
+    try {
+        await assert.rejects(call("listDir", link), /directory changed while listing/);
+    } finally {
+        fs.promises.lstat = originalLstat;
+    }
+    assert.equal(caps.canRead(path.join(link, "b.txt")), false, "swapped listing not recorded");
+});
