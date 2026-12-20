@@ -360,3 +360,85 @@ test("dangling link under a symlinked alias dir records at its real location (da
     assert.equal(caps.canRead(`${spelled}/key.txt`), false, "sensitive target unrecorded");
     assert.equal(caps.canOpen(`${spelled}/dangling.txt`), true, "dangling link recorded as before");
 });
+
+test("win32 8.3-spelled dir: async-expanded pin/hint record, swapped pin still refused", async () => {
+    // Windows CI shape: TEMP spelled C:\Users\RUNNER~1\... Plain
+    // realpathSync (JS walk) preserves the 8.3 component, while
+    // async fs.realpath / realpathSync.native expand it (and may
+    // carry the \\?\ prefix). listDir's pin and symlink hints
+    // arrive in the expanded form; recording must not refuse the
+    // unchanged dir as "changed while listing", and a pin naming
+    // a different dir must still record nothing.
+    const spelled = "C:\\Users\\RUNNER~1\\AppData\\Local\\Temp\\edex-payload-x";
+    const expanded = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\edex-payload-x";
+    const other = "C:\\Users\\runneradmin\\AppData\\Local\\Temp\\edex-other-x";
+    const nativeTargets = new Map([
+        [spelled, expanded],
+        [expanded, expanded],
+        [`${spelled}\\a.txt`, `${expanded}\\a.txt`],
+        [`${expanded}\\a.txt`, `${expanded}\\a.txt`],
+        [`${spelled}\\link.txt`, `${expanded}\\a.txt`],
+        [other, other],
+    ]);
+    const enoent = (p) => Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+    const fakeFs = {
+        // Plain walk: spelling preserved verbatim.
+        realpathSync: Object.assign(
+            (p) => {
+                if (nativeTargets.has(p)) return p;
+                throw enoent(p);
+            },
+            {
+                native: (p) => {
+                    const hit = nativeTargets.get(p);
+                    if (hit) return `\\\\?\\${hit}`;
+                    throw enoent(p);
+                },
+            }
+        ),
+        statSync: () => ({ dev: 1, ino: 1 }),
+    };
+    const entries = [
+        { name: "a.txt", path: `${spelled}\\a.txt`, isFile: true, isSymbolicLink: false },
+        {
+            name: "link.txt",
+            path: `${spelled}\\link.txt`,
+            isFile: true,
+            isSymbolicLink: true,
+            // Async fan-out hint spelling.
+            realPath: `\\\\?\\${expanded}\\a.txt`,
+        },
+    ];
+    const caps = new FsCapabilities({ fsImpl: fakeFs, pathImpl: path.win32, platform: "win32", seedRoots: [spelled] });
+    assert.deepEqual(caps.canList(spelled), { ok: true, grant: true });
+    // Pin in the async/native expanded form, as listDir captured it.
+    assert.equal(await caps.recordListingChunked(spelled, entries, true, `\\\\?\\${expanded}`), true);
+    assert.equal(caps.canRead(`${spelled}\\a.txt`), true, "direct child recorded under 8.3 spelling");
+    assert.equal(caps.canRead(`${spelled}\\link.txt`), true, "symlink hint form matches re-derived real form");
+
+    // Swap detection unchanged: a pin naming another directory
+    // records nothing, even in expanded form.
+    const swapped = new FsCapabilities({
+        fsImpl: fakeFs,
+        pathImpl: path.win32,
+        platform: "win32",
+        seedRoots: [spelled],
+    });
+    assert.equal(await swapped.recordListingChunked(spelled, entries, true, `\\\\?\\${other}`), false);
+    assert.equal(swapped.canRead(`${spelled}\\a.txt`), false, "swapped pin grants nothing");
+    assert.equal(swapped.recordListing(spelled, entries, true, other), false);
+
+    // Runtime without .native: plain-walk forms on both sides
+    // (bridge pin falls back to the same resolver) still record.
+    const plainFs = { realpathSync: fakeFs.realpathSync, statSync: fakeFs.statSync };
+    // Strip .native for this variant.
+    plainFs.realpathSync = (p) => fakeFs.realpathSync(p);
+    const plainCaps = new FsCapabilities({
+        fsImpl: plainFs,
+        pathImpl: path.win32,
+        platform: "win32",
+        seedRoots: [spelled],
+    });
+    assert.equal(await plainCaps.recordListingChunked(spelled, entries.slice(0, 1), true, spelled), true);
+    assert.equal(plainCaps.canRead(`${spelled}\\a.txt`), true);
+});

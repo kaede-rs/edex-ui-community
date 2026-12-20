@@ -22,8 +22,27 @@ import { FS_ENTRY_KIND } from "../shared/rpcSchema.js";
 // Injection points: only the fs/path surface used here, so tests
 // can drive mac/win-shaped paths with a fake fs on any platform.
 export interface FsCapabilitiesFs {
-    realpathSync(path: string): string;
+    // Plain realpathSync is a JS walk that preserves the spelled
+    // components (Windows 8.3 short names like RUNNER~1, typed
+    // case); the native form (and async fs.realpath, which the
+    // bridge pins/hints with) expands to the on-disk spelling.
+    // Comparing the two forms made the same directory unequal, so
+    // canonicalization prefers native wherever it exists.
+    realpathSync: {
+        (path: string): string;
+        native?: (path: string) => string;
+    };
     statSync(path: string): { dev: number; ino: number };
+}
+
+// Sync realpath in the same canonical form async fs.realpath
+// returns (see FsCapabilitiesFs), minus the \\?\ device prefix
+// Windows native realpath may carry: bridge pins captured with
+// this compare equal to FsCapabilities' internal real forms,
+// and dialogs show the plain expanded spelling.
+export function canonicalRealpathSync(p: string): string {
+    const real = (nodeFs.realpathSync.native ?? nodeFs.realpathSync)(p);
+    return real.replace(/^\\\\[?.]\\UNC\\/i, "\\\\").replace(/^\\\\[?.]\\(?=[a-zA-Z]:\\)/, "");
 }
 
 export interface FsCapabilitiesPath {
@@ -1010,10 +1029,12 @@ export class FsCapabilities {
         for (;;) {
             try {
                 // Normalize the realpath result too: Windows
-                // realpath returns the \\?\ form and a posix-shaped
-                // spelling must land in the same canonical form
-                // roots and keys use, or prefix checks miss.
-                const real = this._normalize(this.fs.realpathSync(current));
+                // native realpath returns the \\?\ form (and expands
+                // 8.3 short names the plain walk preserves), and a
+                // posix-shaped spelling must land in the same
+                // canonical form roots and keys use, or prefix
+                // checks miss.
+                const real = this._normalize((this.fs.realpathSync.native ?? this.fs.realpathSync)(current));
                 return tail.length === 0 ? real : this.path.join(real, ...tail.reverse());
             } catch {
                 const parent = this.path.dirname(current);

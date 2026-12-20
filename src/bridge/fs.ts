@@ -9,7 +9,13 @@ import * as crypto from "node:crypto";
 import { confirmRefusalMessage } from "../lib/confirmQueue.js";
 import { sanitizeConfirmText } from "../lib/confirmText.js";
 import { mimeLookup, mimeCharset } from "../lib/mimeLookup.js";
-import { canonicalUncPath, darwinMountRoots, displayOnlyEntries, isUncShareRoot } from "../lib/fsCapabilities.js";
+import {
+    canonicalRealpathSync,
+    canonicalUncPath,
+    darwinMountRoots,
+    displayOnlyEntries,
+    isUncShareRoot,
+} from "../lib/fsCapabilities.js";
 import { invoke } from "./context.js";
 import type { BridgeContext } from "./context.js";
 import { registerFileBytes, registerMediaFile } from "../main/fileBytesServer.js";
@@ -474,7 +480,7 @@ async function grantMount(deps: FsDeps, dirPath: unknown): Promise<boolean> {
     let realResolved = uncShare ? (canonicalUncPath(resolved) ?? path.resolve(resolved)) : resolved;
     if (!uncShare) {
         try {
-            realResolved = fs.realpathSync(resolved);
+            realResolved = canonicalRealpathSync(resolved);
         } catch {
             // Keep the spelled path; grantMount re-checks anyway.
         }
@@ -509,7 +515,7 @@ async function grantMount(deps: FsDeps, dirPath: unknown): Promise<boolean> {
     let realAfter = uncShare ? (canonicalUncPath(resolved) ?? path.resolve(resolved)) : resolved;
     if (!uncShare) {
         try {
-            realAfter = fs.realpathSync(resolved);
+            realAfter = canonicalRealpathSync(resolved);
         } catch {
             // Keep the spelled path; the comparison below decides.
         }
@@ -547,7 +553,21 @@ async function listDir(deps: FsDeps, dirPath: unknown) {
     // Pin the real dir before reading: if the path is swapped for
     // another directory mid-listing, the contents read must not be
     // returned (or recorded) under this name — re-checked below.
+    // The recording pin is captured in FsCapabilities' canonical
+    // sync form: the async realpath spelling (8.3-expanded on
+    // Windows) need not string-match the sync form recording
+    // re-derives, which refused unchanged dirs under RUNNER~1.
     const realBefore = await fs.promises.realpath(resolved).catch(() => null);
+    // Granted listings only: a display-only ancestor may be an
+    // ungranted UNC spelling a sync realpath must not touch.
+    let pinReal: string | null = null;
+    if (verdict.grant) {
+        try {
+            pinReal = canonicalRealpathSync(resolved);
+        } catch {
+            pinReal = null;
+        }
+    }
     // Sequential opendir read with the cap applied as entries
     // arrive: readdir materialized the whole directory (unbounded)
     // before the 20000 cap could reject it.
@@ -666,13 +686,13 @@ async function listDir(deps: FsDeps, dirPath: unknown) {
     }
     // Awaited: capability recording must finish before the
     // renderer can click/read what the listing displays. Pinned
-    // to realBefore: a swap after the check above (incl. while
+    // to pinReal: a swap after the check above (incl. while
     // queued behind another recording) records nothing and the
     // listing is refused, not shown unrecorded.
-    if (verdict.grant && realBefore === null) {
+    if (verdict.grant && (realBefore === null || pinReal === null)) {
         reject("listDir denied: directory changed while listing");
     }
-    const recorded = await fsCaps.recordListingChunked(resolved, out, verdict.grant, realBefore ?? undefined);
+    const recorded = await fsCaps.recordListingChunked(resolved, out, verdict.grant, pinReal ?? undefined);
     if (verdict.grant && !recorded) {
         reject("listDir denied: directory changed while listing");
     }
