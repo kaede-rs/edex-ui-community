@@ -67,8 +67,10 @@ export interface ListedEntryInput {
     // realPath spares a sync realpath per symlink (20k links cost
     // ~360ms sync); a swap after the hint is caught by canRead/
     // canList re-resolving against the recorded realPath.
-    // targetMissing (realpath ENOENT) records the spelled path,
-    // exactly what the sync fallback produced for dangling links.
+    // targetMissing (realpath ENOENT) records the link's own
+    // real location (dirReal + name): the spelled path may sit
+    // under a symlinked alias (/var -> /private/var on macOS)
+    // that no root prefix matches.
     realPath?: unknown;
     targetMissing?: unknown;
     // listDir refused to touch this link's target (ungranted UNC
@@ -174,7 +176,7 @@ export class FsCapabilities {
         this.caseInsensitivePaths = pathImpl.sep === "\\" || platform === "darwin";
         // cwd grants in grant order, capped (see grantRoot); seed roots exempt. Known mounts are NOT
         // grants — a mount becomes a root via grantMount() after main-side confirmation.
-        this.knownMounts = new Set(mountRoots.map((root) => this._key(root)));
+        this.knownMounts = this._mountKeySet(mountRoots);
         // Sealed files (lastWindowState.json, versions_log.json): like protected but not even openable
         // externally. Protected dirs (themes/keyboards/fonts) need write confirmation: persistence the
         // renderer must not rewrite silently.
@@ -190,6 +192,12 @@ export class FsCapabilities {
         // stay as canonicalized: path.resolve collapses \\server
         // to a rooted local path, losing the network host.
         if (this.platform === "win32") {
+            // Extended-length/device drive spellings (\\?\C:\...,
+            // the form Windows realpath returns) name the same
+            // local file as the plain drive spelling; canonicalize
+            // so sync/async realpath forms compare equal.
+            const deviceDrive = /^\\\\[?.]\\([a-zA-Z]:\\[\s\S]*)$/.exec(p);
+            if (deviceDrive) return this.path.resolve(deviceDrive[1] as string);
             const canonical = canonicalUncPath(p);
             if (canonical !== null) {
                 return /^\\\\[^\\]+\\[^\\]+/.test(canonical) ? this.path.resolve(canonical) : canonical;
@@ -235,14 +243,13 @@ export class FsCapabilities {
         return canonical !== null && this._isSensitivePath(canonical);
     }
 
+    // Real identity of a path, missing targets included: a
+    // dangling link or not-yet-created child under a symlinked
+    // alias (/var -> /private/var) resolves through its parent
+    // chain, so roots/entries/ancestors compare in one spelling
+    // instead of the alias form no root prefix matches.
     private _real(p: string): string {
-        const normalized = this._normalize(p);
-        if (this._isSpelledOnlyPath(normalized)) return normalized;
-        try {
-            return this.fs.realpathSync(p);
-        } catch {
-            return normalized;
-        }
+        return this._realOrParent(p);
     }
 
     private _isWithin(child: string, parent: string): boolean {
@@ -492,8 +499,25 @@ export class FsCapabilities {
         return this.platform === "win32" ? canonicalUncPath(this._normalize(dir)) : null;
     }
 
+    // Known mounts keyed by spelled and real form both: the
+    // probe may report an alias spelling (/var/... on macOS)
+    // while a request through a symlink resolves to the real
+    // form (/private/var/...), and either must match. Filesystem
+    // roots skip the realpath (a drive root's real form is
+    // itself; sync-touching every drive on each refresh could
+    // hang on a dead mapped drive).
+    private _mountKeySet(roots: string[]): Set<string> {
+        const keys = new Set<string>();
+        for (const root of roots) {
+            keys.add(this._key(root));
+            const normalized = this._normalize(root);
+            if (this.path.parse(normalized).root !== normalized) keys.add(this._key(this._real(root)));
+        }
+        return keys;
+    }
+
     setMountRoots(roots: string[]): void {
-        this.knownMounts = new Set(roots.map((root) => this._key(root)));
+        this.knownMounts = this._mountKeySet(roots);
     }
 
     isKnownMount(dir: string): boolean {
@@ -543,7 +567,8 @@ export class FsCapabilities {
         const canonical = this._uncCanonical(dir);
         const real = canonical !== null && isUncShareRoot(canonical) ? canonical : this._real(dir);
         // The dialog pin may carry any spelling of the same share.
-        const expected = expectedReal === undefined ? undefined : (canonicalUncPath(expectedReal) ?? expectedReal);
+        const expected =
+            expectedReal === undefined ? undefined : (canonicalUncPath(expectedReal) ?? this._normalize(expectedReal));
         if (expected !== undefined && real !== expected) return false;
         this._addBrowsedDir(real);
         return true;
@@ -658,7 +683,10 @@ export class FsCapabilities {
         // Only dirs inside the roots become browsed roots
         // (grantMount/grantRoot add roots explicitly).
         const dirReal = this._real(dir);
-        if (expectedReal !== undefined && dirReal !== expectedReal) return null;
+        // The pin may carry another spelling of the same dir
+        // (async realpath's \\?\ form on Windows); compare
+        // canonical forms, not raw strings.
+        if (expectedReal !== undefined && dirReal !== this._normalize(expectedReal)) return null;
         if (!this._withinRoots(dirReal)) return null;
         this._addBrowsedDir(dirReal);
         this._revokeStaleListing(dir, dirReal);
@@ -810,9 +838,11 @@ export class FsCapabilities {
         // is caught by canRead/canList re-checking _real.
         const realPath =
             typeof entry.realPath === "string"
-                ? entry.realPath
+                ? this._normalize(entry.realPath)
                 : entry.targetMissing === true
-                  ? normalized
+                  ? isDirectChild
+                      ? ctx.dirRealPrefix + this.path.basename(normalized)
+                      : this._realOrParent(entryPath)
                   : entry.isSymbolicLink === false && !this.caseInsensitivePaths && isDirectChild
                     ? this.path.join(ctx.dirReal, this.path.basename(normalized))
                     : this._real(entryPath);
@@ -979,7 +1009,11 @@ export class FsCapabilities {
         let current = normalized;
         for (;;) {
             try {
-                const real = this.fs.realpathSync(current);
+                // Normalize the realpath result too: Windows
+                // realpath returns the \\?\ form and a posix-shaped
+                // spelling must land in the same canonical form
+                // roots and keys use, or prefix checks miss.
+                const real = this._normalize(this.fs.realpathSync(current));
                 return tail.length === 0 ? real : this.path.join(real, ...tail.reverse());
             } catch {
                 const parent = this.path.dirname(current);

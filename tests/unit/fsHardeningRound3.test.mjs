@@ -205,6 +205,44 @@ test("grantMount: symlink swapped to another mount during the dialog grants noth
     assert.equal(caps.canList(mountB).ok, false);
 });
 
+test("grantMount: mount known by alias spelling matches its real form (darwin /var)", () => {
+    // macOS: mount candidates spelled /var/folders/... resolve
+    // to /private/var/folders/...; a request through a symlink
+    // must still be recognized as that known mount (it was
+    // refused as "not a known mount root" before the dialog),
+    // while the dialog pin still rejects a swapped target.
+    const spelledA = "/var/folders/x/a";
+    const spelledB = "/var/folders/x/b";
+    const realA = "/private/var/folders/x/a";
+    const realB = "/private/var/folders/x/b";
+    const existing = new Map([
+        [spelledA, realA],
+        [spelledB, realB],
+        ["/var/folders/x/link", realA],
+        ["/var/folders/x/link-b", realB],
+    ]);
+    const fakeFs = {
+        realpathSync: (p) => {
+            const hit = existing.get(p);
+            if (hit) return hit;
+            throw Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+        },
+        statSync: () => ({ dev: 1, ino: 1 }),
+    };
+    const caps = new FsCapabilities({
+        fsImpl: fakeFs,
+        pathImpl: path.posix,
+        platform: "darwin",
+        mountRoots: [spelledA, spelledB],
+    });
+    assert.equal(caps.mountGrantVerdict("/var/folders/x/link").known, true, "alias-spelled mount recognized");
+    // Swapped during the dialog: pin names A, link now resolves to B.
+    assert.equal(caps.grantMount("/var/folders/x/link-b", true, realA), false, "pin mismatch grants nothing");
+    assert.equal(caps.canList(realB).ok, false, "swapped-in mount not granted");
+    assert.equal(caps.grantMount("/var/folders/x/link", true, realA), true, "pinned mount grants");
+    assert.equal(caps.canList(realA).grant, true);
+});
+
 test("listDir: directory swapped mid-listing returns and records nothing", async (t) => {
     if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
     const home = tmpDir("edex-list-swap-");

@@ -4,7 +4,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
 import { registerFsBridge } from "../../src/bridge/fs.ts";
@@ -134,7 +133,9 @@ test("symlink escape and sensitive target stay unrecorded with hints", async (t)
 });
 
 test("listDir payload carries no path/hints; recording still grants reads", async (t) => {
-    const base = tmpDir("edex-payload-");
+    // Canonical fixture spelling (tmpdir aliases: macOS /var,
+    // Windows 8.3), like the chunked-recording tests above.
+    const base = fs.realpathSync(tmpDir("edex-payload-"));
     t.after(() => fs.rmSync(base, { recursive: true, force: true }));
     fs.writeFileSync(path.join(base, "a.txt"), "hello");
     trySymlink(path.join(base, "a.txt"), path.join(base, "b.txt"));
@@ -209,38 +210,153 @@ test("sensitive additions: vault token, solana keypair, flatpak chat profiles", 
     assert.equal(sensitive("/home/u/project/id.json"), false);
     assert.equal(sensitive("/home/u/.var/app/org.gimp.GIMP/config/gimprc"), false);
     assert.equal(sensitive("/home/u/Documents/vault-notes.txt"), false);
-    assert.equal(os.platform() === "win32" || sensitive("/home/u/.config/solana/cli/config.yml"), false);
+    assert.equal(sensitive("/home/u/.config/solana/cli/config.yml"), false);
+    // Same verdicts under win32 path shaping (injected, so this
+    // runs on every host): only the keypair file is sensitive.
+    const winCaps = new FsCapabilities({ pathImpl: path.win32, platform: "win32" });
+    assert.equal(winCaps.isSensitive("C:\\Users\\u\\.config\\solana\\id.json"), true);
+    assert.equal(winCaps.isSensitive("C:\\Users\\u\\.config\\solana\\cli\\config.yml"), false);
 });
 
 test("recordListing escape verdict memoizes per target dir; root-exact and sibling-prefix edges hold", () => {
-    const caps = new FsCapabilities({ seedRoots: ["/home/u"] });
-    const link = (name, realPath, isDirectory = false) => ({
-        name,
-        path: `/home/u/dir/${name}`,
-        isSymbolicLink: true,
-        isDirectory,
-        isFile: !isDirectory,
-        realPath,
+    // Platform-injected variants, identical verdicts on every
+    // host: posix/linux, win32 (drive/case/backslash shaping of
+    // the same spelled paths), and darwin where /home resolves
+    // through the APFS firmlink so roots/hints carry the real
+    // /System/Volumes/Data spelling while requests spell /home.
+    // The un-injected form failed on macOS (/home realpath) and
+    // Windows (posix hints vs drive roots) for spelling reasons
+    // alone, not verdict reasons.
+    const identityFs = { realpathSync: (p) => p, statSync: () => ({ dev: 1, ino: 1 }) };
+    const darwinFs = {
+        realpathSync: (p) => {
+            if (p === "/home") return "/System/Volumes/Data/home";
+            throw Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+        },
+        statSync: () => ({ dev: 1, ino: 1 }),
+    };
+    const variants = [
+        {
+            label: "linux",
+            options: { fsImpl: identityFs, pathImpl: path.posix, platform: "linux" },
+            key: (name) => `/home/u/dir/${name}`,
+            hints: {
+                esc: (n) => `/elsewhere/${n}.txt`,
+                sibling: "/home/u2/secret.txt",
+                inside: "/home/u/docs/ok.txt",
+                root: "/home/u",
+            },
+        },
+        {
+            label: "win32",
+            options: { fsImpl: identityFs, pathImpl: path.win32, platform: "win32" },
+            key: (name) => path.win32.resolve(`/home/u/dir/${name}`).toLowerCase(),
+            hints: {
+                esc: (n) => `/elsewhere/${n}.txt`,
+                sibling: "/home/u2/secret.txt",
+                inside: "/home/u/docs/ok.txt",
+                root: "/home/u",
+            },
+        },
+        {
+            label: "darwin",
+            options: { fsImpl: darwinFs, pathImpl: path.posix, platform: "darwin" },
+            key: (name) => `/home/u/dir/${name}`,
+            hints: {
+                esc: (n) => `/elsewhere/${n}.txt`,
+                sibling: "/System/Volumes/Data/home/u2/secret.txt",
+                inside: "/System/Volumes/Data/home/u/docs/ok.txt",
+                root: "/System/Volumes/Data/home/u",
+            },
+        },
+    ];
+    for (const { label, options, key, hints } of variants) {
+        const caps = new FsCapabilities({ ...options, seedRoots: ["/home/u"] });
+        const link = (name, realPath, isDirectory = false) => ({
+            name,
+            path: `/home/u/dir/${name}`,
+            isSymbolicLink: true,
+            isDirectory,
+            isFile: !isDirectory,
+            realPath,
+        });
+        caps.recordListing(
+            "/home/u/dir",
+            [
+                link("esc-1", hints.esc("one")),
+                link("esc-2", hints.esc("two")),
+                link("sibling", hints.sibling),
+                link("inside", hints.inside),
+                link("root-itself", hints.root, true),
+            ],
+            true
+        );
+        const recorded = (name) => caps.listedEntries.has(key(name));
+        assert.equal(recorded("esc-1"), false, `${label}: escape target unrecorded`);
+        assert.equal(recorded("esc-2"), false, `${label}: memoized escape verdict still denies`);
+        assert.equal(recorded("sibling"), false, `${label}: prefix sibling /home/u2 is not inside /home/u`);
+        assert.equal(recorded("inside"), true, `${label}: inside target records`);
+        assert.equal(recorded("root-itself"), true, `${label}: target exactly a root records`);
+        // canList prefix form: ancestor display-only, sibling denied.
+        assert.deepEqual(caps.canList("/home"), { ok: true, grant: false }, `${label}: ancestor display-only`);
+        assert.deepEqual(caps.canList("/home/u2"), { ok: false, grant: false }, `${label}: sibling denied`);
+        assert.deepEqual(caps.canList("/home/u/sub"), { ok: true, grant: true }, `${label}: inside grants`);
+    }
+});
+
+test("dangling link under a symlinked alias dir records at its real location (darwin /var)", () => {
+    // macOS tmpdir spelling: requests spell /var/folders/... but
+    // every realpath lands in /private/var/folders/..., so roots
+    // hold the /private form. A dangling link recorded under its
+    // spelled path matched no root prefix and vanished.
+    const spelled = "/var/folders/x/base";
+    const real = "/private/var/folders/x/base";
+    const existing = new Map([
+        [spelled, real],
+        ["/var/folders/x", "/private/var/folders/x"],
+    ]);
+    const fakeFs = {
+        realpathSync: (p) => {
+            const hit = existing.get(p);
+            if (hit) return hit;
+            throw Object.assign(new Error(`ENOENT: ${p}`), { code: "ENOENT" });
+        },
+        statSync: () => ({ dev: 1, ino: 1 }),
+    };
+    const caps = new FsCapabilities({
+        fsImpl: fakeFs,
+        pathImpl: path.posix,
+        platform: "darwin",
+        seedRoots: [spelled],
     });
     caps.recordListing(
-        "/home/u/dir",
+        spelled,
         [
-            link("esc-1", "/elsewhere/one.txt"),
-            link("esc-2", "/elsewhere/two.txt"),
-            link("sibling", "/home/u2/secret.txt"),
-            link("inside", "/home/u/docs/ok.txt"),
-            link("root-itself", "/home/u", true),
+            {
+                name: "escape.txt",
+                path: `${spelled}/escape.txt`,
+                isFile: true,
+                isSymbolicLink: true,
+                realPath: "/private/var/folders/x/outside/secret.txt",
+            },
+            {
+                name: "key.txt",
+                path: `${spelled}/key.txt`,
+                isFile: true,
+                isSymbolicLink: true,
+                realPath: `${real}/.ssh/id_rsa`,
+            },
+            {
+                name: "dangling.txt",
+                path: `${spelled}/dangling.txt`,
+                isFile: false,
+                isSymbolicLink: true,
+                targetMissing: true,
+            },
         ],
         true
     );
-    const recorded = (name) => caps.listedEntries.has(`/home/u/dir/${name}`);
-    assert.equal(recorded("esc-1"), false, "escape target unrecorded");
-    assert.equal(recorded("esc-2"), false, "memoized escape verdict still denies");
-    assert.equal(recorded("sibling"), false, "prefix sibling /home/u2 is not inside /home/u");
-    assert.equal(recorded("inside"), true);
-    assert.equal(recorded("root-itself"), true, "target exactly a root records");
-    // canList prefix form: ancestor display-only, sibling denied.
-    assert.deepEqual(caps.canList("/home"), { ok: true, grant: false });
-    assert.deepEqual(caps.canList("/home/u2"), { ok: false, grant: false });
-    assert.deepEqual(caps.canList("/home/u/sub"), { ok: true, grant: true });
+    assert.equal(caps.canRead(`${spelled}/escape.txt`), false, "escape target outside roots unrecorded");
+    assert.equal(caps.canRead(`${spelled}/key.txt`), false, "sensitive target unrecorded");
+    assert.equal(caps.canOpen(`${spelled}/dangling.txt`), true, "dangling link recorded as before");
 });

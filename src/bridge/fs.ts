@@ -631,8 +631,8 @@ async function listDir(deps: FsDeps, dirPath: unknown) {
                         if (targetReal.status === "fulfilled") {
                             realPath = targetReal.value;
                         } else if ((targetReal.reason as NodeJS.ErrnoException)?.code === "ENOENT") {
-                            // Dangling: recording keeps the spelled path,
-                            // as the sync realpath fallback did. Other
+                            // Dangling: recording keeps the link's own
+                            // real location (dirReal + name). Other
                             // errors (ELOOP/EACCES) leave no hint, so
                             // recording re-derives exactly as before.
                             targetMissing = true;
