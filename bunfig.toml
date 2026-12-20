@@ -25,7 +25,10 @@ eqeqeq = ["error", "always"]
 prefer-const = "error"
 # One setting covers both: the core rule runs on .js and the
 # typescript-eslint version on .ts.
-no-unused-vars = ["error", { varsIgnorePattern = "^(displayLine|displayTitleScreen|getDisplayName|initSystemInformationProxy)$" }]
+no-unused-vars = [
+    "error",
+    { varsIgnorePattern = "^(displayLine|displayTitleScreen|getDisplayName|initSystemInformationProxy)$" },
+]
 # New renderer state goes on window.edexState, not on fresh
 # window.* globals. Pre-existing assignments carry a per-site
 # eslint-disable with this reason; a new site warns and fails
@@ -35,4 +38,35 @@ no-restricted-syntax = [
     "warn",
     { selector = "AssignmentExpression[left.object.name='window']", message = "Do not add new window.* globals; put new shared renderer state on window.edexState." },
     { selector = "AssignmentExpression[left.property.name='innerHTML']", message = "Avoid innerHTML assignment; use textContent/DOM APIs or justify with an eslint-disable." },
+]
+
+[fmt]
+# Migrated from .prettierrc.json (same keys/values).
+printWidth = 120
+semi = true
+singleQuote = false
+tabWidth = 4
+trailingComma = "es5"
+useTabs = false
+# .svelte files were not formatted under the Prettier config
+# (svelte-check owns them); keep that scope.
+svelte = false
+# Moved from .prettierignore: generated / vendored / data files,
+# never formatted by hand. tests/fixtures/file-icons-rules.js is
+# the test-oracle half of the same generator, byte-pinned by
+# matchIcon.test.mjs.
+ignorePatterns = [
+    "bun.lock",
+    "**/bun.lock",
+    "node_modules/",
+    ".hutch/",
+    ".cottontail-tmp/",
+    "build/",
+    "build-output/",
+    "artifacts/",
+    "media/",
+    "src/assets/**/*.json",
+    "src/assets/misc/file-icons-match.js",
+    "tests/fixtures/file-icons-rules.js",
+    "src/assets/vendor/",
 ]
