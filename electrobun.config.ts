@@ -63,16 +63,32 @@ function mainAssetCopyMap(): Record<string, string> {
             map[`src/assets/${rel}`] = `assets/${rel}`;
         }
     };
-    for (const rel of [
-        "themes",
-        "kb_layouts",
-        "fonts",
-        "icons/file-icons.json",
-        "misc/boot_log.txt",
-        "misc/file-icons-match.js",
-    ]) {
+    for (const rel of ["themes", "kb_layouts", "fonts", "misc/boot_log.txt", "misc/file-icons-match.js"]) {
         add(rel);
     }
+    // file-icons.json: prefer build-view's minified staging
+    // (build/main-assets, written by every build:view run, which
+    // the build scripts run first); fall back to the pretty
+    // source so a bare `hutch electrobun build` still ships
+    // working icons (main JSON.parses either shape).
+    // The staging only wins while it is at least as new as the
+    // source: icons edited without a build:view run must not
+    // ship the stale staging. Official scripts run build:view
+    // first, so their staging is always the newer file.
+    const stagedIcons = path.join(import.meta.dir, "build", "main-assets", "icons", "file-icons.json");
+    const sourceIcons = path.join(import.meta.dir, "src", "assets", "icons", "file-icons.json");
+    const mtimeMs = (file: string): number => {
+        try {
+            return fs.statSync(file).mtimeMs;
+        } catch {
+            return -1;
+        }
+    };
+    map[
+        mtimeMs(stagedIcons) >= mtimeMs(sourceIcons) && mtimeMs(stagedIcons) >= 0
+            ? "build/main-assets/icons/file-icons.json"
+            : "src/assets/icons/file-icons.json"
+    ] = "assets/icons/file-icons.json";
     return map;
 }
 
@@ -143,7 +159,11 @@ export default {
     },
     build: {
         mainProcess: "bun",
-        bun: { entrypoint: "src/bun/index.ts", external: ["systeminformation"] },
+        // minify is a BundlerOptions field (devkit
+        // ElectrobunConfig.ts); whether stable builds already
+        // default to it is unverified, so state it explicitly
+        // instead of depending on the default.
+        bun: { entrypoint: "src/bun/index.ts", external: ["systeminformation"], minify: true },
         // Not the default "build": the view staging dir lives in
         // build/view and must not be treated as build output.
         buildFolder: "build-output",
@@ -158,14 +178,24 @@ export default {
         // CEF everywhere: the UI was built and pixel-tuned on
         // Chromium; WebKitGTK/WKWebView would change font, canvas
         // and WebGL rendering. Size is the accepted cost.
-        linux: { bundleCEF: true, defaultRenderer: "cef", chromiumFlags },
-        mac: { bundleCEF: true, defaultRenderer: "cef", chromiumFlags },
-        win: { bundleCEF: true, defaultRenderer: "cef", chromiumFlags },
+        linux: { bundleCEF: true, defaultRenderer: "cef", chromiumFlags, icon: "media/linuxIcons/512x512.png" },
+        // Electrobun only accepts a .iconset folder or Icon
+        // Composer .icon file for mac.icons, not media/icon.icns;
+        // media/icon.iconset is generated from media/logo.svg.
+        mac: { bundleCEF: true, defaultRenderer: "cef", chromiumFlags, icons: "media/icon.iconset" },
+        win: { bundleCEF: true, defaultRenderer: "cef", chromiumFlags, icon: "media/icon.ico" },
     },
     scripts: {
         // Drop bin/cef resource duplicates (~85MB) that CEF
-        // never reads; see tools/prune-cef-duplicates.ts.
-        postBuild: "tools/prune-cef-duplicates.ts",
+        // never reads; see tools/prune-cef-duplicates.ts. The
+        // prune only ever acts on linux-x64 output, and how a
+        // bare .ts hook path is executed on Windows/macOS is
+        // unverified (shebang/exec-bit semantics do not carry
+        // over), so only register the hook on a Linux host:
+        // other hosts build without it instead of failing the
+        // leg on hook execution. Hutch builds for the host OS,
+        // so no linux-x64 output is produced where it is omitted.
+        ...(process.platform === "linux" ? { postBuild: "tools/prune-cef-duplicates.ts" } : {}),
     },
     runtime: {
         exitOnLastWindowClosed: true,

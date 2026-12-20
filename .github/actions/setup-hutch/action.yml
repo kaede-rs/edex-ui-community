@@ -1,0 +1,58 @@
+name: Install Hutch + Electrobun devkit
+description: >-
+    Install the pinned Hutch release with a hash-verified
+    installer script, add it to PATH, and sync the Electrobun
+    devkit into .hutch/devkit. Caller must run bun install first
+    (sync loads electrobun.config.ts, which walks node_modules).
+
+# Composite action instead of YAML anchors: anchors/aliases are
+# supported on GitHub.com since 2025-09, but a composite keeps
+# the POSIX/Windows branches and the pinned inputs in one place
+# and works on every runner image. The pins themselves stay in
+# the workflow env (ci.yml) and are passed in as inputs; bump
+# version + both installer hashes together there.
+inputs:
+    version:
+        description: Hutch version to install
+        required: true
+    install-sh-sha256:
+        description: SHA256 of the POSIX install.sh
+        required: true
+    install-ps1-sha256:
+        description: SHA256 of the Windows install.ps1
+        required: true
+
+runs:
+    using: composite
+    steps:
+        - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
+          if: runner.os != 'Windows'
+          shell: bash
+          env:
+              HUTCH_VERSION: ${{ inputs.version }}
+              HUTCH_INSTALL_SH_SHA256: ${{ inputs.install-sh-sha256 }}
+          run: |
+              curl -fsSL https://hutch.blackboard.sh/hutch/install.sh -o "$RUNNER_TEMP/hutch-install.sh"
+              if command -v sha256sum > /dev/null 2>&1; then
+                  echo "$HUTCH_INSTALL_SH_SHA256  $RUNNER_TEMP/hutch-install.sh" | sha256sum -c -
+              else
+                  echo "$HUTCH_INSTALL_SH_SHA256  $RUNNER_TEMP/hutch-install.sh" | shasum -a 256 -c -
+              fi
+              sh "$RUNNER_TEMP/hutch-install.sh" --version "$HUTCH_VERSION" --no-modify-path
+              echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
+              "$HOME/.hutch/bin/hutch" electrobun sync
+        - name: Install Hutch (pinned, hash-verified) + Electrobun devkit (Windows)
+          if: runner.os == 'Windows'
+          shell: pwsh
+          env:
+              HUTCH_VERSION: ${{ inputs.version }}
+              HUTCH_INSTALL_PS1_SHA256: ${{ inputs.install-ps1-sha256 }}
+          run: |
+              $installer = Join-Path $env:RUNNER_TEMP "hutch-install.ps1"
+              Invoke-WebRequest -UseBasicParsing -Uri https://hutch.blackboard.sh/hutch/install.ps1 -OutFile $installer
+              $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+              if ($hash -ne $env:HUTCH_INSTALL_PS1_SHA256) { throw "hutch install.ps1 sha256 mismatch: $hash" }
+              & ([scriptblock]::Create((Get-Content -Raw $installer))) -Version $env:HUTCH_VERSION -NoModifyPath
+              "$HOME\.hutch\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+              $env:Path = "$HOME\.hutch\bin;$env:Path"
+              hutch electrobun sync

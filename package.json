@@ -29,11 +29,12 @@
         "build:view": "bun tools/build-view.ts",
         "build:worker": "bun tools/build-worker.ts",
         "build:dev": "bun run build:view && bun run build:worker && hutch electrobun build --env=dev",
-        "build:linux": "bun run build:view && bun run build:worker && hutch electrobun build --env=stable"
+        "build:stable": "bun run build:view && bun run build:worker && hutch electrobun build --env=stable",
+        "build:linux": "bun run build:stable"
     },
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/kaede-rs/eDEX-UI_community.git"
+        "url": "git+https://github.com/kaede-rs/edex-ui-community.git"
     },
     "author": "Gabriel 'Squared' SAILLARD <gabriel@saillard.dev> (https://gaby.dev)",
     "contributors": [
@@ -44,20 +45,20 @@
     ],
     "license": "GPL-3.0-only",
     "bugs": {
-        "url": "https://github.com/kaede-rs/eDEX-UI_community/issues"
+        "url": "https://github.com/kaede-rs/edex-ui-community/issues"
     },
-    "homepage": "https://github.com/kaede-rs/eDEX-UI_community#readme",
+    "homepage": "https://github.com/kaede-rs/edex-ui-community#readme",
     "devDependencies": {
         "@types/bun": "1.5.0",
         "cson-parser": "4.0.9",
         "happy-dom": "^21.0.4",
+        "mime-types": "^3.0.2",
         "pretty-bytes": "^7.2.0",
         "svelte": "^5.61.1",
         "svelte-check": "^4.8.1",
         "typescript": "^6"
     },
     "dependencies": {
-        "@xterm/addon-attach": "^0.12.0",
         "@xterm/addon-fit": "^0.11.0",
         "@xterm/addon-ligatures": "^0.10.0",
         "@xterm/addon-webgl": "^0.19.0",
@@ -66,12 +67,9 @@
         "color": "5.0.3",
         "howler": "2.2.4",
         "maxmind": "^5.1.1",
-        "mime-types": "^3.0.2",
         "pdfjs-dist": "^6.5.438",
-        "shell-env": "4.0.3",
         "smoothie": "1.36.1",
         "systeminformation": "5.33.34",
-        "username": "7.0.0",
         "valibot": "1.6.0"
     }
 }

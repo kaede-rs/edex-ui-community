@@ -8,16 +8,37 @@ on:
         branches: [main]
     pull_request:
         branches: [main]
+    # Manual runs: re-check a leg (e.g. the non-gating launch
+    # smoke) without pushing a commit.
+    workflow_dispatch:
+
+# Superseded PR runs are cancelled; pushes to main always run to
+# completion so their installer artifacts are never half-built.
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+    HUTCH_VERSION: "0.31.0"
+    HUTCH_INSTALL_SH_SHA256: "ac0ad498dfb09d2bc80fc9a6a0254c183cd0f125c83dce32defff65a1cf793e7"
+    HUTCH_INSTALL_PS1_SHA256: "185cc615d3d1b6e7156c104beb902cce3f4b9f35cb3d14df047586aa432883e7"
 
 # Electrobun stack notes:
 # - Bun is the package manager / script runner / test runner, and
 #   the app's main process runs on Electrobun's bundled Bun.
 # - Hutch (Electrobun's build CLI) is installed per job that needs
-#   it; hutch.config.ts pins the Electrobun release (2.0.8), and
+#   it, via the local composite action .github/actions/setup-hutch
+#   (POSIX/Windows branches in one place); hutch.config.ts pins
+#   the Electrobun release (2.0.8), and
 #   `hutch electrobun sync` fetches that devkit into
 #   .hutch/devkit (tsconfig paths resolve 'electrobun/*' there;
 #   `hutch install` alone does not, and typecheck fails).
-#   Hutch itself is not version-pinned here.
+#   Hutch itself is pinned below (HUTCH_VERSION): the official
+#   installer takes --version/-Version and verifies the release
+#   archive against its manifest sha256; CI additionally pins
+#   the installer script's own sha256 before running it, so a
+#   changed script fails the job instead of running unverified.
+#   Bump version + both script hashes together.
 # - No Node setup anywhere: bun lint (Bun >= 1.5, bunfig.toml)
 #   replaced ESLint, and `bun run` runs the svelte-check bin
 #   (node shebang) on Bun itself.
@@ -25,13 +46,23 @@ on:
 #   ~/.bun/install/cache actions/cache step caches downloaded
 #   packages. Requires bun.lock committed; --frozen-lockfile is
 #   the bun equivalent of `npm ci`.
+# - The build job is a matrix over host OS/arch because Electrobun
+#   builds only for the host OS (--arch switches arch within the
+#   same OS only). Linux x64 is the verified target; the Windows
+#   x64 / macOS arm64 / Linux arm64 legs are new, unsigned, and
+#   not yet verified on real hardware. Runner labels are pinned
+#   (windows-2025, macos-26, ubuntu-24.04[-arm]); macos-14 is
+#   retired, do not reintroduce it.
 
 jobs:
     lint:
         name: Lint, format, typecheck & svelte-check
         runs-on: ubuntu-24.04
+        timeout-minutes: 15
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
             - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
               with:
                   bun-version: 1.5.0
@@ -39,17 +70,18 @@ jobs:
               uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: ~/.bun/install/cache
-                  key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+                  key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-bun-
+                      ${{ runner.os }}-${{ runner.arch }}-bun-
             - run: bun install --frozen-lockfile
             # Sync after bun install: it loads electrobun.config.ts,
             # which walks node_modules/systeminformation.
-            - name: Install Hutch + pinned Electrobun devkit
-              run: |
-                  curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh
-                  echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
-                  "$HOME/.hutch/bin/hutch" electrobun sync
+            - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
+              uses: ./.github/actions/setup-hutch
+              with:
+                  version: ${{ env.HUTCH_VERSION }}
+                  install-sh-sha256: ${{ env.HUTCH_INSTALL_SH_SHA256 }}
+                  install-ps1-sha256: ${{ env.HUTCH_INSTALL_PS1_SHA256 }}
             # lint = bun lint + bun check + svelte-check + fmt --check
             # (package.json). TypeScript is pinned to ^6:
             # svelte-check does not support TS 7 yet.
@@ -58,8 +90,11 @@ jobs:
     test-unit:
         name: Unit tests
         runs-on: ubuntu-24.04
+        timeout-minutes: 10
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
             - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
               with:
                   bun-version: 1.5.0
@@ -67,17 +102,20 @@ jobs:
               uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: ~/.bun/install/cache
-                  key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+                  key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-bun-
+                      ${{ runner.os }}-${{ runner.arch }}-bun-
             - run: bun install --frozen-lockfile
             - run: bun test tests/unit
 
     audit:
         name: Dependency audit (high+)
         runs-on: ubuntu-24.04
+        timeout-minutes: 5
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
             - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
               with:
                   bun-version: 1.5.0
@@ -87,11 +125,59 @@ jobs:
             - run: bun audit --audit-level=high
 
     build:
-        name: Build Linux installer (Electrobun)
-        runs-on: ubuntu-24.04
+        name: Build ${{ matrix.label }} installer (Electrobun)
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 45
         needs: [lint, test-unit, audit]
+        strategy:
+            # One platform failing must not cancel the others:
+            # each leg is diagnosed independently.
+            fail-fast: false
+            matrix:
+                include:
+                    # prefix/update are the exact names the verify
+                    # step asserts (only linux-x64 is verified from
+                    # a real build; the rest are inferred from
+                    # Electrobun's naming rules, so a mismatch
+                    # fails the leg with the actual names logged
+                    # instead of silently shipping a wrong-arch
+                    # or misnamed installer). arch is the token
+                    # `file` (Linux/Windows) or `lipo -archs`
+                    # (macOS) must report for the installer binary.
+                    - os: ubuntu-24.04
+                      label: Linux x64
+                      # Existing artifact name, kept for consumers
+                      # of the Linux x64 build.
+                      artifact: Linux-installer
+                      installer: artifacts/*-Setup.tar.gz
+                      prefix: linux-x64-
+                      update: stable-linux-x64-update.json
+                      arch: x86-64
+                    - os: ubuntu-24.04-arm
+                      label: Linux arm64
+                      artifact: Linux-arm64-installer
+                      installer: artifacts/*-Setup.tar.gz
+                      prefix: linux-arm64-
+                      update: stable-linux-arm64-update.json
+                      arch: aarch64
+                    - os: windows-2025
+                      label: Windows x64
+                      artifact: Windows-x64-installer
+                      installer: artifacts/*-Setup.zip
+                      prefix: win-x64-
+                      update: stable-win-x64-update.json
+                      arch: x86-64
+                    - os: macos-26
+                      label: macOS arm64
+                      artifact: macOS-arm64-installer
+                      installer: artifacts/*.dmg
+                      prefix: macos-arm64-
+                      update: stable-macos-arm64-update.json
+                      arch: arm64
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
             - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
               with:
                   bun-version: 1.5.0
@@ -99,46 +185,294 @@ jobs:
               uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: ~/.bun/install/cache
-                  key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+                  key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-bun-
+                      ${{ runner.os }}-${{ runner.arch }}-bun-
             - name: Install Linux build dependencies
+              if: runner.os == 'Linux'
               run: |
                   sudo apt-get update
                   sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
             - run: bun install --frozen-lockfile
+            # Unit tests on every leg, not just Linux x64: the
+            # cross-platform branches (win32/darwin paths, shell
+            # quoting) only execute for real on their own OS.
+            - run: bun test tests/unit
             # Sync after bun install: it loads electrobun.config.ts,
             # which walks node_modules/systeminformation.
-            - name: Install Hutch + pinned Electrobun devkit
-              run: |
-                  curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh
-                  echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
-                  "$HOME/.hutch/bin/hutch" electrobun sync
+            - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
+              uses: ./.github/actions/setup-hutch
+              with:
+                  version: ${{ env.HUTCH_VERSION }}
+                  install-sh-sha256: ${{ env.HUTCH_INSTALL_SH_SHA256 }}
+                  install-ps1-sha256: ${{ env.HUTCH_INSTALL_PS1_SHA256 }}
             # View (Svelte via Bun.build) + sysinfo worker bundles,
-            # then `hutch electrobun build --env=stable`. Unsigned
-            # fork build; output is a tar.gz installer in
-            # artifacts/ (no AppImage anymore).
-            - run: bun run build:linux
+            # then `hutch electrobun build --env=stable` for the
+            # host OS/arch. Unsigned fork build; output is an
+            # installer in artifacts/ (tar.gz on Linux, zip on
+            # Windows, dmg on macOS; no AppImage anymore).
+            - run: bun run build:stable
+            # Signing state is unverified (no certificate is
+            # configured; whether Electrobun ad-hoc signs the
+            # bundle is unknown), so record it instead of
+            # assuming: codesign -dv prints "Signature=adhoc" for
+            # an ad-hoc signature and exits nonzero with "code
+            # object is not signed at all" when unsigned. Never
+            # fail the leg on this; the log ships in the artifact.
+            # The .app location is inferred from the Linux bundle
+            # layout + Electrobun's naming rules, so find absorbs
+            # the exact path/name (spaces included).
+            - name: Report macOS code signature (non-gating)
+              if: runner.os == 'macOS'
+              shell: bash
+              run: |
+                  app="$(find build-output -maxdepth 2 -name '*.app' -type d | head -n 1)"
+                  {
+                      echo "app bundle: ${app:-<none found under build-output/>}"
+                      if [ -n "$app" ]; then
+                          codesign -dv --verbose=4 "$app" 2>&1 || echo "codesign -dv exited $? (unsigned, or see output above)"
+                      fi
+                  } | tee codesign.log
+            # Installer file names follow Electrobun's naming
+            # rules (e.g. linux-x64-eDEX-UICommunity-Setup.tar.gz,
+            # verified locally; win-x64-...-Setup.zip and
+            # macos-arm64-....dmg inferred from the same rules).
+            # upload-artifact's if-no-files-found only errors when
+            # NO pattern matches, so check each pattern here:
+            # exactly one installer and one update.json must
+            # match; zero or several fail the leg. Glob results
+            # land in arrays (nullglob), so a file name with
+            # spaces stays one element instead of splitting.
+            # The single match must also carry this leg's exact
+            # prefix / update.json name from the matrix (a glob
+            # alone would happily ship another leg's installer),
+            # and where the runner has the tools, the installer
+            # binary's arch must match the leg: `file` on the
+            # extracted Linux ./installer / Windows Setup exe,
+            # `lipo -archs` on the .app executable inside the
+            # mounted dmg. The zip/dmg contents are inferred, so
+            # discovery is find-based with a tree dump on failure
+            # (fail-closed: a wrong guess is a red, diagnosable
+            # leg, not a silently unverified artifact). If the
+            # arch tool itself is missing on the runner, the leg
+            # fails (fail-closed): an unverified installer must
+            # not ship green. The error dumps runner diagnostics
+            # (OS/arch, PATH, tool lookups) so a runner-image
+            # change that drops a stock tool is diagnosable.
+            - name: Verify installer artifact and write SHA256SUMS
+              shell: bash
+              run: |
+                  ls -la artifacts/
+                  shopt -s nullglob
+                  installers=( ${{ matrix.installer }} )
+                  updates=( artifacts/stable-*-update.json )
+                  if [ "${#installers[@]}" -ne 1 ]; then
+                      echo "::error::expected exactly 1 installer matching ${{ matrix.installer }}, found ${#installers[@]}: ${installers[*]:-<none>}"
+                      exit 1
+                  fi
+                  if [ "${#updates[@]}" -ne 1 ]; then
+                      echo "::error::expected exactly 1 update.json matching artifacts/stable-*-update.json, found ${#updates[@]}: ${updates[*]:-<none>}"
+                      exit 1
+                  fi
+                  installer_base="$(basename "${installers[0]}")"
+                  update_base="$(basename "${updates[0]}")"
+                  case "$installer_base" in
+                      "${{ matrix.prefix }}"*) ;;
+                      *)
+                          echo "::error::installer $installer_base does not start with expected prefix ${{ matrix.prefix }} (inferred name; actual artifacts/ listing above)"
+                          exit 1
+                          ;;
+                  esac
+                  if [ "$update_base" != "${{ matrix.update }}" ]; then
+                      echo "::error::update.json is $update_base, expected ${{ matrix.update }} (inferred name; actual artifacts/ listing above)"
+                      exit 1
+                  fi
+                  # Binary arch check (see step comment). Extract
+                  # or mount into a temp dir; never modify the
+                  # artifact that gets hashed and uploaded below.
+                  arch_tmp="$(mktemp -d)"
+                  arch_target=""
+                  arch_report=""
+                  if [ "$RUNNER_OS" = "Linux" ]; then
+                      tar -xzf "${installers[0]}" -C "$arch_tmp" ./installer 2>/dev/null \
+                          || tar -xzf "${installers[0]}" -C "$arch_tmp"
+                      arch_target="$(find "$arch_tmp" -maxdepth 3 -name installer -type f | head -n 1)"
+                  elif [ "$RUNNER_OS" = "Windows" ]; then
+                      if command -v unzip > /dev/null 2>&1; then
+                          unzip -q -o "${installers[0]}" -d "$arch_tmp"
+                          find "$arch_tmp" -iname '*.exe' -type f
+                          # Prefer the Setup exe by name: the first
+                          # .exe could be the bundled bun.exe (same
+                          # arch, so the check would pass vacuously)
+                          # or a helper. A fallback pick is logged
+                          # with its real name, never silent.
+                          arch_target="$(find "$arch_tmp" -iname '*setup*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+                          if [ -z "$arch_target" ]; then
+                              arch_target="$(find "$arch_tmp" -iname '*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+                              if [ -n "$arch_target" ]; then
+                                  echo "::warning::no *Setup*.exe in ${installers[0]}; arch-checking fallback exe $arch_target (zip contents are inferred; exe list above)"
+                              fi
+                          fi
+                      else
+                          echo "::error::unzip not found on this runner; installer arch cannot be verified (fail-closed)"
+                          echo "runner diagnostics: RUNNER_OS=$RUNNER_OS RUNNER_ARCH=${RUNNER_ARCH:-<unset>} uname=$(uname -a 2>/dev/null || echo unknown)"
+                          echo "PATH=$PATH"
+                          command -v unzip tar file sha256sum || true
+                          exit 1
+                      fi
+                  elif [ "$RUNNER_OS" = "macOS" ]; then
+                      mkdir -p "$arch_tmp/mnt"
+                      if hdiutil attach -nobrowse -readonly -mountpoint "$arch_tmp/mnt" "${installers[0]}" > "$arch_tmp/hdiutil.log" 2>&1; then
+                          find "$arch_tmp/mnt" -maxdepth 3
+                          app="$(find "$arch_tmp/mnt" -maxdepth 2 -name '*.app' -type d | head -n 1)"
+                          if [ -n "$app" ]; then
+                              find "$app/Contents/MacOS" -type f
+                              # Prefer the app-named/eDEX/launcher
+                              # binary: the first file could be a
+                              # helper or the bundled bun (same
+                              # arch, vacuous pass). Fallback is
+                              # logged with its real name.
+                              arch_target="$(find "$app/Contents/MacOS" -type f \( -name "$(basename "$app" .app)" -o -iname '*edex*' -o -iname 'launcher' \) ! -iname '*helper*' ! -iname 'bun' | head -n 1)"
+                              if [ -z "$arch_target" ]; then
+                                  arch_target="$(find "$app/Contents/MacOS" -type f ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
+                                      if [ -x "$candidate" ]; then
+                                          printf '%s' "$candidate"
+                                          break
+                                      fi
+                                  done)"
+                                  if [ -n "$arch_target" ]; then
+                                      echo "::warning::no app-named/eDEX/launcher binary in $app/Contents/MacOS; arch-checking fallback $arch_target (dmg contents are inferred; file list above)"
+                                  fi
+                              fi
+                          fi
+                      else
+                          cat "$arch_tmp/hdiutil.log"
+                          echo "::error::could not mount ${installers[0]} to verify its arch (dmg layout is inferred; see hdiutil output above)"
+                          exit 1
+                      fi
+                  fi
+                  if [ -n "$arch_target" ]; then
+                      if [ "$RUNNER_OS" = "macOS" ]; then
+                          if command -v lipo > /dev/null 2>&1; then
+                              arch_report="$(lipo -archs "$arch_target" 2>&1 || true)"
+                          else
+                              echo "::error::lipo not found on this runner; installer arch cannot be verified (fail-closed)"
+                              echo "runner diagnostics: RUNNER_OS=$RUNNER_OS RUNNER_ARCH=${RUNNER_ARCH:-<unset>} uname=$(uname -a 2>/dev/null || echo unknown)"
+                              echo "PATH=$PATH"
+                              command -v lipo file xcrun || true
+                              hdiutil detach "$arch_tmp/mnt" || true
+                              exit 1
+                          fi
+                      elif command -v file > /dev/null 2>&1; then
+                          arch_report="$(file "$arch_target")"
+                      else
+                          echo "::error::file not found on this runner; installer arch cannot be verified (fail-closed)"
+                          echo "runner diagnostics: RUNNER_OS=$RUNNER_OS RUNNER_ARCH=${RUNNER_ARCH:-<unset>} uname=$(uname -a 2>/dev/null || echo unknown)"
+                          echo "PATH=$PATH"
+                          command -v file unzip tar || true
+                          exit 1
+                      fi
+                  else
+                      find "$arch_tmp" -maxdepth 4 || true
+                      echo "::error::no installer binary found inside ${installers[0]} to verify arch (contents are inferred; tree above)"
+                      [ "$RUNNER_OS" = "macOS" ] && hdiutil detach "$arch_tmp/mnt" || true
+                      exit 1
+                  fi
+                  if [ -n "$arch_report" ]; then
+                      echo "installer binary arch-checked: $arch_target"
+                      echo "installer arch report: $arch_report"
+                      case "$arch_report" in
+                          *"${{ matrix.arch }}"*) ;;
+                          *)
+                              echo "::error::installer binary arch does not contain expected ${{ matrix.arch }}: $arch_report"
+                              [ "$RUNNER_OS" = "macOS" ] && hdiutil detach "$arch_tmp/mnt" || true
+                              exit 1
+                              ;;
+                      esac
+                  fi
+                  if [ "$RUNNER_OS" = "macOS" ]; then
+                      hdiutil detach "$arch_tmp/mnt" || true
+                  fi
+                  rm -rf "$arch_tmp"
+                  # Hashes for the unsigned installer + update.json,
+                  # basenames only so `sha256sum -c SHA256SUMS`
+                  # works in the downloaded artifact directory.
+                  files=("$(basename "${installers[0]}")" "$(basename "${updates[0]}")")
+                  cd artifacts
+                  if command -v sha256sum > /dev/null 2>&1; then
+                      sha256sum "${files[@]}" > SHA256SUMS
+                  else
+                      shasum -a 256 "${files[@]}" > SHA256SUMS
+                  fi
+                  cat SHA256SUMS
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
-                  name: Linux-installer
+                  name: ${{ matrix.artifact }}
                   path: |
-                      artifacts/*-Setup.tar.gz
-                      artifacts/stable-linux-x64-update.json
+                      ${{ matrix.installer }}
+                      artifacts/stable-*-update.json
+                      artifacts/SHA256SUMS
+                      codesign.log
                   if-no-files-found: error
                   retention-days: 7
 
-    # Launch smoke: builds the dev app and boots it under Xvfb,
-    # waiting for the frontend to connect, then captures a
-    # screenshot. NOT a PR gate yet (continue-on-error): it must
-    # first prove itself with consecutive green runs on GitHub
-    # before it is promoted to a required check.
+    # Launch smoke: builds the dev app AND the stable
+    # installer on every target leg and boots both, waiting
+    # for the frontend to connect (the main process logs
+    # "Connected to frontend!"), the launcher to still be
+    # alive after, and no renderer error (Uncaught/TypeError/
+    # ReferenceError-style lines) in the log; see
+    # .github/scripts/launch-smoke.sh. The dev step proves the
+    # bundle boots; the stable step proves the path users
+    # actually take (self-extracting Setup/installer, dmg
+    # .app first launch), which the dev bundle never touches.
+    # Linux runs under Xvfb and also captures screenshots;
+    # Windows/macOS runners have a real (virtual) desktop
+    # session, so no Xvfb there.
+    # NOT a PR gate (continue-on-error, per leg): a leg is
+    # promoted to a required check only after 3 consecutive
+    # green runs of that leg on main, decided before the next
+    # release (CHANGELOG states the same rule). "Green" is
+    # defined by STEP OUTCOMES, not the job conclusion: with
+    # continue-on-error the job conclusion reads "success"
+    # even when a smoke step failed, so green means both the
+    # dev-smoke and stable-smoke steps have outcome "success"
+    # in the same run (the outcomes step at the end prints
+    # the verdict in those terms). The logs ship as artifacts
+    # either way, so a red leg is diagnosable.
     launch-smoke:
-        name: Launch smoke (non-gating)
-        runs-on: ubuntu-24.04
+        name: Launch smoke ${{ matrix.label }} (non-gating)
+        runs-on: ${{ matrix.os }}
+        timeout-minutes: 45
+        # Same prerequisites as build: do not burn 4 legs x
+        # dev+stable builds when lint/unit/audit already failed.
+        # This does not make smoke itself a gate (see above):
+        # continue-on-error and the 3-green promotion rule are
+        # unchanged, and smoke still runs in parallel with build
+        # rather than after it, so one leg's build failure does
+        # not hide the other legs' smoke results.
+        needs: [lint, test-unit, audit]
         continue-on-error: true
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - os: ubuntu-24.04
+                      label: Linux x64
+                      slug: linux-x64
+                    - os: ubuntu-24.04-arm
+                      label: Linux arm64
+                      slug: linux-arm64
+                    - os: windows-2025
+                      label: Windows x64
+                      slug: windows-x64
+                    - os: macos-26
+                      label: macOS arm64
+                      slug: macos-arm64
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
             - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
               with:
                   bun-version: 1.5.0
@@ -146,51 +480,237 @@ jobs:
               uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
               with:
                   path: ~/.bun/install/cache
-                  key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+                  key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock') }}
                   restore-keys: |
-                      ${{ runner.os }}-bun-
+                      ${{ runner.os }}-${{ runner.arch }}-bun-
             - name: Install Xvfb + Linux runtime libraries
+              if: runner.os == 'Linux'
               run: |
                   sudo apt-get update
                   sudo apt-get install -y xvfb imagemagick libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
             - run: bun install --frozen-lockfile
             # Sync after bun install: it loads electrobun.config.ts,
             # which walks node_modules/systeminformation.
-            - name: Install Hutch + pinned Electrobun devkit
-              run: |
-                  curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh
-                  echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
-                  "$HOME/.hutch/bin/hutch" electrobun sync
+            - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
+              uses: ./.github/actions/setup-hutch
+              with:
+                  version: ${{ env.HUTCH_VERSION }}
+                  install-sh-sha256: ${{ env.HUTCH_INSTALL_SH_SHA256 }}
+                  install-ps1-sha256: ${{ env.HUTCH_INSTALL_PS1_SHA256 }}
             - run: bun run build:dev
-            - name: Launch under Xvfb, wait for frontend connection
+            # The launcher path is verified on Linux x64
+            # (build-output/dev-linux-x64/eDEX-UICommunity-dev/
+            # bin/launcher). The Windows (launcher.exe) and macOS
+            # (.app bundle) layouts are inferred from Electrobun's
+            # naming rules and have never been seen from a real
+            # build, so discover the launcher with find and dump
+            # the build-output tree into the log: a wrong guess
+            # still leaves a diagnosable artifact. Fallbacks if
+            # no file is literally named launcher(.exe): the
+            # app-named/eDEX executable inside a .app's
+            # Contents/MacOS (the usual macOS bundle layout,
+            # where the binary is named after the app, not
+            # "launcher"), then an eDEX/launcher .exe under a
+            # bin/ directory on Windows, then the first
+            # remaining executable in either place. The bundled
+            # bun(.exe) and helpers are never picked, and every
+            # fallback pick is logged with its real name. All
+            # fallbacks are guesses until a real leg goes green.
+            # Running the launcher directly (not `open` on macOS)
+            # is what makes its stdout capturable; that it
+            # behaves the same as a Finder launch on
+            # macOS/Windows is also unverified. Profile
+            # redirection and the verdict live in
+            # .github/scripts/launch-smoke.sh.
+            - name: Launch dev build, wait for frontend connection
+              id: dev-smoke
+              shell: bash
               run: |
-                  Xvfb :99 -screen 0 1920x1080x24 &
-                  export DISPLAY=:99
-                  # Fresh HOME: first-run defaults, settings
-                  # migration and asset mirror are part of what
-                  # this smoke proves; a cached userData must not
-                  # mask a first-run crash.
-                  export HOME="$(mktemp -d)"
-                  build-output/dev-linux-x64/eDEX-UICommunity-dev/bin/launcher --nointro > launch.log 2>&1 &
-                  APP_PID=$!
-                  for i in $(seq 1 45); do
-                      if grep -q "Connected to frontend" launch.log; then
-                          echo "frontend connected after ~$((i * 2))s"
-                          break
+                  : > launch.log
+                  find build-output -maxdepth 4 >> launch.log 2>&1 || true
+                  LAUNCHER="$(find build-output -type f \( -name launcher -o -name launcher.exe \) | head -n 1)"
+                  # Fallbacks prefer app-named/eDEX/launcher
+                  # binaries and never pick the bundled bun(.exe)
+                  # or a helper (booting those proves nothing);
+                  # every fallback pick is logged with its real
+                  # name so a green leg shows what actually ran.
+                  if [ -z "$LAUNCHER" ]; then
+                      LAUNCHER="$(find build-output -type f -path '*.app/Contents/MacOS/*' \( -iname '*edex*' -o -iname 'launcher*' \) ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
+                          if [ -x "$candidate" ]; then
+                              printf '%s' "$candidate"
+                              break
+                          fi
+                      done)"
+                      if [ -n "$LAUNCHER" ]; then
+                          echo "::warning::launcher fallback (.app Contents/MacOS, app-named/eDEX): $LAUNCHER" | tee -a launch.log
                       fi
-                      sleep 2
-                  done
-                  sleep 5
-                  import -window root launch-smoke.png || true
-                  kill $APP_PID || true
-                  cat launch.log
-                  grep -q "Connected to frontend" launch.log
+                  fi
+                  if [ -z "$LAUNCHER" ]; then
+                      LAUNCHER="$(find build-output -type f -path '*.app/Contents/MacOS/*' ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
+                          if [ -x "$candidate" ]; then
+                              printf '%s' "$candidate"
+                              break
+                          fi
+                      done)"
+                      if [ -n "$LAUNCHER" ]; then
+                          echo "::warning::launcher fallback (first non-helper/non-bun executable in .app Contents/MacOS): $LAUNCHER" | tee -a launch.log
+                      fi
+                  fi
+                  if [ -z "$LAUNCHER" ]; then
+                      LAUNCHER="$(find build-output -type f -path '*/bin/*.exe' \( -iname '*edex*.exe' -o -iname '*launcher*.exe' \) ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+                      if [ -n "$LAUNCHER" ]; then
+                          echo "::warning::launcher fallback (bin/ eDEX/launcher exe): $LAUNCHER" | tee -a launch.log
+                      fi
+                  fi
+                  if [ -z "$LAUNCHER" ]; then
+                      LAUNCHER="$(find build-output -type f -path '*/bin/*.exe' ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+                      if [ -n "$LAUNCHER" ]; then
+                          echo "::warning::launcher fallback (first non-bun/non-helper exe under bin/): $LAUNCHER" | tee -a launch.log
+                      fi
+                  fi
+                  if [ -z "$LAUNCHER" ]; then
+                      echo "launcher: <not found>" >> launch.log
+                      cat launch.log
+                      exit 1
+                  fi
+                  bash .github/scripts/launch-smoke.sh launch.log "$LAUNCHER" launch-smoke.png
+            # Stable installer smoke. !cancelled() so a failed
+            # dev smoke does not mask the stable result (both
+            # outcomes count toward green, see job comment).
+            - run: bun run build:stable
+              if: ${{ !cancelled() }}
+            # Installer names/contents are inferred except on
+            # Linux x64 (artifacts/linux-x64-...-Setup.tar.gz
+            # containing ./installer, verified locally): the
+            # Windows zip's Setup exe name and the dmg's .app
+            # name/layout are unseen from a real build.
+            # Discovery is therefore glob/find-based with tree
+            # dumps into the log. Linux/Windows run the
+            # installer in the smoke script's installer mode
+            # (verified on Linux x64: it installs under the
+            # profile, launches the app detached, and exits, so
+            # the script stops that instance and judges a fresh
+            # launch of the installed launcher; Windows
+            # behaving the same is inferred). macOS: copy the
+            # .app out of the mounted dmg (the drag-to-
+            # Applications shape) and launch its executable
+            # directly; a Finder/`open` first launch and the
+            # Gatekeeper prompt remain unverified.
+            - name: Launch stable installer, wait for frontend connection
+              id: stable-smoke
+              if: ${{ !cancelled() }}
+              shell: bash
+              run: |
+                  : > launch-stable.log
+                  ls -la artifacts/ >> launch-stable.log 2>&1 || true
+                  shopt -s nullglob
+                  case "$RUNNER_OS" in
+                      Linux) installers=( artifacts/*-Setup.tar.gz ) ;;
+                      Windows) installers=( artifacts/*-Setup.zip ) ;;
+                      macOS) installers=( artifacts/*.dmg ) ;;
+                      *) installers=() ;;
+                  esac
+                  if [ "${#installers[@]}" -ne 1 ]; then
+                      echo "::error::expected exactly 1 stable installer in artifacts/, found ${#installers[@]}: ${installers[*]:-<none>}"
+                      cat launch-stable.log
+                      exit 1
+                  fi
+                  work="$(mktemp -d)"
+                  profile="$(mktemp -d)"
+                  export EDEX_SMOKE_HOME="$profile"
+                  target=""
+                  if [ "$RUNNER_OS" = "Linux" ]; then
+                      tar -xzf "${installers[0]}" -C "$work"
+                      find "$work" -maxdepth 3 >> launch-stable.log 2>&1 || true
+                      target="$(find "$work" -maxdepth 2 -name installer -type f | head -n 1)"
+                      [ -n "$target" ] && chmod +x "$target" || true
+                  elif [ "$RUNNER_OS" = "Windows" ]; then
+                      if ! command -v unzip > /dev/null 2>&1; then
+                          echo "::error::unzip not found on this runner; cannot extract ${installers[0]}"
+                          cat launch-stable.log
+                          exit 1
+                      fi
+                      unzip -q -o "${installers[0]}" -d "$work"
+                      find "$work" -maxdepth 3 >> launch-stable.log 2>&1 || true
+                      # Setup by name first; the fallback never
+                      # picks the bundled bun.exe or a helper
+                      # (running those is not an install), and
+                      # is logged with its real name.
+                      target="$(find "$work" -iname '*setup*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+                      if [ -z "$target" ]; then
+                          target="$(find "$work" -iname '*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+                          if [ -n "$target" ]; then
+                              echo "::warning::no *Setup*.exe in ${installers[0]}; running fallback exe $target (zip contents are inferred; tree in log)" | tee -a launch-stable.log
+                          fi
+                      fi
+                  elif [ "$RUNNER_OS" = "macOS" ]; then
+                      mkdir -p "$work/mnt"
+                      if ! hdiutil attach -nobrowse -readonly -mountpoint "$work/mnt" "${installers[0]}" >> launch-stable.log 2>&1; then
+                          echo "::error::could not mount ${installers[0]} (dmg layout is inferred; see log)"
+                          cat launch-stable.log
+                          exit 1
+                      fi
+                      find "$work/mnt" -maxdepth 3 >> launch-stable.log 2>&1 || true
+                      app="$(find "$work/mnt" -maxdepth 2 -name '*.app' -type d | head -n 1)"
+                      if [ -n "$app" ]; then
+                          cp -R "$app" "$work/"
+                          copied_app="$work/$(basename "$app")"
+                          # App-named/eDEX/launcher first, never a
+                          # helper or the bundled bun; fallback
+                          # logged with its real name.
+                          target="$(find "$copied_app/Contents/MacOS" -type f \( -name "$(basename "$app" .app)" -o -iname '*edex*' -o -iname 'launcher' \) ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
+                              if [ -x "$candidate" ]; then
+                                  printf '%s' "$candidate"
+                                  break
+                              fi
+                          done)"
+                          if [ -z "$target" ]; then
+                              target="$(find "$copied_app/Contents/MacOS" -type f ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
+                                  if [ -x "$candidate" ]; then
+                                      printf '%s' "$candidate"
+                                      break
+                                  fi
+                              done)"
+                              if [ -n "$target" ]; then
+                                  echo "::warning::no app-named/eDEX/launcher binary in $copied_app/Contents/MacOS; launching fallback $target (dmg contents are inferred; tree in log)" | tee -a launch-stable.log
+                              fi
+                          fi
+                      fi
+                      hdiutil detach "$work/mnt" || true
+                  fi
+                  if [ -z "$target" ]; then
+                      echo "::error::no stable installer executable found inside ${installers[0]} (contents are inferred; tree in log)"
+                      cat launch-stable.log
+                      exit 1
+                  fi
+                  if [ "$RUNNER_OS" = "macOS" ]; then
+                      status=0
+                      bash .github/scripts/launch-smoke.sh launch-stable.log "$target" || status=$?
+                      exit "$status"
+                  fi
+                  EDEX_SMOKE_INSTALLER=1 bash .github/scripts/launch-smoke.sh launch-stable.log "$target" launch-smoke-stable.png
+            # Green is a step-outcome verdict (see job comment):
+            # print it in those terms so nobody reads the
+            # continue-on-error job conclusion as the result.
+            - name: Report smoke outcomes (green definition)
+              if: always()
+              shell: bash
+              run: |
+                  echo "dev smoke outcome: ${{ steps.dev-smoke.outcome }}"
+                  echo "stable smoke outcome: ${{ steps.stable-smoke.outcome }}"
+                  if [ "${{ steps.dev-smoke.outcome }}" = "success" ] && [ "${{ steps.stable-smoke.outcome }}" = "success" ]; then
+                      echo "smoke verdict: GREEN (both smoke steps succeeded)"
+                  else
+                      echo "smoke verdict: NOT GREEN (job conclusion is always success under continue-on-error; do not use it)"
+                  fi
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               if: always()
               with:
-                  name: launch-smoke
+                  name: launch-smoke-${{ matrix.slug }}
                   path: |
                       launch-smoke.png
+                      launch-smoke-stable.png
                       launch.log
+                      launch-stable.log
                   if-no-files-found: ignore
                   retention-days: 7

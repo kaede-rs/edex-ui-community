@@ -1,2 +1,15 @@
+# LF everywhere: Windows checkouts (core.autocrlf) must not
+# rewrite sources, shell/YAML included. text=auto still detects
+# binaries and leaves them alone; the explicit binary rules
+# below cover every binary extension tracked in this repo so a
+# detection flip can never CRLF-mangle them.
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.woff2 binary
+*.wav binary
 src/assets/vendor/** linguist-vendored
 src/assets/misc/file-icons-match.js linguist-generated

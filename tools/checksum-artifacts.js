@@ -1,26 +1,29 @@
-// Write dist/SHA256SUMS for release artifacts so
-// downloads can be verified even though builds are unsigned.
-// Run with Bun: `bun tools/checksum-artifacts.js`.
+// Write artifacts/SHA256SUMS for a local stable build, same files CI sums, so a manual release
+// carries the same integrity file. Sums detect corruption only; unsigned builds prove no
+// authorship. Run: bun run checksum (after build:stable).
 import path from "node:path";
 
-const distDir = path.join(import.meta.dirname, "..", "dist");
+const artifactsDir = path.join(import.meta.dirname, "..", "artifacts");
 const artifacts = [];
-for await (const name of new Bun.Glob("*.{AppImage,dmg,exe,deb,rpm,zip,tar.gz}").scan({ cwd: distDir })) {
+for await (const name of new Bun.Glob("*.{dmg,zip,tar.gz}").scan({ cwd: artifactsDir })) {
+    artifacts.push(name);
+}
+for await (const name of new Bun.Glob("stable-*-update.json").scan({ cwd: artifactsDir })) {
     artifacts.push(name);
 }
 artifacts.sort();
 if (artifacts.length === 0) {
-    console.error("No artifacts found in dist/");
+    console.error("No installer artifacts found in artifacts/ (run `bun run build:stable` first)");
     process.exit(1);
 }
 const lines = [];
 for (const name of artifacts) {
-    // Streamed: AppImages are ~100MB, do not load one into memory.
+    // Streamed: installers are ~189MiB, do not load one into memory.
     const hasher = new Bun.CryptoHasher("sha256");
-    for await (const chunk of Bun.file(path.join(distDir, name)).stream()) {
+    for await (const chunk of Bun.file(path.join(artifactsDir, name)).stream()) {
         hasher.update(chunk);
     }
     lines.push(`${hasher.digest("hex")}  ${name}`);
 }
-await Bun.write(path.join(distDir, "SHA256SUMS"), lines.join("\n") + "\n");
+await Bun.write(path.join(artifactsDir, "SHA256SUMS"), lines.join("\n") + "\n");
 console.log(lines.join("\n"));
