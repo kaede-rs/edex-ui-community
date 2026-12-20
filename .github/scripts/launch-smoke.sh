@@ -24,17 +24,33 @@
 # extracted, installed the uninstaller under the profile and
 # printed the completion line) but the extractor process then
 # stayed alive without ever logging a frontend connection,
-# so judging it as the app can never pass. So: run it, wait
+# so judging it as the app can never pass. Unlike
+# Linux/Windows (stable/app/bin/launcher under the profile),
+# macOS has no installed copy under the profile: the devkit
+# (2.0.8) paths code puts only self-extraction/<hash>.tar
+# and the uninstall manifest under Application
+# Support/<identifier>/stable/, with the app itself living
+# in its .app (execPath example: /Applications/<App>.app/
+# Contents/MacOS/...), and Electrobun's distribution docs
+# call the first launch a "self-replacement". So on macOS
+# the installed launcher is the same Contents/MacOS/launcher
+# path, expanded in place; searching the profile for it
+# (the previous guess) can only miss or pick up staging.
+# So: run it, wait
 # for it to exit, for the completion line (then give it a
 # short grace to exit on its own before killing it), or to
 # stay in the foreground as the app with a connection (in
 # which case the normal verdict applies); stop the instance
 # it auto-launched, then boot the installed launcher it left
-# under the profile and judge that launch normally. Whether
-# the Windows Setup and the macOS installed-launcher path
-# behave the same way is inferred, not verified; a miss
+# under the profile (macOS: the expanded .app launcher) and
+# judge that launch normally. Whether the Windows Setup
+# behaves the same way is inferred, not verified; a miss
 # shows up as the profile tree dump / instance lock in the
-# log, with the real names.
+# log, with the real names. The macOS in-place expansion is
+# inferred from the devkit paths code + distribution docs,
+# not yet seen green in CI; a miss dumps every candidate
+# location (profile, real-home Application Support, the
+# .app tree, xattrs, processes) so the next log settles it.
 #
 # Usage: launch-smoke.sh <log-file> <executable> [screenshot]
 # Env: RUNNER_OS (Linux/macOS/Windows, from the runner),
@@ -89,6 +105,16 @@ phase "start: launcher=$LAUNCHER runner_os=${RUNNER_OS:-<unset>} installer_mode=
 # guaranteed there. The runner is ephemeral either way, so
 # the real profile starts empty and only state an earlier
 # step of this same job created could leak in.
+# Kept for macOS diagnostics: if the native extractor
+# resolves the home directory without $HOME (NSHomeDirectory),
+# the install records land under the real home instead of
+# the smoke profile, and the dump must show both.
+ORIGINAL_HOME="${HOME:-}"
+# The executable as handed in (installer mode: the
+# self-extractor). On macOS this same path is the installed
+# launcher after in-place expansion, so keep it before
+# LAUNCHER is reassigned to the installed copy.
+INSTALLER_LAUNCHER="$LAUNCHER"
 PROFILE_DIR="${EDEX_SMOKE_HOME:-$(mktemp -d)}"
 mkdir -p "$PROFILE_DIR"
 if [ "$RUNNER_OS" = "Linux" ]; then
@@ -117,12 +143,65 @@ stop_profile_processes() {
             >> "$LOG" 2>&1 || true
     else
         pkill -f "$PROFILE_DIR" >> "$LOG" 2>&1 || true
+        # macOS: the auto-launched instance runs out of the
+        # copied .app (outside the profile), so the profile
+        # pattern never matches it and a surviving instance
+        # would absorb the relaunch via the single-instance
+        # lock. Match the .app dir too, excluding this script
+        # and its ancestors (their command lines can carry
+        # the launcher path as an argument; killing a wrapper
+        # would SIGTERM the whole step).
+        if [ "$RUNNER_OS" = "macOS" ] && [ "${EDEX_SMOKE_INSTALLER:-}" = "1" ]; then
+            local app_dir pid ancestor keep=" $$ "
+            app_dir="$(dirname "$(dirname "$(dirname "$INSTALLER_LAUNCHER")")")"
+            ancestor="$PPID"
+            while [ -n "$ancestor" ] && [ "$ancestor" != "0" ] && [ "$ancestor" != "1" ]; do
+                keep="$keep$ancestor "
+                ancestor="$(ps -o ppid= -p "$ancestor" 2>/dev/null | tr -d ' ')"
+            done
+            for pid in $(pgrep -f "$app_dir" 2>/dev/null || true); do
+                case "$keep" in *" $pid "*) ;; *) kill "$pid" 2>/dev/null || true ;; esac
+            done
+        fi
         for _ in $(seq 1 15); do
             pgrep -f "$PROFILE_DIR" > /dev/null 2>&1 || break
             sleep 2
         done
         pkill -9 -f "$PROFILE_DIR" >> "$LOG" 2>&1 || true
     fi
+}
+
+# macOS installer-mode failure dump: every place the
+# installed app could plausibly be, so one red log settles
+# which guess was wrong. Stdout + log; called only on
+# failure paths (and after the verdict greps, so dump text
+# cannot satisfy or trip them).
+dump_macos_diagnostics() {
+    {
+        echo "=== macOS smoke diagnostics ==="
+        echo "installer launcher: $INSTALLER_LAUNCHER"
+        echo "profile dir: $PROFILE_DIR (HOME=$HOME)"
+        echo "original home: ${ORIGINAL_HOME:-<unset>}"
+        echo "--- processes (edex/launcher/bun) ---"
+        ps aux 2>/dev/null | grep -iE 'edex|launcher|/bun( |$)' | grep -v grep || true
+        echo "--- .app Contents/MacOS ---"
+        ls -la "$(dirname "$INSTALLER_LAUNCHER")" 2>&1 || true
+        echo "--- .app tree (depth 4) ---"
+        find "$(dirname "$(dirname "$(dirname "$INSTALLER_LAUNCHER")")")" -maxdepth 4 2>/dev/null | head -n 200 || true
+        echo "--- xattrs on .app (quarantine check) ---"
+        xattr -lr "$(dirname "$(dirname "$(dirname "$INSTALLER_LAUNCHER")")")" 2>&1 | head -n 50 || true
+        echo "--- codesign ---"
+        codesign -dv --verbose=2 "$(dirname "$(dirname "$(dirname "$INSTALLER_LAUNCHER")")")" 2>&1 || true
+        echo "--- profile tree (depth 9) ---"
+        find "$PROFILE_DIR" -maxdepth 9 2>/dev/null | head -n 400 || true
+        if [ -n "$ORIGINAL_HOME" ] && [ "$ORIGINAL_HOME" != "$PROFILE_DIR" ]; then
+            echo "--- real-home Application Support install records ---"
+            find "$ORIGINAL_HOME/Library/Application Support" -maxdepth 4 \
+                \( -name '.electrobun-uninstall.json' -o -name 'self-extraction' -o -name launcher \) \
+                2>/dev/null | head -n 100 || true
+        fi
+        echo "=== end macOS smoke diagnostics ==="
+    } | tee -a "$LOG"
 }
 
 # Verdict greps are scoped to the launch section of the log
@@ -135,9 +214,28 @@ grep_launch() {
 
 find_installed_launcher() {
     local found
+    # macOS: the .app expands in place (see header), so the
+    # installed launcher is the installer's own path once
+    # the payload markers sit beside it (bundled bun in
+    # Contents/MacOS, version.json in Contents/Resources;
+    # layout verified for the dev bundle, inferred for the
+    # expanded stable bundle). Without markers the expansion
+    # did not happen here; fall through to the profile
+    # search and let the diagnostics dump show the real tree.
+    if [ "$RUNNER_OS" = "macOS" ] && [ -x "$INSTALLER_LAUNCHER" ]; then
+        local macos_dir
+        macos_dir="$(dirname "$INSTALLER_LAUNCHER")"
+        if [ -e "$macos_dir/bun" ] || [ -e "$macos_dir/../Resources/version.json" ]; then
+            printf '%s' "$INSTALLER_LAUNCHER"
+            return
+        fi
+        if [ -z "${MAC_NO_MARKERS_WARNED:-}" ]; then
+            MAC_NO_MARKERS_WARNED=1
+            echo "::warning::macOS .app shows no expansion markers (no bun/version.json beside $INSTALLER_LAUNCHER); searching the profile instead" | tee -a "$LOG" >&2
+        fi
+    fi
     # Prefer the launcher under .../stable/app/ (verified on
-    # Linux: stable/app/bin/launcher; macOS inferred as
-    # stable/app/<App>.app/Contents/MacOS/launcher) over any
+    # Linux: stable/app/bin/launcher) over any
     # other launcher-named file the extractor may have left
     # in a staging/self-extraction dir.
     found="$(find "$PROFILE_DIR" -type f -path '*/stable/app/*' \( -name launcher -o -name launcher.exe \) 2>/dev/null | head -n 1)"
@@ -212,6 +310,7 @@ if [ "${EDEX_SMOKE_INSTALLER:-}" = "1" ]; then
         echo "::error::installer neither exited, completed, nor connected within ~300s"
         kill "$INSTALLER_PID" 2>/dev/null || true
         stop_profile_processes
+        [ "$RUNNER_OS" = "macOS" ] && dump_macos_diagnostics
         cat "$LOG"
         exit 1
     fi
@@ -226,23 +325,24 @@ if [ "${EDEX_SMOKE_INSTALLER:-}" = "1" ]; then
             [ -n "$installed" ] && break
             sleep 2
         done
-        # Depth 9 reaches the inferred macOS installed
-        # launcher (Library/Application Support/<id>/stable/
-        # app/<App>.app/Contents/MacOS/launcher); head caps
-        # the CEF tree so the log stays readable.
+        # Depth 9 reaches Library/Application Support/<id>/
+        # stable/... install records; head caps the CEF tree
+        # so the log stays readable.
         find "$PROFILE_DIR" -maxdepth 9 2>/dev/null | head -n 400 >> "$LOG" || true
         stop_profile_processes
         if [ "$installer_status" -ne 0 ]; then
             echo "::error::installer exited with status $installer_status"
+            [ "$RUNNER_OS" = "macOS" ] && dump_macos_diagnostics
             cat "$LOG"
             exit 1
         fi
         if [ -z "$installed" ]; then
-            echo "::error::no installed launcher found under the smoke profile after install (tree in $LOG)"
+            echo "::error::no installed launcher found after install (tree in $LOG)"
+            [ "$RUNNER_OS" = "macOS" ] && dump_macos_diagnostics
             cat "$LOG"
             exit 1
         fi
-        echo "installed launcher: $installed" >> "$LOG"
+        phase "installed launcher: $installed"
         LAUNCHER="$installed"
         LOG_OFFSET="$(wc -l < "$LOG")"
         echo "launcher: $LAUNCHER (installed by stable installer)" >> "$LOG"
@@ -314,5 +414,9 @@ if [ -n "$renderer_errors" ]; then
     echo "::error::renderer error(s) in $LOG:"
     echo "$renderer_errors"
     status=1
+fi
+# After the verdict greps: dump text must not feed them.
+if [ "$status" -ne 0 ] && [ "$RUNNER_OS" = "macOS" ] && [ "${EDEX_SMOKE_INSTALLER:-}" = "1" ]; then
+    dump_macos_diagnostics
 fi
 exit "$status"

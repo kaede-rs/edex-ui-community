@@ -605,10 +605,12 @@ jobs:
             # prints the completion line, then stays alive
             # without connecting), so the script stops the
             # auto-launched instance and judges a fresh launch
-            # of the installed launcher under the profile.
+            # of the installed launcher (under the profile on
+            # Linux/Windows; on macOS the .app expands in
+            # place, so the same copied .app launcher).
             # Windows Setup behaving the same, and the macOS
-            # installed-launcher path, are inferred; a miss
-            # fails with the profile tree in the log. A
+            # in-place expansion, are inferred; a miss fails
+            # with every candidate location in the log. A
             # Finder/`open` first launch and the Gatekeeper
             # prompt remain unverified.
             - name: Launch stable installer, wait for frontend connection
@@ -682,8 +684,25 @@ jobs:
                       find "$work/mnt" -maxdepth 3 >> launch-stable.log 2>&1 || true
                       app="$(find "$work/mnt" -maxdepth 2 -name '*.app' -type d | head -n 1)"
                       if [ -n "$app" ]; then
-                          cp -R "$app" "$work/"
+                          # ditto, not cp -R: preserves the
+                          # bundle's symlinks/xattrs exactly
+                          # (CEF framework links); a mangled
+                          # copy would fail the launch for a
+                          # reason users never hit. The .app
+                          # expands in place on first launch
+                          # (see launch-smoke.sh), so this copy
+                          # is also the installed app the smoke
+                          # relaunches. xattr/ls go to the log:
+                          # quarantine state and the extractor
+                          # layout are prime suspects if the
+                          # stable leg stays red.
                           copied_app="$work/$(basename "$app")"
+                          ditto "$app" "$copied_app"
+                          {
+                              echo "copied app: $copied_app"
+                              xattr -lr "$copied_app" 2>&1 | head -n 50 || true
+                              ls -la "$copied_app/Contents/MacOS" 2>&1 || true
+                          } >> launch-stable.log 2>&1
                           # App-named/eDEX/launcher first, never a
                           # helper or the bundled bun; fallback
                           # logged with its real name.
