@@ -17,7 +17,10 @@ function source(rel) {
 test("extra tab onclose: identity guard, focus moves only for the visible tab", () => {
     const renderer = source("src/renderer/initUI.ts");
     assert.match(renderer, /if \(window\.term\[tabIndex\] !== extraTerm\) return;/);
-    assert.match(renderer, /if \(window\.currentTerm === tabIndex\) window\.useAppShortcut\("PREVIOUS_TAB"\);/);
+    assert.match(
+        renderer,
+        /if \(window\.currentTerm === tabIndex\)\s*Promise\.resolve\(window\.useAppShortcut\("PREVIOUS_TAB"\)\)\.catch/
+    );
     // Client socket layer also notifies onclose exactly once.
     const terminal = source("src/renderer/components/TerminalClient.svelte");
     assert.match(terminal, /function notifyClose\(e: unknown\): void \{\s*if \(closeNotified\) return;/);

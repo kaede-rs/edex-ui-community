@@ -160,9 +160,9 @@ test("boot log asset is literal text, not HTML entities", () => {
 
 test("TerminalClient starts both addon imports before awaiting either", () => {
     const source = readSource("src/renderer/components/TerminalClient.svelte");
-    const ligaturesImport = source.indexOf('import("./node_modules/@xterm/addon-ligatures');
-    const webglImport = source.indexOf('import("./node_modules/@xterm/addon-webgl');
-    const firstAwait = source.indexOf("await ligaturesImport");
+    const ligaturesImport = source.search(/import\(["'][^"']*addon-ligatures/);
+    const webglImport = source.search(/import\(["'][^"']*addon-webgl/);
+    const firstAwait = source.search(/await\s+\w*[Ll]igatures\w*/);
     assert.ok(ligaturesImport >= 0 && webglImport > ligaturesImport, "both imports started");
     assert.ok(firstAwait > webglImport, "no await between the import starts");
     // loadAddon order is still ligatures first, WebGL second.

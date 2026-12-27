@@ -123,3 +123,50 @@ test("file-icons-rules.js fixture is exactly what the generator renders", () => 
     const committed = fs.readFileSync(new URL("../fixtures/file-icons-rules.js", import.meta.url), "utf8");
     assert.equal(renderMatchRulesFixture(matchIconRules), committed);
 });
+
+import { sanitizeSvg } from "../../tools/file-icons-generator.js";
+
+test("sanitizeSvg strips active content however it is spelled", () => {
+    const cases = [
+        '<path d="M0 0" onload="alert(1)"/>',
+        '<path/onload=alert(1) d="M0 0"/>',
+        "<path d=\"M0 0\" ONCLICK = 'alert(1)'/>",
+        '<script>alert(1)</script><path d="M0 0"/>',
+        '<foreignObject><body onload="alert(1)"></body></foreignObject><path d="M0 0"/>',
+        '<a href="javascript:alert(1)"><path d="M0 0"/></a>',
+        '<a xlink:href="&#106;avascript:alert(1)"><path d="M0 0"/></a>',
+        '<image href="https://example.invalid/x.png"/><path d="M0 0"/>',
+        '<use href="data:image/svg+xml,<svg onload=alert(1)></svg>"/><path d="M0 0"/>',
+        '<path d="M0 0"><animate attributeName="href" values="javascript:alert(1)"/></path>',
+        '<path d="M0 0"><set attributeName="onload" to="alert(1)"/></path>',
+        '<animateTransform attributeName="transform" onbegin="alert(1)"/><path d="M0 0"/>',
+        '<style>@import "https://example.invalid/x.css";</style><path d="M0 0"/>',
+        '<style>.a{fill:url(https://example.invalid/x)}</style><path d="M0 0"/>',
+        '<style>.a{width:expression(alert(1))}</style><path d="M0 0"/>',
+        '<path d="M0 0" style="fill:url(javascript:alert(1))"/>',
+        '<path d="M0 0" fill="url(https://example.invalid/paint)"/>',
+    ];
+    for (const input of cases) {
+        const out = sanitizeSvg(input);
+        assert.doesNotMatch(
+            out,
+            /onload|onclick|onbegin|<script|foreignObject|javascript:|example\.invalid|@import|expression\(|<animate|<set/i,
+            `${input} -> ${out}`
+        );
+        assert.match(out, /M0 0/, `benign path survives: ${input} -> ${out}`);
+    }
+});
+
+test("sanitizeSvg keeps benign icons byte-identical, incl. shipped set", () => {
+    const benign =
+        '<style type="text/css">.st0{fill-rule:evenodd;clip-rule:evenodd;fill:#111418;}</style>' +
+        '<path class="st0" d="M0 0L1 1" style="fill-rule:evenodd;"/>' +
+        '<use href="#shape"/><path fill="url(#grad)" d="M2 2"/>';
+    assert.equal(sanitizeSvg(benign), benign);
+    const icons = JSON.parse(
+        fs.readFileSync(new URL("../../src/assets/icons/file-icons.json", import.meta.url), "utf8")
+    );
+    for (const [name, icon] of Object.entries(icons)) {
+        assert.equal(sanitizeSvg(icon.svg), icon.svg, `shipped icon ${name} unchanged`);
+    }
+});

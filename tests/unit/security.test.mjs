@@ -6,14 +6,19 @@ import { quoteShellArg } from "../../src/lib/shellQuote.ts";
 import { generateTerminalToken, isAuthorizedTerminalClient, isLoopbackAddress } from "../../src/lib/terminalAuth.ts";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
 import { assertPayload } from "../../src/lib/ipcGuard.ts";
-import { validateSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
+import { safeParseSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
 import { normalizeEnv, normalizeShellArgs } from "../../src/lib/settingsNormalize.ts";
-import { validateSettings } from "../../src/lib/settingsSchema.ts";
+import { safeParseSettings } from "../../src/lib/settingsSchema.ts";
 import { makeTree as makeHomeTree } from "./fsHelpers.mjs";
 
-// Security regression tests: terminal socket auth, shell
-// quoting, filesystem capabilities, IPC payload caps, sysinfo
-// allowlist, settings normalization.
+function sysinfoArgs(type, args) {
+    const result = safeParseSysinfoCall(type, args);
+    return result.success ? result.output.args : result.issues[0].message;
+}
+function settingsError(input) {
+    const result = safeParseSettings(input);
+    return result.success ? null : result.issues[0].message;
+}
 
 test("terminal token is high-entropy hex and unique", () => {
     const a = generateTerminalToken();
@@ -168,14 +173,14 @@ test("ipc payload caps reject oversized strings, arrays and nesting", () => {
 });
 
 test("sysinfo allowlist accepts UI methods and rejects inherited/unknown names", () => {
-    assert.deepEqual(validateSysinfoCall("cpu", []), []);
-    assert.deepEqual(validateSysinfoCall("networkStats", ["eth0"]), ["eth0"]);
-    assert.deepEqual(validateSysinfoCall("networkStats", []), []);
-    assert.throws(() => validateSysinfoCall("constructor", []), /not allowed/);
-    assert.throws(() => validateSysinfoCall("__proto__", []), /not allowed/);
-    assert.throws(() => validateSysinfoCall("getStaticData", []), /not allowed/);
-    assert.throws(() => validateSysinfoCall("cpu", ["x"]), /takes no arguments/);
-    assert.throws(() => validateSysinfoCall("networkStats", ["eth0; rm -rf /"]), /interface name/);
+    assert.deepEqual(sysinfoArgs("cpu", []), []);
+    assert.deepEqual(sysinfoArgs("networkStats", ["eth0"]), ["eth0"]);
+    assert.deepEqual(sysinfoArgs("networkStats", []), []);
+    assert.match(sysinfoArgs("constructor", []), /not allowed/);
+    assert.match(sysinfoArgs("__proto__", []), /not allowed/);
+    assert.match(sysinfoArgs("getStaticData", []), /not allowed/);
+    assert.match(sysinfoArgs("cpu", ["x"]), /takes no arguments/);
+    assert.match(sysinfoArgs("networkStats", ["eth0; rm -rf /"]), /interface name/);
 });
 
 test("normalizeShellArgs handles string, quoted and array forms", () => {
@@ -217,11 +222,14 @@ test("normalizeEnv drops denylisted keys with a warning, keeps the rest (setting
     assert.throws(() => normalizeEnv({ PATH: "/evil", FOO: 42 }, collect), /must be a string/);
 });
 
-test("validateSettings enforces semantic ranges", () => {
-    assert.throws(() => validateSettings({ termFontSize: 200 }), /termFontSize must be a number 6-72/);
-    assert.throws(() => validateSettings({ clockHours: 13 }), /clockHours must be 12 or 24/);
-    assert.throws(() => validateSettings({ monitor: -1 }), /monitor must be an integer 0-15/);
-    assert.throws(() => validateSettings({ theme: "../etc/passwd" }), /theme must match/);
-    assert.throws(() => validateSettings({ pingAddr: "1.1.1.1; rm" }), /pingAddr must be/);
-    validateSettings({ termFontSize: 15, clockHours: 12, monitor: 0, theme: "tron", pingAddr: "one.one.one.one" });
+test("settings schema enforces semantic ranges", () => {
+    assert.match(settingsError({ termFontSize: 200 }) ?? "", /termFontSize must be a number 6-72/);
+    assert.match(settingsError({ clockHours: 13 }) ?? "", /clockHours must be 12 or 24/);
+    assert.match(settingsError({ monitor: -1 }) ?? "", /monitor must be an integer 0-15/);
+    assert.match(settingsError({ theme: "../etc/passwd" }) ?? "", /theme must match/);
+    assert.match(settingsError({ pingAddr: "1.1.1.1; rm" }) ?? "", /pingAddr must be/);
+    assert.equal(
+        settingsError({ termFontSize: 15, clockHours: 12, monitor: 0, theme: "tron", pingAddr: "one.one.one.one" }),
+        null
+    );
 });

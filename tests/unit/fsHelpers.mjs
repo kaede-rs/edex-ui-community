@@ -31,13 +31,32 @@ function tmpBase() {
     return [stripped, path.join(process.cwd(), "build", "test-tmp")];
 }
 
+// Every tmpDir is removed at process exit: per-test rmSync was
+// opt-in and most callers skipped it, leaving ~150 dirs per run
+// in /tmp. Exit (not afterAll) because a hook registered here
+// only binds to the first importing file; tests that rmSync
+// their dir earlier are unaffected (force). A dir a test made
+// read-only must not block the rest, hence per-dir try/catch.
+const liveTmpDirs = new Set();
+process.once("exit", () => {
+    for (const dir of liveTmpDirs) {
+        try {
+            fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+            // Best effort: one undeletable fixture must not strand the others.
+        }
+    }
+});
+
 export function tmpDir(prefix = "edex-test-") {
     const safePrefix = prefix.replace(/^\.+/, "");
     let lastError;
     for (const base of tmpBase()) {
         try {
             fs.mkdirSync(base, { recursive: true });
-            return fs.mkdtempSync(path.join(base, safePrefix));
+            const dir = fs.mkdtempSync(path.join(base, safePrefix));
+            liveTmpDirs.add(dir);
+            return dir;
         } catch (err) {
             lastError = err;
         }

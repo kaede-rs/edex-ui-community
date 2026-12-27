@@ -5,7 +5,6 @@ import os from "node:os";
 
 const require = createRequire(import.meta.url);
 const { TerminalServer } = require("../../src/main/terminalServer.ts");
-const { findFreePort } = require("../../src/lib/portProbe.ts");
 import { waitFor } from "./waitFor.mjs";
 
 // These drive a real bash PTY (stty, SIGHUP): POSIX only. The
@@ -13,14 +12,13 @@ import { waitFor } from "./waitFor.mjs";
 const posixOnly = { skip: process.platform === "win32" ? "win32: real bash PTY (stty, SIGHUP) is POSIX only" : false };
 
 async function makeServer() {
-    const port = await findFreePort(31000 + Math.floor(Math.random() * 2000));
     const pushes = [];
     const server = new TerminalServer({
         shell: process.platform === "win32" ? "powershell.exe" : "bash",
         params: ["--norc", "-i"],
         cwd: os.tmpdir(),
         env: { ...process.env, TERM: "xterm-256color", PS1: "PROMPT> " },
-        port,
+        port: 0,
         onPush: (channel, ...args) => pushes.push([channel, ...args]),
     });
     await server.whenListening;

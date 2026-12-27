@@ -1,9 +1,9 @@
-// Modal/filesystem regressions: Modal onclose via the handle,
-// per-modal editor refs, filesystem failure recovery.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { createComponentHarness } from "./componentMount.mjs";
+import { attachFilesystem } from "./filesystemHarness.mjs";
 import { waitFor, assertStays } from "./waitFor.mjs";
+import { clampLongTimers } from "./fakeTimers.mjs";
 
 let dom;
 let bundle;
@@ -132,29 +132,8 @@ test("Modal close is idempotent: onclose and denied sound fire once, closed set 
     await closeAllModals();
 });
 
-function attachFilesystem() {
-    // eslint-disable-next-line no-restricted-syntax -- static test fixture markup
-    document.body.innerHTML =
-        `<section id="filesystem"><h3 class="title"><p>FILESYSTEM</p><p id="fs_disp_title_dir"></p></h3>` +
-        `<div id="fs_disp_container"></div><div id="fs_space_bar"><h3 id="sb_text"></h3>` +
-        `<progress id="sb_bar"></progress></div></section>`;
-    const state = new bundle.FilesystemState();
-    state.attach(
-        {
-            container: document.getElementById("filesystem"),
-            filesContainer: document.getElementById("fs_disp_container"),
-            spaceBarEl: document.getElementById("fs_space_bar"),
-            spaceBarText: document.getElementById("sb_text"),
-            spaceBarProgress: document.getElementById("sb_bar"),
-        },
-        true
-    );
-    state.dirpath = "/home";
-    return state;
-}
-
 test("readFS failure keeps the skeleton and a retry recovers", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const filesContainer = document.getElementById("fs_disp_container");
     let fail = true;
     dom.window.edex.fs.listDir = async () => {
@@ -183,7 +162,7 @@ test("readFS failure keeps the skeleton and a retry recovers", async () => {
 });
 
 test("failed state restores old layout chrome and recovery undoes all of it", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     state._noTracking = true;
     const title = document.querySelector("section#filesystem > h3.title > p:first-of-type");
     title.textContent = "FILESYSTEM - TRACKING FAILED, RUNNING DETACHED FROM TTY";
@@ -234,7 +213,7 @@ test("failed state restores old layout chrome and recovery undoes all of it", as
 });
 
 test("fsSize with no matching mount shows the failure display, not a stuck Calculating", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const text = document.getElementById("sb_text");
     const bar = document.getElementById("sb_bar");
     const originalFsSize = dom.window.si.fsSize;
@@ -278,7 +257,7 @@ test("fsSize with no matching mount shows the failure display, not a stuck Calcu
 });
 
 test("reCalculateDiskUsage: stale fsSize resolution/rejection does not overwrite the latest path", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const text = document.getElementById("sb_text");
     const bar = document.getElementById("sb_bar");
     const originalFsSize = dom.window.si.fsSize;
@@ -332,7 +311,7 @@ test("reCalculateDiskUsage: stale fsSize resolution/rejection does not overwrite
 });
 
 test("readFS during a read queues the latest dir and re-runs for it", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const listed = [];
     const resolvers = new Map();
     dom.window.edex.fs.listDir = (dir) => {
@@ -365,7 +344,7 @@ test("readFS during a read queues the latest dir and re-runs for it", async () =
 });
 
 test("readFS queued behind a failing read still runs and recovers", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     let rejectFirst;
     dom.window.edex.fs.listDir = (dir) =>
         dir === "/gone"
@@ -388,7 +367,7 @@ test("readFS queued behind a failing read still runs and recovers", async () => 
 });
 
 test("render started before a failure does not paint over the error", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     let resolveIcons;
     dom.window.edex.assets.matchIcons = () =>
         new Promise((resolve) => {
@@ -409,7 +388,7 @@ test("render started before a failure does not paint over the error", async () =
 });
 
 test("readDevices started before a failure does not clear it; latest probe wins", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     dom.window.edex.fs.exists = async () => true;
     let resolveBlocks;
     dom.window.si.blockDevices = () =>
@@ -453,7 +432,7 @@ test("readDevices started before a failure does not clear it; latest probe wins"
 });
 
 test("readDevices normalizes Windows drive mounts from systeminformation (C: -> C:\\)", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const existsCalls = [];
     dom.window.edex.fs.exists = async (mount) => {
         existsCalls.push(mount);
@@ -484,7 +463,7 @@ test("readDevices normalizes Windows drive mounts from systeminformation (C: -> 
 });
 
 test("two file editors save their own text to their own file", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     state.cwd = [
         { name: "a.txt", path: "/home/a.txt", type: "file" },
         { name: "b.txt", path: "/home/b.txt", type: "file" },
@@ -518,7 +497,7 @@ test("two file editors save their own text to their own file", async () => {
 });
 
 test("file load failure opens no editor", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     state.cwd = [{ name: "a.txt", path: "/home/a.txt", type: "file" }];
     dom.window.edex.fs.lookupMime = async () => "text/plain";
     dom.window.edex.fs.getMimeCharset = async () => "UTF-8";
@@ -532,7 +511,7 @@ test("file load failure opens no editor", async () => {
 });
 
 test("disk view: two devices on one mount render as two rows", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     await state.render(
         [
             { name: "Alpha (sda)", type: "disk", path: "/mnt/shared" },
@@ -547,7 +526,7 @@ test("disk view: two devices on one mount render as two rows", async () => {
 });
 
 test("stale render does not prune or merge icons over the newer listing", async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const icon = { width: 24, height: 24, svg: "<path/>" };
     state.icons = { "icon-b": icon, file: icon, dir: icon, other: icon, disk: icon };
     let resolveStaleIcons;
@@ -686,6 +665,10 @@ test("globe: encom load failure retries; offline during lookup/list revives no p
     };
     const target = document.createElement("div");
     document.body.appendChild(target);
+    // Build (2000ms), retry (3000ms) and updater (4000ms)
+    // delays are asserted as scheduled, not waited out; the
+    // 10s script-load timeout and poll intervals stay real.
+    const timers = clampLongTimers(2000, 4000);
     const globe = bundle.flushSync(() => bundle.mount(bundle.LocationGlobe, { target }));
     try {
         const api = w.mods.globe;
@@ -693,6 +676,8 @@ test("globe: encom load failure retries; offline during lookup/list revives no p
         await waitFor(() => scripts.length === 1, "first encom load attempt");
         scripts[0].onerror(new Error("vendor script failed"));
         await waitFor(() => scripts.length === 2, "encom load retried after failure");
+        assert.ok(timers.clamped.includes(2000), "initial build delay scheduled");
+        assert.ok(timers.clamped.includes(3000), "retry delay scheduled");
         w.ENCOM = { Globe: FakeGlobe };
         scripts[1].onload(new w.Event("load"));
         await waitFor(() => api.globe, "globe built after encom retry");
@@ -736,6 +721,7 @@ test("globe: encom load failure retries; offline during lookup/list revives no p
         await waitFor(() => rejectCalls >= 1, "rejecting list called");
         await assertStays(() => pinCount === 0, "rejection handled, no pins", 50);
     } finally {
+        timers.restore();
         head.appendChild = realAppend;
         await bundle.unmount(globe);
         target.remove();

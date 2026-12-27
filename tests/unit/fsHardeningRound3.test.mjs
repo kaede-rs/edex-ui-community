@@ -1,7 +1,3 @@
-// Regressions: save-after-delete parent-symlink swap, hardlink
-// alias read/write confirmation, log-sink sanitize, env denylist
-// gaps, write-confirm size display, listDir/readFile/PDF DoS caps,
-// grantMount/listDir swap-during-dialog/listing TOCTOU.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

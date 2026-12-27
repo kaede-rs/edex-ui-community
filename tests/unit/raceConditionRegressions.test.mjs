@@ -1,5 +1,3 @@
-// Race regressions: openPath confirm TOCTOU, RPC rate limit, atomic-write exclusivity, instance-lock
-// empty-file race + relaunch wait, shortcut duplicates, setFullscreen variant, terminal env flag strip.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -11,10 +9,11 @@ const { dispatchInvoke, dispatchSend, registerSend, resetRPCRegistry } = require
 const { registerShellBridge } = require("../../src/bridge/shell.ts");
 const { registerShortcutsBridge } = require("../../src/bridge/shortcuts.ts");
 const { registerWindowBridge } = require("../../src/bridge/window.ts");
-const { writeFileAtomicSync, copyFileAtomicSync } = require("../../src/lib/atomicWrite.ts");
+const { writeFileAtomicSync, copyFileAtomic } = require("../../src/lib/atomicWrite.ts");
 const { acquireInstanceLock } = require("../../src/lib/instanceLock.ts");
 const { sanitizeTerminalEnv } = require("../../src/lib/terminalEnv.ts");
 import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
+import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
 
 const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
 const tmpDir = () => makeTmpDir("edex-race-");
@@ -147,7 +146,7 @@ test("rpc send rate limit: log bucket 50/s, overall 200/s, drops not throws", ()
     }
 });
 
-test("atomic write: no temp leftovers, mode pinned, copy works", () => {
+test("atomic write: no temp leftovers, mode pinned, copy works", async () => {
     const dir = tmpDir();
     try {
         const file = path.join(dir, "settings.json");
@@ -156,7 +155,7 @@ test("atomic write: no temp leftovers, mode pinned, copy works", () => {
         assert.equal(fs.readFileSync(file, "utf-8"), '{"a":1}');
         if (process.platform !== "win32") assert.equal(fs.statSync(file).mode & 0o777, 0o600);
         const copy = path.join(dir, "copy.json");
-        copyFileAtomicSync(file, copy);
+        await copyFileAtomic(file, copy);
         assert.equal(fs.readFileSync(copy, "utf-8"), '{"a":1}');
         assert.deepEqual(fs.readdirSync(dir).sort(), ["copy.json", "settings.json"]);
     } finally {
@@ -166,6 +165,7 @@ test("atomic write: no temp leftovers, mode pinned, copy works", () => {
 
 test("instance lock: empty lockfile filled during grace is respected, not stolen", async () => {
     const dir = tmpDir();
+    const timers = installFakeTimers();
     try {
         const lockFile = path.join(dir, ".instance.lock");
         fs.writeFileSync(lockFile, ""); // starter created, record not yet written
@@ -175,20 +175,22 @@ test("instance lock: empty lockfile filled during grace is respected, not stolen
                 JSON.stringify({ pid: process.ppid, token: "holder", startTime: null, createdAt: Date.now() })
             );
         }, 100);
-        const lock = await acquireInstanceLock(dir);
+        const lock = await advanceUntilSettled(timers, acquireInstanceLock(dir));
         clearTimeout(fill);
         assert.equal(lock, null); // live holder: focus + bow out
         assert.match(fs.readFileSync(lockFile, "utf-8"), /holder/); // not renamed away
     } finally {
+        timers.restore();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
 test("instance lock: empty lockfile never filled is stale after grace", async () => {
     const dir = tmpDir();
+    const timers = installFakeTimers();
     try {
         fs.writeFileSync(path.join(dir, ".instance.lock"), "");
-        const lock = await acquireInstanceLock(dir);
+        const lock = await advanceUntilSettled(timers, acquireInstanceLock(dir));
         assert.ok(lock);
         const record = JSON.parse(fs.readFileSync(path.join(dir, ".instance.lock"), "utf-8"));
         assert.equal(record.pid, process.pid);
@@ -197,12 +199,14 @@ test("instance lock: empty lockfile never filled is stale after grace", async ()
         assert.equal(fs.existsSync(path.join(dir, ".instance.lock")), false);
         lock.release(); // idempotent
     } finally {
+        timers.restore();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
 test("instance lock: fresh unparseable lock is not cleared on matching unparseable reads alone", async () => {
     const dir = tmpDir();
+    const timers = installFakeTimers();
     try {
         const lockFile = path.join(dir, ".instance.lock");
         // Starter is slow to write its record: past the 500ms grace, still unparseable, but mtime is fresh, so it
@@ -214,32 +218,36 @@ test("instance lock: fresh unparseable lock is not cleared on matching unparseab
                 JSON.stringify({ pid: process.ppid, token: "slow-holder", startTime: null, createdAt: Date.now() })
             );
         }, 700);
-        const lock = await acquireInstanceLock(dir);
+        const lock = await advanceUntilSettled(timers, acquireInstanceLock(dir));
         clearTimeout(fill);
         assert.equal(lock, null, "slow starter's lock respected, not stolen");
         assert.match(fs.readFileSync(lockFile, "utf-8"), /slow-holder/);
     } finally {
+        timers.restore();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
 test("instance lock: old unparseable lock is reclaimed", async () => {
     const dir = tmpDir();
+    const timers = installFakeTimers();
     try {
         const lockFile = path.join(dir, ".instance.lock");
         fs.writeFileSync(lockFile, "not a lock record");
         const old = new Date(Date.now() - 60_000);
         fs.utimesSync(lockFile, old, old);
-        const lock = await acquireInstanceLock(dir);
+        const lock = await advanceUntilSettled(timers, acquireInstanceLock(dir));
         assert.ok(lock, "mtime past the clear age: stale");
         lock.release();
     } finally {
+        timers.restore();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
 
 test("instance lock: waitMs waits for the relaunch parent to release", async () => {
     const dir = tmpDir();
+    const timers = installFakeTimers();
     try {
         const lockFile = path.join(dir, ".instance.lock");
         fs.writeFileSync(
@@ -247,11 +255,12 @@ test("instance lock: waitMs waits for the relaunch parent to release", async () 
             JSON.stringify({ pid: process.ppid, token: "parent", startTime: null, createdAt: Date.now() })
         );
         const release = setTimeout(() => fs.unlinkSync(lockFile), 200);
-        const lock = await acquireInstanceLock(dir, { waitMs: 5000 });
+        const lock = await advanceUntilSettled(timers, acquireInstanceLock(dir, { waitMs: 5000 }));
         clearTimeout(release);
         assert.ok(lock);
         lock.release();
     } finally {
+        timers.restore();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });

@@ -6,12 +6,16 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { createComponentHarness } from "./componentMount.mjs";
+import { attachFilesystem } from "./filesystemHarness.mjs";
 import { waitFor } from "./waitFor.mjs";
 
 let dom;
 let bundle;
-// 6,000-row renders under full-suite load need more than the
+// Thousand-row renders under full-suite load need more than the
 // default timeout; same explicit bound as the other mount tests.
+// Row counts are sized to the paths they pin (many 8ms slices;
+// the sort past its 4096-entry sliced threshold), not production
+// scale: happy-dom row creation is ~0.25ms/row and dominated.
 const TEST_TIMEOUT = { timeout: 60000 };
 const harness = createComponentHarness({
     name: "filesystem-render-slicing",
@@ -53,30 +57,15 @@ const harness = createComponentHarness({
 before(
     async () => {
         ({ dom, bundle } = await harness.ensure());
+        // Frame pacing is presentation, not slicing logic: the
+        // 8ms slice budget (performance.now) still decides when
+        // renders yield, but each yield need not wait out a real
+        // 16ms frame — that wait was ~7s of this file. Restored
+        // by the harness cleanup with the other globals.
+        globalThis.requestAnimationFrame = (callback) => setTimeout(() => callback(performance.now()), 0);
     },
     { timeout: 120000 }
 );
-
-function attachFilesystem() {
-    // eslint-disable-next-line no-restricted-syntax -- static test fixture markup
-    document.body.innerHTML =
-        `<section id="filesystem"><h3 class="title"><p>FILESYSTEM</p><p id="fs_disp_title_dir"></p></h3>` +
-        `<div id="fs_disp_container"></div><div id="fs_space_bar"><h3 id="sb_text"></h3>` +
-        `<progress id="sb_bar"></progress></div></section>`;
-    const state = new bundle.FilesystemState();
-    state.attach(
-        {
-            container: document.getElementById("filesystem"),
-            filesContainer: document.getElementById("fs_disp_container"),
-            spaceBarEl: document.getElementById("fs_space_bar"),
-            spaceBarText: document.getElementById("sb_text"),
-            spaceBarProgress: document.getElementById("sb_bar"),
-        },
-        true
-    );
-    state.dirpath = "/home";
-    return state;
-}
 
 function listing(count, mtimeBase = 1700000000000) {
     return Array.from({ length: count }, (_, i) => ({
@@ -91,18 +80,18 @@ function listing(count, mtimeBase = 1700000000000) {
 }
 
 test("large listing renders fully in order, no animationWait leftovers", TEST_TIMEOUT, async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const container = document.getElementById("fs_disp_container");
-    await state.render(listing(6000));
-    assert.equal(container.childNodes.length, 6000);
+    await state.render(listing(1500));
+    assert.equal(container.childNodes.length, 1500);
     assert.equal(container.querySelector(".animationWait"), null, "reveal finished");
     assert.match(container.childNodes[0].textContent, /file-00000\.txt/);
-    assert.match(container.childNodes[5999].textContent, /file-05999\.txt/);
+    assert.match(container.childNodes[1499].textContent, /file-01499\.txt/);
     assert.equal(container.childNodes[123].dataset.fsIndex, "123");
 });
 
 test("identical re-render touches no DOM; raw mtime change rebuilds only that row", TEST_TIMEOUT, async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const container = document.getElementById("fs_disp_container");
     await state.render(listing(200));
     const before = [...container.childNodes];
@@ -124,9 +113,9 @@ test("identical re-render touches no DOM; raw mtime change rebuilds only that ro
 });
 
 test("superseded large render aborts; final DOM is the newer listing only", TEST_TIMEOUT, async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const container = document.getElementById("fs_disp_container");
-    const stale = state.render(listing(6000));
+    const stale = state.render(listing(3000));
     // Let the first render get into its DOM slices, then supersede.
     await waitFor(() => container.childNodes.length > 0, "first render started painting");
     const fresh = listing(3).map((e, i) => ({ ...e, name: `fresh-${i}.txt`, path: `/home/fresh-${i}.txt` }));
@@ -140,7 +129,7 @@ test("superseded large render aborts; final DOM is the newer listing only", TEST
 });
 
 test("render does not clone or mutate entries; fresh identical listing is a no-op", TEST_TIMEOUT, async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const container = document.getElementById("fs_disp_container");
     const entries = [{ name: "Show disks", type: "showDisks" }, { name: "Go up", type: "up" }, ...listing(50)];
     state.cwd = entries;
@@ -158,11 +147,11 @@ test("render does not clone or mutate entries; fresh identical listing is a no-o
 
 test("skip/nointro attach pre-warms icon loads; intro attach does not", TEST_TIMEOUT, async () => {
     const before = window.__matchCalls.length;
-    attachFilesystem();
+    attachFilesystem(bundle);
     assert.equal(window.__matchCalls.length, before, "intro path leaves warm-up to main's timer");
     window.edexState.skipAnimation = true;
     try {
-        attachFilesystem();
+        attachFilesystem(bundle);
         // Empty matchIcons is the matcher pre-warm; it fires at
         // attach (shell build), before any listing/render.
         assert.deepEqual(window.__matchCalls.at(-1), [], "skip pre-warms the matcher at attach");
@@ -171,7 +160,7 @@ test("skip/nointro attach pre-warms icon loads; intro attach does not", TEST_TIM
     }
     window.settings.nointro = true;
     try {
-        attachFilesystem();
+        attachFilesystem(bundle);
         assert.deepEqual(window.__matchCalls.at(-1), [], "nointro pre-warms the matcher at attach");
     } finally {
         window.settings.nointro = false;
@@ -179,7 +168,7 @@ test("skip/nointro attach pre-warms icon loads; intro attach does not", TEST_TIM
 });
 
 test("render superseded inside the slice budget does not paint over the newer listing", TEST_TIMEOUT, async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const container = document.getElementById("fs_disp_container");
     await state.render(listing(3)); // warm icons
     // Freeze the slice clock: sliceYield never frame-yields, so
@@ -204,7 +193,7 @@ test("render superseded inside the slice budget does not paint over the newer li
         return el;
     };
     try {
-        const stale = state.render(listing(6000));
+        const stale = state.render(listing(1500));
         await stale;
         await freshPromise;
     } finally {
@@ -218,7 +207,7 @@ test("render superseded inside the slice budget does not paint over the newer li
 });
 
 test("identical re-render skips icon matching entirely", TEST_TIMEOUT, async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     await state.render(listing(200));
     const matchCalls = window.__matchCalls.length;
     await state.render(listing(200));
@@ -226,7 +215,7 @@ test("identical re-render skips icon matching entirely", TEST_TIMEOUT, async () 
 });
 
 test("placement batches into fragments; reorder reuses elements in new order", TEST_TIMEOUT, async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const container = document.getElementById("fs_disp_container");
     const originalInsertBefore = container.insertBefore.bind(container);
     let insertCount = 0;
@@ -235,15 +224,15 @@ test("placement batches into fragments; reorder reuses elements in new order", T
         return originalInsertBefore(...args);
     };
     try {
-        await state.render(listing(3000));
-        assert.equal(container.childNodes.length, 3000);
-        assert.ok(insertCount < 100, `fragment-batched inserts (${insertCount} for 3000 rows)`);
+        await state.render(listing(1200));
+        assert.equal(container.childNodes.length, 1200);
+        assert.ok(insertCount < 100, `fragment-batched inserts (${insertCount} for 1200 rows)`);
         const before = [...container.childNodes];
         insertCount = 0;
-        await state.render(listing(3000).reverse());
+        await state.render(listing(1200).reverse());
         assert.ok(insertCount < 100, `reorder also batched (${insertCount} inserts)`);
-        assert.match(container.childNodes[0].textContent, /file-02999\.txt/);
-        assert.match(container.childNodes[2999].textContent, /file-00000\.txt/);
+        assert.match(container.childNodes[0].textContent, /file-01199\.txt/);
+        assert.match(container.childNodes[1199].textContent, /file-00000\.txt/);
         assert.ok(
             before.every((el) => container.contains(el)),
             "reorder reuses every element"
@@ -255,7 +244,7 @@ test("placement batches into fragments; reorder reuses elements in new order", T
 });
 
 test("identical re-render mid-reveal finishes the reveal instead of early-returning", TEST_TIMEOUT, async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const container = document.getElementById("fs_disp_container");
     let release;
     const gate = new Promise((resolve) => {
@@ -289,12 +278,12 @@ test("identical re-render mid-reveal finishes the reveal instead of early-return
 });
 
 test("readFS sorts a large shuffled listing category-then-name", TEST_TIMEOUT, async () => {
-    const state = attachFilesystem();
+    const state = attachFilesystem(bundle);
     const container = document.getElementById("fs_disp_container");
     const kinds = [1, 4, 2, 0]; // dir, symlink, file, other
     const categories = ["dir", "symlink", "file", "other"];
-    const entries = Array.from({ length: 6000 }, (_, i) => ({
-        name: `entry-${String((i * 7919) % 6000).padStart(5, "0")}`,
+    const entries = Array.from({ length: 4200 }, (_, i) => ({
+        name: `entry-${String((i * 7919) % 4200).padStart(5, "0")}`,
         kind: kinds[i % 4],
         size: i,
         mtimeMs: 1700000000000 + i,
@@ -307,17 +296,20 @@ test("readFS sorts a large shuffled listing category-then-name", TEST_TIMEOUT, a
         .map((entry) => entry.name);
     window.edex.fs = { listDir: async () => entries };
     try {
+        // readFS resolves once cwd is sorted (render is
+        // fire-and-forget); full-paint completeness is pinned by
+        // the large-listing test, so here only the first painted
+        // rows are checked before superseding the 4200-row paint.
         await state.readFS("/home");
-        await waitFor(
-            () => container.childNodes.length === 6002 && !container.querySelector(".animationWait"),
-            "sorted listing painted"
-        );
         assert.equal(state.cwd[0].name, "Show disks");
         assert.equal(state.cwd[1].name, "Go up");
         assert.deepEqual(
             state.cwd.slice(2).map((entry) => entry.name),
             expected
         );
+        await waitFor(() => container.childNodes.length > 2, "sorted listing started painting");
+        assert.match(container.childNodes[2].textContent, new RegExp(expected[0]));
+        await state.render(listing(3));
     } finally {
         window.edex.fs = {};
     }

@@ -1,0 +1,337 @@
+import { test, before } from "node:test";
+import assert from "node:assert/strict";
+import { createComponentHarness } from "./componentMount.mjs";
+import { waitFor, sleep } from "./waitFor.mjs";
+
+let dom;
+let bundle;
+let mountInto;
+let unmountInto;
+
+const harness = createComponentHarness({
+    name: "renderer-audit",
+    entry: ({ component, src }) => [
+        'export { mount, unmount, flushSync } from "svelte";',
+        `export { Modal } from ${component("modalApi.ts")};`,
+        `export { default as Toplist } from ${component("Toplist.svelte")};`,
+        `export { default as Keyboard } from ${component("Keyboard.svelte")};`,
+        `export { keyboardApi } from ${component("keyboardState.ts")};`,
+        `export { default as FuzzyFinder } from ${component("FuzzyFinder.svelte")};`,
+        `export { writeSettingsFile } from ${component("SettingsEditor.svelte")};`,
+        `export { FilesystemState } from ${component("filesystemState.ts")};`,
+        `export { scheduleSmoothieChart } from ${src("src/renderer/smoothieScheduler.ts")};`,
+        `export { initSystemInformationProxy } from ${src("src/renderer/siProxy.ts")};`,
+    ],
+    setup(w) {
+        w.theme = { r: 1, g: 2, b: 3, colors: { light_black: "#000" }, terminal: {} };
+        w.settings = { excludeThreadsFromToplist: false, shell: "/bin/bash" };
+        w.shortcuts = [{ trigger: "Ctrl+L", type: "shell", action: "ls", linebreak: true, enabled: true }];
+        w.edexAppInfo = { platform: "linux", resolvedShell: "/bin/bash" };
+        w.edexPaths = { userData: "/data", themesDir: "/data/themes", keyboardsDir: "/data/keyboards" };
+        w._escapeHtml = (text) => String(text);
+        w._delay = async () => {};
+        w.audioManager = Object.fromEntries(
+            ["folder", "info", "denied", "error", "alarm", "stdin", "granted"].map((name) => [name, { play() {} }])
+        );
+        w.keyboard = { detach() {}, attach() {}, container: { dataset: {} } };
+        w.currentTerm = 0;
+        w.term = { 0: { term: { focus() {} }, cwd: "/home", write() {}, writelr() {} } };
+        w.si = { fsSize: async () => [], blockDevices: async () => [] };
+        w.passwordMode = "true";
+        w.mods = { netstat: { iface: "eth0", offline: false }, globe: { addTemporaryConnectedMarker: async () => {} } };
+        w.useAppShortcut = async () => true;
+        w.fsDisp = { cwd: [], dirpath: "/home" };
+        w.edex = {
+            assets: {
+                getIcons: async (names) =>
+                    Object.fromEntries(names.map((name) => [name, { width: 24, height: 24, svg: "<path/>" }])),
+                matchIcons: async (names) => names.map(() => ""),
+            },
+            fs: {
+                resolvePath: async (base, file) => `${base}/${file}`,
+                listDir: async () => [],
+                watchDir() {},
+                unwatch() {},
+                onFsChanged: () => () => {},
+            },
+            settings: { saveSettings: async () => {} },
+            log: { log() {} },
+        };
+    },
+    afterSetup(w, loaded) {
+        w.Modal = loaded.Modal;
+    },
+});
+
+before(
+    async () => {
+        ({ dom, bundle, mountInto, unmountInto } = await harness.ensure());
+    },
+    { timeout: 120000 }
+);
+
+async function closeAllModals() {
+    for (const modal of Object.values(dom.window.modals)) modal.close();
+    await waitFor(() => Object.keys(dom.window.modals).length === 0, "modals removed");
+}
+
+test("Toplist does not mutate siProxy's shared process list", async () => {
+    const w = dom.window;
+    const shared = {
+        list: Array.from({ length: 7 }, (_, i) => ({
+            pid: i + 1,
+            name: `proc${i}`,
+            user: "u",
+            cpu: i,
+            mem: i,
+            state: "running",
+            started: new Date().toISOString(),
+        })),
+    };
+    w.si = { processesTop: async () => shared, processes: async () => shared };
+    w.settings.excludeThreadsFromToplist = false;
+    const mounted = mountInto(bundle.Toplist);
+    try {
+        await waitFor(() => mounted.target.querySelectorAll("#mod_toplist_table tr").length === 5, "top5 rendered");
+        mounted.instance.updateList();
+        await sleep(20);
+        assert.equal(shared.list.length, 7, "shared list not spliced");
+        assert.deepEqual(
+            shared.list.map((p) => p.pid),
+            [1, 2, 3, 4, 5, 6, 7],
+            "shared list not re-sorted in place"
+        );
+        // Modal merge path: same-name rows accumulate into copies only.
+        shared.list[1].name = shared.list[0].name;
+        w.settings.excludeThreadsFromToplist = true;
+        mounted.instance.processList();
+        await waitFor(() => document.querySelectorAll("#processList tr").length === 6, "merged rows rendered");
+        mounted.instance.processList();
+        await sleep(50);
+        assert.equal(shared.list[0].cpu, 0, "merge does not accumulate into shared rows");
+        assert.equal(shared.list.length, 7);
+    } finally {
+        w.settings.excludeThreadsFromToplist = false;
+        await closeAllModals();
+        await unmountInto(mounted);
+    }
+});
+
+test("Modal does not mutate caller buttons and closes without audio", async () => {
+    const w = dom.window;
+    const buttons = [{ label: "Select", action: () => {} }];
+    const first = new bundle.Modal({ type: "custom", title: "t", html: "", buttons });
+    assert.equal(buttons.length, 1, "Close not pushed into caller array");
+    const denied = w.audioManager.denied;
+    w.audioManager.denied = undefined;
+    let closed = 0;
+    first.onclose = () => closed++;
+    try {
+        first.close();
+        assert.equal(closed, 1, "onclose fires despite missing denied sound");
+    } finally {
+        w.audioManager.denied = denied;
+    }
+    await closeAllModals();
+    const second = new bundle.Modal({ type: "custom", title: "t", html: "", buttons });
+    const labels = [...document.querySelectorAll(`#modal_${second.id} button`)].map((b) => b.textContent);
+    assert.deepEqual(labels, ["Select", "Close"], "reopen does not accumulate Close buttons");
+    await closeAllModals();
+});
+
+test("Keyboard shell shortcut writes only the command, no trigger char", async () => {
+    const w = dom.window;
+    const writes = [];
+    w.term = {
+        0: {
+            term: { focus() {} },
+            write: (s) => writes.push(["write", s]),
+            writelr: (s) => writes.push(["writelr", s]),
+        },
+    };
+    const mounted = mountInto(bundle.Keyboard, { layout: { row: [{ name: "L", cmd: "l" }] } });
+    try {
+        bundle.keyboardApi.container.dataset.isCtrlOn = "true";
+        bundle.keyboardApi.pressKey({ dataset: { cmd: "l" } });
+        assert.deepEqual(writes, [["writelr", "ls"]]);
+    } finally {
+        bundle.keyboardApi.container.dataset.isCtrlOn = "false";
+        await unmountInto(mounted);
+    }
+});
+
+test("Settings save preserves unknown keys and failure leaves memory untouched", async () => {
+    const w = dom.window;
+    const fields = [
+        "shell",
+        "shellArgs",
+        "cwd",
+        "env",
+        "username",
+        "keyboard",
+        "theme",
+        "termFontSize",
+        "audio",
+        "audioVolume",
+        "disableFeedbackAudio",
+        "pingAddr",
+        "clockHours",
+        "port",
+        "monitor",
+        "nointro",
+        "nocursor",
+        "iface",
+        "allowWindowed",
+        "keepGeometry",
+        "excludeThreadsFromToplist",
+        "hideDotfiles",
+        "fsListView",
+        "experimentalGlobeFeatures",
+        "experimentalFeatures",
+        "externalIpLookup",
+        "geoIpLookup",
+        "maxmindAccountId",
+        "maxmindLicenseKey",
+    ];
+    document.body.insertAdjacentHTML(
+        "beforeend",
+        fields.map((f) => `<input id="settingsEditor-${f}" value="">`).join("") + `<h6 id="settingsEditorStatus"></h6>`
+    );
+    document.getElementById("settingsEditor-shell").value = "/bin/zsh";
+    const beforeSettings = { shell: "/bin/bash", iface: false, futureKey: "keep-me" };
+    w.settings = beforeSettings;
+    let saved;
+    w.edex.settings.saveSettings = async (draft) => {
+        saved = draft;
+        throw new Error("disk full");
+    };
+    await bundle.writeSettingsFile();
+    assert.equal(w.settings, beforeSettings, "failed save does not replace in-memory settings");
+    assert.equal(saved.futureKey, "keep-me", "unknown key carried into draft");
+    assert.equal(saved.iface, false, "blank iface stays auto");
+    w.edex.settings.saveSettings = async (draft) => {
+        saved = draft;
+    };
+    await bundle.writeSettingsFile();
+    assert.equal(w.settings.shell, "/bin/zsh");
+    assert.equal(w.settings.futureKey, "keep-me");
+    for (const f of fields) document.getElementById(`settingsEditor-${f}`)?.remove();
+    document.getElementById("settingsEditorStatus")?.remove();
+});
+
+test("FilesystemState disk usage, destroy guard and restart", async () => {
+    const w = dom.window;
+    document.body.insertAdjacentHTML(
+        "beforeend",
+        `<section id="filesystem"><h3 class="title"><p>FILESYSTEM</p><p id="fs_disp_title_dir"></p></h3>` +
+            `<div id="fs_disp_container"></div><div id="fs_space_bar"><h3 id="sb_text"></h3>` +
+            `<progress id="sb_bar"></progress></div></section>`
+    );
+    w.si = { fsSize: async () => [], blockDevices: async () => [] };
+    let subscriptions = 0;
+    w.edex.fs.onFsChanged = () => {
+        subscriptions++;
+        return () => {};
+    };
+    w.settings = { hideDotfiles: false, fsListView: false, cwd: "/home" };
+    const state = new bundle.FilesystemState();
+    state.attach(
+        {
+            container: document.getElementById("filesystem"),
+            filesContainer: document.getElementById("fs_disp_container"),
+            spaceBarEl: document.getElementById("fs_space_bar"),
+            spaceBarText: document.getElementById("sb_text"),
+            spaceBarProgress: document.getElementById("sb_bar"),
+        },
+        true
+    );
+    await state.renderDiskUsage({ mount: "/", use: Number.NaN, size: 200, used: 50 });
+    assert.match(document.getElementById("sb_text").innerHTML, /used <strong>25%<\/strong>/);
+    state.destroy();
+    assert.equal(await state.render([]), false, "no render after destroy");
+    assert.equal(await state.readFS("/home"), false, "no read after destroy");
+    state.start();
+    assert.equal(subscriptions, 1, "start after destroy re-subscribes");
+    await sleep(20);
+    state.destroy();
+    document.getElementById("filesystem")?.remove();
+});
+
+test("FuzzyFinder ArrowUp wraps to last row; No-results arrows are safe", async () => {
+    const w = dom.window;
+    w.fsDisp = {
+        cwd: [
+            { name: "alpha.txt", type: "file" },
+            { name: "beta.txt", type: "file" },
+            { name: "gamma.txt", type: "file" },
+        ],
+        dirpath: "/home",
+    };
+    const handle = {};
+    w.activeFuzzyFinder = handle;
+    const mounted = mountInto(bundle.FuzzyFinder, { handle });
+    try {
+        const input = document.getElementById("fuzzyFinder");
+        assert.ok(input, "fuzzy input mounted");
+        input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
+        await sleep(20);
+        assert.equal(
+            document.querySelector("li.fuzzyFinderMatchSelected")?.textContent,
+            "gamma.txt",
+            "ArrowUp from first wraps to last"
+        );
+        handle.search("zzz-no-match");
+        await sleep(20);
+        input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        await sleep(20);
+        assert.equal(
+            document.querySelector("li.fuzzyFinderMatchSelected")?.textContent,
+            "No results",
+            "selection survives arrows on No results"
+        );
+    } finally {
+        await closeAllModals();
+        await unmountInto(mounted);
+    }
+});
+
+test("smoothie scheduler renders on one shared loop and dispose stops it", async () => {
+    let renders = 0;
+    let stopped = 0;
+    const chart = {
+        streamTo() {},
+        stop() {
+            stopped++;
+        },
+        render() {
+            renders++;
+        },
+    };
+    const scheduled = bundle.scheduleSmoothieChart(chart, null, 500);
+    assert.equal(stopped, 1, "chart's own RAF cancelled");
+    await waitFor(() => renders >= 3, "shared loop renders");
+    scheduled.dispose();
+    const atDispose = renders;
+    await sleep(150);
+    assert.equal(renders, atDispose, "no renders after dispose");
+});
+
+test("siProxy coalesces fsSize IPC within TTL", async () => {
+    const w = dom.window;
+    let calls = 0;
+    w.edex.sysinfo = {
+        onUpdate() {},
+        subscribe() {},
+        setActive() {},
+        setIface() {},
+        call: async (type) => {
+            calls++;
+            assert.equal(type, "fsSize");
+            return [{ mount: "/", use: 50, size: 200, used: 100 }];
+        },
+    };
+    bundle.initSystemInformationProxy();
+    const [a, b] = await Promise.all([w.si.fsSize(), w.si.fsSize()]);
+    assert.equal(calls, 1, "duplicate fsSize polls share one IPC invoke");
+    assert.equal(a, b);
+});

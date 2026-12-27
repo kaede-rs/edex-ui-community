@@ -1,6 +1,3 @@
-// Cross-platform runtime behaviour: win32 terminal kill/probes, editor rename-over,
-// Cpuinfo placeholder, credential-store sensitivity, capability alias revocation, APFS
-// mount offering, CEF prune scoping, login-shell env reading.
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -14,17 +11,15 @@ import { waitFor } from "./waitFor.mjs";
 import { tmpDir } from "./fsHelpers.mjs";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
 import { TerminalServer } from "../../src/main/terminalServer.ts";
-import { findFreePort } from "../../src/lib/portProbe.ts";
 
 test("terminalServer win32: probes disabled from the start, detached fallback pushed", async () => {
-    const port = await findFreePort(32000 + Math.floor(Math.random() * 2000));
     const pushes = [];
     const server = new TerminalServer({
         shell: "powershell.exe",
         params: [],
         cwd: "C:\\Users\\t",
         env: { ...process.env },
-        port,
+        port: 0,
         platform: "win32",
         onPush: (channel, ...args) => pushes.push([channel, ...args]),
     });
@@ -44,7 +39,6 @@ test(
     // numbers); on real Windows there is no bash to arm.
     { skip: process.platform === "win32" ? "win32: simulation needs a POSIX host" : false },
     async () => {
-        const port = await findFreePort(34000 + Math.floor(Math.random() * 2000));
         // win32 simulated on POSIX: interactive bash ignores SIGTERM once initialized, so kill() only worked via
         // close()'s SIGHUP when bash won the startup race. Use a SIGHUP-ignoring child that dies on SIGTERM and
         // wait until armed, so the signal can only come from kill(), never the PTY closing.
@@ -55,7 +49,7 @@ test(
             params: ["--norc", "-c", 'trap "" HUP; : > "$1"; exec sleep 60', "bash", ready],
             cwd: os.tmpdir(),
             env: { ...process.env, TERM: "xterm-256color" },
-            port,
+            port: 0,
             platform: "win32",
             onPush: () => {},
         });
@@ -140,12 +134,19 @@ test("editor save closes the pinned handle before rename-over", async () => {
         fs.promises.rename = origRename;
     }
     assert.equal(fs.readFileSync(note, "utf8"), "new content");
-    const pinnedClose = events.indexOf("close:r+:note.txt");
+    // Pinned open is O_RDWR|O_NONBLOCK (FIFO-swap guard), so the
+    // recorded flags are numeric, platform-shaped.
+    const pinnedFlags = fs.constants.O_RDWR | (fs.constants.O_NONBLOCK ?? 0);
+    const pinnedClose = events.indexOf(`close:${pinnedFlags}:note.txt`);
     const renameAt = events.indexOf("rename:note.txt");
     assert.ok(pinnedClose !== -1, `pinned handle closed: ${events.join(", ")}`);
     assert.ok(renameAt !== -1, `rename happened: ${events.join(", ")}`);
     assert.ok(pinnedClose < renameAt, `pinned close before rename: ${events.join(", ")}`);
-    assert.equal(events.filter((e) => e === "close:r+:note.txt").length, 1, "pinned handle closed exactly once");
+    assert.equal(
+        events.filter((e) => e === `close:${pinnedFlags}:note.txt`).length,
+        1,
+        "pinned handle closed exactly once"
+    );
     fs.rmSync(dir, { recursive: true, force: true });
 });
 

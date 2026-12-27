@@ -1,37 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MAX_SHORTCUTS, DEFAULT_SHORTCUTS } from "../../src/lib/shortcutsPolicy.ts";
-import {
-    settingSchemas,
-    safeParseSettings,
-    safeParseSetting,
-    safeParseWindowState,
-    validateSettings,
-    validateWindowState,
-} from "../../src/lib/settingsSchema.ts";
+import { settingSchemas, safeParseSettings, safeParseSetting } from "../../src/lib/settingsSchema.ts";
 import { normalizeEnv, normalizeShellArgs } from "../../src/lib/settingsNormalize.ts";
-import { safeParseShortcut, safeParseShortcuts } from "../../src/lib/shortcutsSchema.ts";
-import {
-    SYSINFO_NO_ARG_METHODS,
-    NO_ARG_METHODS,
-    safeParseSysinfoCall,
-    validateSysinfoCall,
-} from "../../src/lib/sysinfoSchema.ts";
+import { SYSINFO_NO_ARG_METHODS, safeParseSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
 
-// Valibot boundary schemas + throwing compat exports: same verdicts, and for single-fault inputs the same
-// first error message existing tests match on; case tables pin those messages independently.
-
-function thrownMessage(fn) {
-    try {
-        fn();
-    } catch (err) {
-        return err.message;
-    }
-    return null;
-}
-
-// [input, expectedValid] — verdict and first message must match
-// validateSettings exactly.
+// [input, expectedValid] for safeParseSettings, the production
+// saveSettings validation.
 const SETTINGS_CASES = [
     [{}, true],
     [{ shell: "bash", shellArgs: "", cwd: "/tmp", keyboard: "en-US", theme: "tron" }, true],
@@ -119,28 +93,18 @@ const SETTINGS_CASES = [
     [42, false],
 ];
 
-test("settingsSchema matches validateSettings verdicts and first messages", () => {
+test("settingsSchema verdicts over the case table", () => {
     // The denylisted-env cases warn on drop; keep test output clean.
     const originalWarn = console.warn;
     console.warn = () => {};
     try {
-        runSettingsCases();
+        for (const [input, valid] of SETTINGS_CASES) {
+            assert.equal(safeParseSettings(input).success, valid, `verdict for ${JSON.stringify(input)}`);
+        }
     } finally {
         console.warn = originalWarn;
     }
 });
-
-function runSettingsCases() {
-    for (const [input, valid] of SETTINGS_CASES) {
-        const legacyMessage = thrownMessage(() => validateSettings(input));
-        assert.equal(legacyMessage === null, valid, `legacy verdict for ${JSON.stringify(input)}`);
-        const result = safeParseSettings(input);
-        assert.equal(result.success, valid, `schema verdict for ${JSON.stringify(input)}`);
-        if (!valid) {
-            assert.equal(result.issues[0].message, legacyMessage, `message for ${JSON.stringify(input)}`);
-        }
-    }
-}
 
 test("settingsSchema covers all 32 settings keys", () => {
     assert.equal(Object.keys(settingSchemas).length, 32);
@@ -173,89 +137,36 @@ test("maxmindLicenseKey issues never echo the secret", () => {
     assert.ok(!result.issues[0].message.includes(secret));
 });
 
-test("windowStateSchema matches validateWindowState", () => {
-    for (const input of [
-        { useFullscreen: true },
-        {},
-        { useFullscreen: "yes" },
-        { useFullscreen: true, extra: 1 },
-        "x",
-        null,
-        [],
-    ]) {
-        const legacyMessage = thrownMessage(() => validateWindowState(input));
-        const result = safeParseWindowState(input);
-        assert.equal(result.success, legacyMessage === null, `verdict for ${JSON.stringify(input)}`);
-        if (legacyMessage !== null) assert.equal(result.issues[0].message, legacyMessage);
-    }
-});
-
-test("shortcutSchema accepts defaults, TAB_X and extra keys; rejects bad entries", () => {
-    for (const entry of DEFAULT_SHORTCUTS) {
-        assert.equal(safeParseShortcut(entry).success, true, JSON.stringify(entry));
-    }
-    assert.equal(safeParseShortcut({ type: "app", trigger: "Ctrl+X", action: "TAB_X", enabled: true }).success, true);
-    // Extra keys pass through: the descriptor is forwarded as-is.
-    const extra = safeParseShortcut({ type: "shell", trigger: "Ctrl+A", action: "ls", linebreak: true, custom: 1 });
-    assert.equal(extra.success, true);
-    assert.equal(extra.output.custom, 1);
-    // Disabled entries still parse; skipping them is the caller's rule.
-    assert.equal(safeParseShortcut({ type: "app", trigger: "Ctrl+A", action: "COPY", enabled: false }).success, true);
-    // Failures the caller reports in its failed list.
-    assert.equal(safeParseShortcut({ type: "app", trigger: "Ctrl+A", action: "NOPE" }).success, false);
-    assert.equal(safeParseShortcut({ type: "app", trigger: "Ctrl+A", action: 42 }).success, false);
-    assert.equal(safeParseShortcut({ type: "shell", trigger: "Ctrl+A", action: 42 }).success, false);
-    assert.equal(safeParseShortcut({ type: "shell", trigger: "Ctrl+A", action: "x".repeat(4097) }).success, false);
-    assert.equal(safeParseShortcut({ type: "other", trigger: "Ctrl+A", action: "COPY" }).success, false);
-    assert.equal(safeParseShortcut({ type: "app", trigger: "x".repeat(65), action: "COPY" }).success, false);
-    assert.equal(safeParseShortcut(null).success, false);
-});
-
-test("shortcutsSchema enforces only the array cap", () => {
-    assert.equal(safeParseShortcuts(DEFAULT_SHORTCUTS).success, true);
-    assert.equal(safeParseShortcuts(Array(MAX_SHORTCUTS).fill(null)).success, true);
-    const over = safeParseShortcuts(Array(MAX_SHORTCUTS + 1).fill(null));
-    assert.equal(over.success, false);
-    assert.equal(over.issues[0].message, `shortcuts must be an array of at most ${MAX_SHORTCUTS} entries`);
-    assert.equal(safeParseShortcuts("nope").success, false);
-});
-
-test("sysinfo schema method list matches NO_ARG_METHODS", () => {
-    assert.deepEqual([...SYSINFO_NO_ARG_METHODS].sort(), [...NO_ARG_METHODS].sort());
-});
-
+// [type, args, expectedArgs | expectedMessage]
 const SYSINFO_CASES = [
-    ["cpu", []],
-    ["processesAggTop", []],
-    ["networkStats", ["eth0"]],
-    ["networkStats", []],
-    ["networkStats", [undefined]],
-    ["networkStats", [null]],
-    ["networkStats", [null, "ignored"]],
-    ["constructor", []],
-    ["__proto__", []],
-    ["getStaticData", []],
-    ["cpu", ["x"]],
-    ["cpu", "x"],
-    ["networkStats", ["eth0; rm -rf /"]],
-    ["networkStats", ["eth0", "wlan0"]],
-    ["networkStats", [42]],
-    [42, []],
-    [undefined, []],
+    ["cpu", [], []],
+    ["processesAggTop", [], []],
+    ["networkStats", ["eth0"], ["eth0"]],
+    ["networkStats", [], []],
+    ["networkStats", [undefined], []],
+    ["networkStats", [null], []],
+    ["networkStats", [null, "ignored"], []],
+    ["constructor", [], "sysinfo method not allowed: constructor"],
+    ["__proto__", [], "sysinfo method not allowed: __proto__"],
+    ["getStaticData", [], "sysinfo method not allowed: getStaticData"],
+    ["cpu", ["x"], "sysinfo.cpu takes no arguments"],
+    ["cpu", "x", "sysinfo arguments must be an array"],
+    ["networkStats", ["eth0; rm -rf /"], "sysinfo.networkStats argument must be an interface name"],
+    ["networkStats", ["eth0", "wlan0"], "sysinfo.networkStats argument must be an interface name"],
+    ["networkStats", [42], "sysinfo.networkStats argument must be an interface name"],
+    [42, [], "sysinfo method must be a string"],
+    [undefined, [], "sysinfo method must be a string"],
 ];
 
-test("sysinfoCallSchema matches validateSysinfoCall verdicts, args and messages", () => {
-    for (const [type, args] of SYSINFO_CASES) {
-        let legacyArgs = null;
-        const legacyMessage = thrownMessage(() => {
-            legacyArgs = validateSysinfoCall(type, args);
-        });
+test("sysinfoCallSchema verdicts, args and messages", () => {
+    for (const [type, args, expected] of SYSINFO_CASES) {
         const result = safeParseSysinfoCall(type, args);
-        assert.equal(result.success, legacyMessage === null, `verdict for ${String(type)} ${JSON.stringify(args)}`);
-        if (legacyMessage === null) {
-            assert.deepEqual(result.output, { type, args: legacyArgs });
+        if (Array.isArray(expected)) {
+            assert.equal(result.success, true, `verdict for ${String(type)} ${JSON.stringify(args)}`);
+            assert.deepEqual(result.output, { type, args: expected });
         } else {
-            assert.equal(result.issues[0].message, legacyMessage, `message for ${String(type)}`);
+            assert.equal(result.success, false, `verdict for ${String(type)} ${JSON.stringify(args)}`);
+            assert.equal(result.issues[0].message, expected, `message for ${String(type)}`);
         }
     }
     for (const method of SYSINFO_NO_ARG_METHODS) {

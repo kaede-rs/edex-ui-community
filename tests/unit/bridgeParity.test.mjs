@@ -123,8 +123,8 @@ test("adapter push subscriptions are all pushed from main", () => {
     }
     // Terminal cwd/process pushes use the per-port channel the
     // adapter subscribes to via template literal.
-    assert.ok(read("src/renderer/edexAdapter.ts").includes("subscribe(`terminal_channel-${port}`"));
-    assert.ok(main.includes("pushToRenderer(`terminal_channel-${port}`"), "main pushes terminal_channel-<port>");
+    assert.match(read("src/renderer/edexAdapter.ts"), /subscribe\(`terminal_channel-\$\{[^}]+\}`/);
+    assert.match(main, /pushToRenderer\(`terminal_channel-\$\{[^}]+\}`/, "main pushes terminal_channel-<port>");
 });
 
 test("settings overrides register with the other handlers, before terminal startup", () => {

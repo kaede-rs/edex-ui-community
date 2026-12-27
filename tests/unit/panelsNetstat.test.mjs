@@ -1,5 +1,3 @@
-// Panel component regressions, mounted in happy-dom: Sysinfo midnight timer, Netstat
-// offline/stale-run handling, initPanels compat objects, TerminalClient.destroy during connect.
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { ensureComponents, stubWebSocket, restoreWebSocketStub } from "./componentMount.mjs";

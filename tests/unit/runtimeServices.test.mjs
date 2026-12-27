@@ -1,6 +1,3 @@
-// Runtime service regressions: matchIcons/listDir cap, instance-lock reclaim, grid.json
-// minification, shellEnv shell-kind gating, terminal spawn throw, sysinfo worker fallback
-// and dispose, fs capability caps, extra-terminal port overflow.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -13,11 +10,12 @@ import { registerTerminalSpawn } from "../../src/bridge/terminal.ts";
 import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { acquireInstanceLock } from "../../src/lib/instanceLock.ts";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
-import { isPortFree, findFreePort } from "../../src/lib/portProbe.ts";
+import { isPortFree } from "../../src/lib/portProbe.ts";
 import { TerminalServer } from "../../src/main/terminalServer.ts";
 import { SysinfoService } from "../../src/main/sysinfo.ts";
 import { assertStays } from "./waitFor.mjs";
 import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
+import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
 import { minifyGridJson } from "../../tools/build-view.ts";
 
 // fileURLToPath, not URL.pathname: on Windows the latter
@@ -49,19 +47,20 @@ test("matchIcons accepts a full 20000-entry listing, rejects 20001", async () =>
 });
 
 test("instance lock: stale and unparseable locks reclaimed, live holder untouched", async () => {
+    const timers = installFakeTimers();
     const dir = tmpDir();
     const lockFile = path.join(dir, ".instance.lock");
     try {
         // Dead-pid stale record.
         fs.writeFileSync(lockFile, JSON.stringify({ pid: 999999, token: "stale", startTime: null, createdAt: 1 }));
-        const lock = await acquireInstanceLock(dir);
+        const lock = await advanceUntilSettled(timers, acquireInstanceLock(dir));
         assert.ok(lock, "stale lock reclaimed");
         lock.release();
         assert.equal(fs.existsSync(lockFile), false);
 
         // Unparseable past the grace window: also stale.
         fs.writeFileSync(lockFile, "not a lock record");
-        const lock2 = await acquireInstanceLock(dir);
+        const lock2 = await advanceUntilSettled(timers, acquireInstanceLock(dir));
         assert.ok(lock2, "unparseable lock reclaimed");
         lock2.release();
 
@@ -76,12 +75,13 @@ test("instance lock: stale and unparseable locks reclaimed, live holder untouche
                 createdAt: Date.now(),
             });
             fs.writeFileSync(lockFile, record);
-            assert.equal(await acquireInstanceLock(dir), null);
+            assert.equal(await advanceUntilSettled(timers, acquireInstanceLock(dir)), null);
             assert.equal(fs.readFileSync(lockFile, "utf-8"), record);
         } finally {
             child.kill();
         }
     } finally {
+        timers.restore();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
@@ -135,13 +135,12 @@ test("readShellEnv: non-POSIX shells get process.env up front with a warning, ne
 });
 
 test("terminal spawn failure reports onclosed instead of throwing", async () => {
-    const port = await findFreePort(32000 + Math.floor(Math.random() * 2000));
     const server = new TerminalServer({
         shell: "/nonexistent/edex-shell",
         params: [],
         cwd: os.tmpdir(),
         env: { ...process.env },
-        port,
+        port: 0,
         onPush: () => {},
     });
     try {

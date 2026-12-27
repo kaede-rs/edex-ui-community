@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { FsCapabilities, displayOnlyEntries } from "../../src/lib/fsCapabilities.ts";
-import { validateSettings } from "../../src/lib/settingsSchema.ts";
+import { safeParseSettings } from "../../src/lib/settingsSchema.ts";
+
+function settingsError(input) {
+    const result = safeParseSettings(input);
+    return result.success ? null : result.issues[0].message;
+}
 import {
     settingsChangeConfirmation,
     settingsChangeConfirmationReason,
@@ -11,11 +16,8 @@ import {
 } from "../../src/lib/confirmPolicy.ts";
 import { quoteShellArg } from "../../src/lib/shellQuote.ts";
 import { sanitizePasteText } from "../../src/lib/pasteSanitize.ts";
-import { mirrorAssets } from "../../src/lib/assetMirror.ts";
+import { mirrorAssetsAsync } from "../../src/lib/assetMirror.ts";
 import { makeTree as makeHomeTree, tmpDir, trySymlink } from "./fsHelpers.mjs";
-
-// Regressions: mount-grant confirmation, protected config files, symlink escape, sensitive-name expansion,
-// shell-quote control chars/cmd.exe, confirmation diffs, paste sanitizing, asset-mirror edit preservation.
 
 const makeTree = () =>
     makeHomeTree("edex-caps-hardening-", {
@@ -266,29 +268,26 @@ test("env denylist: command hooks and PATH/HOME dropped with warning, geoIpLooku
         const originalWarn = console.warn;
         console.warn = (...args) => warnings.push(args.join(" "));
         try {
-            validateSettings({ env: { [key]: "x", FOO: "bar" } });
+            assert.equal(settingsError({ env: { [key]: "x", FOO: "bar" } }), null, key);
         } finally {
             console.warn = originalWarn;
         }
         assert.equal(warnings.length, 1, key);
         assert.match(warnings[0], /dropping it/, key);
     }
-    validateSettings({ env: { FOO: "bar" }, geoIpLookup: false, externalIpLookup: false });
+    assert.equal(settingsError({ env: { FOO: "bar" }, geoIpLookup: false, externalIpLookup: false }), null);
 });
 
 test("maxmind credential settings validate shape without echoing the key", () => {
-    validateSettings({ maxmindAccountId: "", maxmindLicenseKey: "" });
-    validateSettings({ maxmindAccountId: "123456", maxmindLicenseKey: "abcdefghijklmnop" });
-    assert.throws(() => validateSettings({ maxmindAccountId: "abc" }), /maxmindAccountId/);
-    assert.throws(() => validateSettings({ maxmindAccountId: 123456 }), /maxmindAccountId/);
-    assert.throws(() => validateSettings({ maxmindLicenseKey: "short" }), /maxmindLicenseKey/);
-    assert.throws(() => validateSettings({ maxmindLicenseKey: "has space in it ok" }), /maxmindLicenseKey/);
-    try {
-        validateSettings({ maxmindLicenseKey: "x".repeat(200) });
-        assert.fail("oversized key must throw");
-    } catch (err) {
-        assert.ok(!err.message.includes("xxxx")); // secret never echoed
-    }
+    assert.equal(settingsError({ maxmindAccountId: "", maxmindLicenseKey: "" }), null);
+    assert.equal(settingsError({ maxmindAccountId: "123456", maxmindLicenseKey: "abcdefghijklmnop" }), null);
+    assert.match(settingsError({ maxmindAccountId: "abc" }) ?? "", /maxmindAccountId/);
+    assert.match(settingsError({ maxmindAccountId: 123456 }) ?? "", /maxmindAccountId/);
+    assert.match(settingsError({ maxmindLicenseKey: "short" }) ?? "", /maxmindLicenseKey/);
+    assert.match(settingsError({ maxmindLicenseKey: "has space in it ok" }) ?? "", /maxmindLicenseKey/);
+    const oversized = settingsError({ maxmindLicenseKey: "x".repeat(200) });
+    assert.match(oversized ?? "", /maxmindLicenseKey/);
+    assert.ok(!oversized.includes("xxxx")); // secret never echoed
 });
 
 test("paste sanitize strips bracketed-paste escapes and controls, keeps text", () => {
@@ -298,31 +297,31 @@ test("paste sanitize strips bracketed-paste escapes and controls, keeps text", (
     assert.equal(sanitizePasteText("a\x03b\x15c\x1b[31md"), "abc[31md");
 });
 
-test("asset mirror preserves user edits, applies bundle updates to untouched files", () => {
+test("asset mirror preserves user edits, applies bundle updates to untouched files", async () => {
     const base = tmpDir("edex-mirror12-");
     const src = path.join(base, "src");
     const dest = path.join(base, "dest");
     fs.mkdirSync(src);
     fs.mkdirSync(dest);
     fs.writeFileSync(path.join(src, "tron.json"), '{"v":1}');
-    mirrorAssets(src, dest);
+    await mirrorAssetsAsync(src, dest);
     assert.equal(fs.readFileSync(path.join(dest, "tron.json"), "utf-8"), '{"v":1}');
     // User edits the same-name theme; bundle then updates.
     fs.writeFileSync(path.join(dest, "tron.json"), '{"v":1,"mine":true}');
     fs.writeFileSync(path.join(src, "tron.json"), '{"v":2}');
-    mirrorAssets(src, dest);
+    await mirrorAssetsAsync(src, dest);
     assert.equal(fs.readFileSync(path.join(dest, "tron.json"), "utf-8"), '{"v":1,"mine":true}');
     // Untouched file follows the bundle.
     fs.writeFileSync(path.join(src, "blade.json"), '{"v":1}');
-    mirrorAssets(src, dest);
+    await mirrorAssetsAsync(src, dest);
     fs.writeFileSync(path.join(src, "blade.json"), '{"v":2}');
-    mirrorAssets(src, dest);
+    await mirrorAssetsAsync(src, dest);
     assert.equal(fs.readFileSync(path.join(dest, "blade.json"), "utf-8"), '{"v":2}');
     // Legacy dest with no manifest entry is preserved, not clobbered.
     const legacyDest = path.join(base, "legacy");
     fs.mkdirSync(legacyDest);
     fs.writeFileSync(path.join(legacyDest, "tron.json"), '{"legacy":true}');
-    mirrorAssets(src, legacyDest);
+    await mirrorAssetsAsync(src, legacyDest);
     assert.equal(fs.readFileSync(path.join(legacyDest, "tron.json"), "utf-8"), '{"legacy":true}');
 });
 

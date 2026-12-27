@@ -1,7 +1,3 @@
-// Regressions: confirm coalescing wired in production (fs bridge
-// contentKey), lazy script/CSS load failure retry, howler retry on
-// next play, icon memo cap above one full listing, UNC mount
-// candidates.
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -15,7 +11,7 @@ import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts"
 import { AudioManager } from "../../src/renderer/audiofx.ts";
 import { installFakeDom, restoreFakeDom } from "./audioHarness.mjs";
 import { tmpDir } from "./fsHelpers.mjs";
-import { waitFor } from "./waitFor.mjs";
+import { assertStays, waitFor } from "./waitFor.mjs";
 
 afterEach(restoreFakeDom);
 
@@ -62,8 +58,7 @@ test("confirm coalesce: identical write shares one dialog, different same-size c
     const first = writeFile("AAAA");
     const second = writeFile("AAAA");
     await waitFor(() => dialogResolvers.length === 1, "first dialog shown");
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    assert.equal(dialogResolvers.length, 1, "identical writes coalesced into one dialog");
+    await assertStays(() => dialogResolvers.length === 1, "identical writes coalesced into one dialog", 50);
     dialogResolvers[0](true);
     await Promise.all([first, second]);
     assert.equal(fs.readFileSync(target, "utf-8"), "AAAA");

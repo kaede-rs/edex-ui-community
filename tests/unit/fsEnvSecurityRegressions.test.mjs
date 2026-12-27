@@ -1,5 +1,3 @@
-// Regressions: write-confirmation symlink bypass, env denylist gaps, sensitive-path gaps, openPath verdicts,
-// readFile identity pin, mount-probe TTL from completion, invoke rate limit, argv trimming, icon staging.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

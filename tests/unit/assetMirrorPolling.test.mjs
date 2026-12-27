@@ -5,9 +5,6 @@ import path from "node:path";
 import { mirrorAssetsAsync, mirrorDecision } from "../../src/lib/assetMirror.ts";
 import { tmpDir } from "./fsHelpers.mjs";
 
-// Regressions: async asset mirror (boot path), aggregated
-// sysinfo polling, filesystem row diff.
-
 test("mirrorDecision: copy missing/bundle-updated, preserve user edits, skip identical", () => {
     assert.deepEqual(mirrorDecision("a", null, undefined), { action: "copy", recordHash: "a" });
     assert.deepEqual(mirrorDecision("b", "a", "a"), { action: "copy", recordHash: "b" });
@@ -40,7 +37,12 @@ test("mirrorAssetsAsync matches sync semantics: fresh copy, user edit preserved,
 });
 
 import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue } from "../../src/lib/siPollSchedule.ts";
-import { validateSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
+import { safeParseSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
+
+function sysinfoArgs(type, args) {
+    const result = safeParseSysinfoCall(type, args);
+    return result.success ? result.output.args : result.issues[0].message;
+}
 
 test("si poll schedule: chart data 1s, slow panels lengthened, cpu bounded", () => {
     const byType = new Map(SI_POLL_SCHEDULE.map((e) => [e.type, e.intervalMs]));
@@ -89,9 +91,9 @@ test("diffPushValue: unchanged static data does not push", () => {
 });
 
 test("sysinfo policy allows processesAggTop view, still rejects unknown", () => {
-    assert.deepEqual(validateSysinfoCall("processesAggTop", []), []);
-    assert.throws(() => validateSysinfoCall("processesAggTop", ["x"]), /takes no arguments/);
-    assert.throws(() => validateSysinfoCall("nope", []), /not allowed/);
+    assert.deepEqual(sysinfoArgs("processesAggTop", []), []);
+    assert.match(sysinfoArgs("processesAggTop", ["x"]), /takes no arguments/);
+    assert.match(sysinfoArgs("nope", []), /not allowed/);
 });
 
 import { planRowDiff } from "../../src/lib/fsRowDiff.ts";

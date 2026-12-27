@@ -1,5 +1,3 @@
-// Credential/openPath hardening: directory/ADS refusal, sensitive credential/runtime/profile additions,
-// bind-mounted pseudo-fs, env denylist + control-char values, proxy strip case, update tag v-normalisation.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";

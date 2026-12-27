@@ -1,12 +1,14 @@
-// Cross-platform (Windows/macOS) pure branches: drive cd per shell, adapter names, $SHELL
-// default, /Volumes, env denylist, win32 shellArgs, --login gating, darwin
-// case-insensitivity, mount matching, proxy env, login-shell spawn on POSIX.
 import test from "node:test";
 import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { cdShellCommand } from "../../src/lib/shellQuote.ts";
-import { createSysinfoCallSchema, validateSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
+import { createSysinfoCallSchema, safeParseSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
+
+function sysinfoArgs(type, args, platform) {
+    const result = safeParseSysinfoCall(type, args, platform);
+    return result.success ? result.output.args : result.issues[0].message;
+}
 import fs from "node:fs";
 import { assertStays, waitFor } from "./waitFor.mjs";
 import { tmpDir } from "./fsHelpers.mjs";
@@ -16,7 +18,6 @@ import { normalizeEnv, normalizeShellArgs } from "../../src/lib/settingsNormaliz
 import { isAbsoluteMountPath, longestMountMatch } from "../../src/lib/diskMount.ts";
 import { stripProxyEnv } from "../../src/lib/terminalEnv.ts";
 import { TerminalServer, loginFlagForShell } from "../../src/main/terminalServer.ts";
-import { findFreePort } from "../../src/lib/portProbe.ts";
 
 test("cdShellCommand: cmd drive root is cd /d, PowerShell cds quoted", () => {
     // Bare "C:" only switches drive in cmd, landing in that
@@ -52,13 +53,13 @@ test("networkStats iface: spaces/parens/star are win32-only, POSIX names are one
         "イーサネット",
         "en0.1",
     ]) {
-        assert.deepEqual(validateSysinfoCall("networkStats", [ok], "win32"), [ok], ok);
+        assert.deepEqual(sysinfoArgs("networkStats", [ok], "win32"), [ok], ok);
     }
     // POSIX: si concatenates the name into ifconfig/netstat/cat
     // commands, so any space is a second operand/flag.
     for (const ok of ["eth0", "en0", "wlan0", "en0.1", "bridge100", "utun3", "br-1a2b"]) {
-        assert.deepEqual(validateSysinfoCall("networkStats", [ok], "darwin"), [ok], ok);
-        assert.deepEqual(validateSysinfoCall("networkStats", [ok], "linux"), [ok], ok);
+        assert.deepEqual(sysinfoArgs("networkStats", [ok], "darwin"), [ok], ok);
+        assert.deepEqual(sysinfoArgs("networkStats", [ok], "linux"), [ok], ok);
     }
     for (const bad of [
         "en0 down",
@@ -70,12 +71,8 @@ test("networkStats iface: spaces/parens/star are win32-only, POSIX names are one
         ".",
         "..",
     ]) {
-        assert.throws(
-            () => validateSysinfoCall("networkStats", [bad], "darwin"),
-            /interface name/,
-            JSON.stringify(bad)
-        );
-        assert.throws(() => validateSysinfoCall("networkStats", [bad], "linux"), /interface name/, JSON.stringify(bad));
+        assert.match(sysinfoArgs("networkStats", [bad], "darwin"), /interface name/, JSON.stringify(bad));
+        assert.match(sysinfoArgs("networkStats", [bad], "linux"), /interface name/, JSON.stringify(bad));
     }
     for (const platform of ["win32", "darwin", "linux"]) {
         for (const bad of [
@@ -95,8 +92,8 @@ test("networkStats iface: spaces/parens/star are win32-only, POSIX names are one
             "",
             "   ",
         ]) {
-            assert.throws(
-                () => validateSysinfoCall("networkStats", [bad], platform),
+            assert.match(
+                sysinfoArgs("networkStats", [bad], platform),
                 /interface name/,
                 `${platform} ${JSON.stringify(bad)}`
             );
@@ -149,8 +146,8 @@ test("sysinfo schema is cached per platform family, verdicts unchanged", () => {
     assert.equal(createSysinfoCallSchema("win32"), createSysinfoCallSchema("win32"));
     assert.notEqual(createSysinfoCallSchema("win32"), createSysinfoCallSchema("linux"));
     // Cached schemas still validate per family.
-    assert.deepEqual(validateSysinfoCall("networkStats", ["Wi-Fi 2"], "win32"), ["Wi-Fi 2"]);
-    assert.throws(() => validateSysinfoCall("networkStats", ["Wi-Fi 2"], "linux"), /interface name/);
+    assert.deepEqual(sysinfoArgs("networkStats", ["Wi-Fi 2"], "win32"), ["Wi-Fi 2"]);
+    assert.match(sysinfoArgs("networkStats", ["Wi-Fi 2"], "linux"), /interface name/);
 });
 
 test("darwinMountRoots: root plus existing /Volumes directories only", () => {
@@ -295,13 +292,12 @@ test(
             fs.writeFileSync(shell, '#!/bin/sh\nprintf %s "$*" > "$EDEX_TEST_ARGS"\nexec sleep 30\n', {
                 mode: 0o755,
             });
-            const port = await findFreePort(36000 + Math.floor(Math.random() * 2000));
             const server = new TerminalServer({
                 shell,
                 params: [],
                 cwd: os.tmpdir(),
                 env: { ...process.env, TERM: "xterm-256color", EDEX_TEST_ARGS: argsFile },
-                port,
+                port: 0,
                 platform: "win32",
                 onPush: () => {},
             });
@@ -322,13 +318,12 @@ test(
     "terminalServer: $SHELL=/bin/sh spawns as login shell and stays up",
     { skip: process.platform === "win32" ? "win32: no /bin/sh" : false },
     async () => {
-        const port = await findFreePort(36000 + Math.floor(Math.random() * 2000));
         const server = new TerminalServer({
             shell: defaultShell("linux", "/bin/sh", () => true),
             params: [],
             cwd: os.tmpdir(),
             env: { ...process.env, TERM: "xterm-256color" },
-            port,
+            port: 0,
             platform: "linux",
             onPush: () => {},
         });
@@ -346,13 +341,12 @@ test(
 );
 
 test("terminalServer: Resize after spawn failure does not re-spawn or re-fire onclosed", async () => {
-    const port = await findFreePort(38000 + Math.floor(Math.random() * 2000));
     const server = new TerminalServer({
         shell: "/nonexistent/edex-shell",
         params: [],
         cwd: os.tmpdir(),
         env: { ...process.env },
-        port,
+        port: 0,
         onPush: () => {},
     });
     try {

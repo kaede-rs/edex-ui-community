@@ -5,7 +5,6 @@ import os from "node:os";
 
 const require = createRequire(import.meta.url);
 const { TerminalServer } = require("../../src/main/terminalServer.ts");
-const { findFreePort } = require("../../src/lib/portProbe.ts");
 import { waitFor } from "./waitFor.mjs";
 
 // Real-PTY proof for the two platforms terminalServerBun.test.mjs
@@ -22,14 +21,13 @@ import { waitFor } from "./waitFor.mjs";
 // runner is exactly what flakes.
 
 async function makeServer(shell) {
-    const port = await findFreePort(33000 + Math.floor(Math.random() * 2000));
     const pushes = [];
     const server = new TerminalServer({
         shell,
         params: [],
         cwd: os.tmpdir(),
         env: { ...process.env, TERM: "xterm-256color" },
-        port,
+        port: 0,
         onPush: (channel, ...args) => pushes.push([channel, ...args]),
     });
     await server.whenListening;

@@ -155,6 +155,11 @@ export function createComponentHarness({ name, entry, setup, afterSetup, stubLaz
             outdir: bundleDir,
             target: "browser",
             format: "esm",
+            // Same external as tools/build-view.ts: renderer
+            // dynamic-imports vendor ESM by bundle-relative path
+            // (xterm core/addons); without this, importing
+            // initUI/boot into a test bundle fails to resolve.
+            external: ["./node_modules/*"],
             plugins: [sveltePlugin()],
         });
         assert.equal(result.success, true, result.logs.map(String).join("\n"));

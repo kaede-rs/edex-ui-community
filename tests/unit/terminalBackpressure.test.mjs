@@ -8,18 +8,16 @@ import { createManualTimers, waitFor } from "./waitFor.mjs";
 
 const require = createRequire(import.meta.url);
 const { TerminalServer } = require("../../src/main/terminalServer.ts");
-const { findFreePort } = require("../../src/lib/portProbe.ts");
 
 const TEST_TIMEOUT = { timeout: 60000 };
 
 async function makeServer(timers) {
-    const port = await findFreePort(37000 + Math.floor(Math.random() * 2000));
     const server = new TerminalServer({
         shell: "bash",
         params: ["--norc", "-i"],
         cwd: "/tmp",
         env: { ...process.env, TERM: "xterm-256color" },
-        port,
+        port: 0,
         onPush: () => {},
         now: timers.now,
         scheduleFlush: timers.scheduleFlush,

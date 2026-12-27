@@ -3,10 +3,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SysinfoService } from "../../src/main/sysinfo.ts";
 import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue } from "../../src/lib/siPollSchedule.ts";
-import { waitFor, assertStays } from "./waitFor.mjs";
+import { installFakeTimers } from "./fakeTimers.mjs";
 
 // SysinfoService: cache/dedupe, processes views, poller diff-push, schema boundary. Worker dispatch is
 // replaced via the execute seam; one smoke test uses the real worker + systeminformation if installed.
+
+// Poller tests run on a manual clock: the 1s grid, diff gate
+// and 100ms floor are asserted by advancing time, not waiting
+// it out (these were ~3.5s of wall clock and load-sensitive).
+const GRID_START = 1_700_000_000_000;
 
 function fakeService(execute, pushes = []) {
     return new SysinfoService((channel, payload) => pushes.push({ channel, payload }), { execute });
@@ -71,6 +76,7 @@ test("processes views derive from one processes() execution, top-25 trimmed", as
 });
 
 test("poller pushes changed values once, diff-gated, exact payload shape", async () => {
+    const timers = installFakeTimers(GRID_START);
     const pushes = [];
     let load = 1;
     let loadExecutions = 0;
@@ -83,92 +89,108 @@ test("poller pushes changed values once, diff-gated, exact payload shape", async
         if (type === "networkStats") return [{ iface: "eth0" }];
         return {};
     }, pushes);
-    svc.subscribe();
-    svc.setActive(true);
-    svc.setIface("eth0");
-    await waitFor(() => {
+    try {
+        svc.subscribe();
+        svc.setActive(true);
+        svc.setIface("eth0");
+        // subscribe+setActive double-tick clears lastRunAt
+        // mid-tick; the 100ms floor tick settles every entry.
+        await timers.advance(100);
         const keys = pushes.flatMap((push) => Object.keys(push.payload));
-        return keys.includes("currentLoad") && keys.includes("networkStats:eth0") && keys.includes("processesCount");
-    }, "first poll pushes");
-    assert.ok(pushes.length >= 1);
-    for (const { channel } of pushes) assert.equal(channel, "edex:sysinfo:update");
-    const first = Object.assign({}, ...pushes.map((p) => p.payload));
-    assert.deepEqual(first.currentLoad, { value: { currentLoad: 1 }, intervalMs: 1000 });
-    assert.deepEqual(first["networkStats:eth0"], { value: [{ iface: "eth0" }], intervalMs: 1000 });
-    assert.deepEqual(first.processesCount, { value: { all: 0 }, intervalMs: 2000 });
+        assert.ok(
+            keys.includes("currentLoad") && keys.includes("networkStats:eth0") && keys.includes("processesCount"),
+            `first poll pushes: ${keys}`
+        );
+        for (const { channel } of pushes) assert.equal(channel, "edex:sysinfo:update");
+        const first = Object.assign({}, ...pushes.map((p) => p.payload));
+        assert.deepEqual(first.currentLoad, { value: { currentLoad: 1 }, intervalMs: 1000 });
+        assert.deepEqual(first["networkStats:eth0"], { value: [{ iface: "eth0" }], intervalMs: 1000 });
+        assert.deepEqual(first.processesCount, { value: { all: 0 }, intervalMs: 2000 });
 
-    // Unchanged values are not re-pushed (heartbeat is 30s away):
-    // wait for the next 1s tick to actually run, then confirm no
-    // currentLoad push followed it.
-    const before = pushes.length;
-    const executionsBefore = loadExecutions;
-    await waitFor(() => loadExecutions > executionsBefore, "next currentLoad tick ran", 5000);
-    await assertStays(
-        () => !pushes.slice(before).some((push) => "currentLoad" in push.payload),
-        "unchanged currentLoad not re-pushed",
-        200
-    );
-    const repushed = pushes.slice(before).flatMap((p) => Object.keys(p.payload));
-    assert.ok(!repushed.includes("currentLoad"), `unchanged currentLoad re-pushed: ${repushed}`);
+        // Next 1s tick runs but unchanged values are not
+        // re-pushed (heartbeat is 30s away).
+        const before = pushes.length;
+        const executionsBefore = loadExecutions;
+        await timers.advance(900);
+        assert.ok(loadExecutions > executionsBefore, "next currentLoad tick ran");
+        const repushed = pushes.slice(before).flatMap((p) => Object.keys(p.payload));
+        assert.ok(!repushed.includes("currentLoad"), `unchanged currentLoad re-pushed: ${repushed}`);
 
-    // A changed value pushes again on its interval.
-    load = 2;
-    await waitFor(
-        () => pushes.slice(before).some((push) => push.payload.currentLoad?.value.currentLoad === 2),
-        "changed currentLoad pushed",
-        5000
-    );
-    const later = Object.assign({}, ...pushes.slice(before).map((p) => p.payload));
-    assert.deepEqual(later.currentLoad, { value: { currentLoad: 2 }, intervalMs: 1000 });
-    svc.dispose();
+        // A changed value pushes again on its interval.
+        load = 2;
+        await timers.advance(1000);
+        const later = Object.assign({}, ...pushes.slice(before).map((p) => p.payload));
+        assert.deepEqual(later.currentLoad, { value: { currentLoad: 2 }, intervalMs: 1000 });
+    } finally {
+        svc.dispose();
+        timers.restore();
+    }
 });
 
 test("poller timer wakes at next due entry, not on a 250ms interval", async () => {
+    const timers = installFakeTimers(GRID_START);
     const loadRunsAt = [];
     const svc = fakeService(async (type) => {
         if (type === "currentLoad") loadRunsAt.push(Date.now());
         if (type === "processes") return { all: 0, list: [] };
         return {};
     });
-    svc.subscribe();
-    svc.setActive(true);
-    await waitFor(() => loadRunsAt.length >= 1 && svc.poller.timer, "first tick done, poll timer scheduled");
-    // Cadence is the 1s wall-second grid, not a 250ms interval:
-    // the gap between grid-aligned runs is ~1s (a 250ms poll
-    // would show ~250ms gaps; no re-arm would time out here).
-    await waitFor(() => loadRunsAt.length >= 3, "currentLoad keeps polling", 5000);
-    const gap = loadRunsAt[2] - loadRunsAt[1];
-    assert.ok(gap >= 600 && gap <= 1600, `currentLoad grid gap ${gap}ms`);
-    svc.setActive(false);
-    assert.equal(svc.poller.timer, null);
-    svc.dispose();
+    try {
+        svc.subscribe();
+        svc.setActive(true);
+        // subscribe+setActive double-tick clears lastRunAt
+        // mid-tick; the 100ms floor tick settles every entry.
+        await timers.advance(100);
+        assert.ok(loadRunsAt.length >= 1, "first tick ran immediately");
+        assert.ok(svc.poller.timer, "poll timer scheduled");
+        // Next wake is the 1s grid point, not a 250ms interval:
+        // nothing runs before it, the tick lands exactly on it.
+        // (pendingDelays also holds the 5s retire interval.)
+        assert.equal(Math.min(...timers.pendingDelays()), 900, "timer armed for next due entry");
+        const runsBefore = loadRunsAt.length;
+        await timers.advance(899);
+        assert.equal(loadRunsAt.length, runsBefore, "no early wake");
+        await timers.advance(1);
+        assert.equal(loadRunsAt.length, runsBefore + 1, "currentLoad keeps polling");
+        assert.equal(loadRunsAt.at(-1), GRID_START + 1000, "tick lands on the wall-second grid");
+        svc.setActive(false);
+        assert.equal(svc.poller.timer, null);
+    } finally {
+        svc.dispose();
+        timers.restore();
+    }
 });
 
 test("poller timer has a minimum delay when entries are overdue", async () => {
+    const timers = installFakeTimers(GRID_START);
     let loadExecutions = 0;
     const svc = fakeService(async (type) => {
         if (type === "currentLoad") loadExecutions++;
         if (type === "processes") return { all: 0, list: [] };
         return {};
     });
-    svc.subscribe();
-    svc.setActive(true);
-    await waitFor(
-        () => loadExecutions >= 1 && !svc.poller.ticking && svc.poller.timer,
-        "first tick done, poll timer scheduled"
-    );
-    // Simulate an overrun tick: every entry long overdue, so the
-    // computed delay is negative and only the 100ms floor keeps
-    // the next tick from chaining immediately.
-    for (const entry of SI_POLL_SCHEDULE) svc.poller.lastRunAt.set(entry.type, Date.now() - 60000);
-    svc.schedulePollTimer();
-    assert.ok(svc.poller.timer, "poll timer scheduled");
-    // lastRunAt is the tick marker (executions may cache-hit).
-    const before = svc.poller.lastRunAt.get("currentLoad");
-    await assertStays(() => svc.poller.lastRunAt.get("currentLoad") === before, "overdue tick delayed by floor", 50);
-    await waitFor(() => svc.poller.lastRunAt.get("currentLoad") !== before, "overdue tick eventually runs", 5000);
-    svc.setActive(false);
-    svc.dispose();
+    try {
+        svc.subscribe();
+        svc.setActive(true);
+        await timers.advance(100);
+        assert.ok(loadExecutions >= 1 && !svc.poller.ticking && svc.poller.timer, "first tick done, timer scheduled");
+        // Simulate an overrun tick: every entry long overdue, so
+        // the computed delay is negative and only the 100ms floor
+        // keeps the next tick from chaining immediately.
+        for (const entry of SI_POLL_SCHEDULE) svc.poller.lastRunAt.set(entry.type, Date.now() - 60000);
+        svc.schedulePollTimer();
+        assert.ok(svc.poller.timer, "poll timer scheduled");
+        assert.equal(Math.min(...timers.pendingDelays()), 100, "overdue tick delayed by the floor");
+        const before = svc.poller.lastRunAt.get("currentLoad");
+        await timers.advance(99);
+        assert.equal(svc.poller.lastRunAt.get("currentLoad"), before, "floor not yet elapsed");
+        await timers.advance(1);
+        assert.notEqual(svc.poller.lastRunAt.get("currentLoad"), before, "overdue tick runs at the floor");
+        svc.setActive(false);
+    } finally {
+        svc.dispose();
+        timers.restore();
+    }
 });
 
 test("schedule/diff helpers: iface gating and structural diff", () => {

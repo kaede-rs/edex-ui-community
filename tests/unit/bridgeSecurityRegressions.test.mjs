@@ -1,6 +1,3 @@
-// Bridge security regressions: navigation pin, secret redaction, RPC
-// bounds, side-channel identity, terminal early output, shortcut
-// duplicates, sysinfo cache TTL sharing, atomic-write mode.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -17,7 +14,6 @@ const { settingsChangeConfirmation } = require("../../src/lib/confirmPolicy.ts")
 const { writeFileAtomicSync } = require("../../src/lib/atomicWrite.ts");
 const { registerFileBytes, registerMediaFile } = require("../../src/main/fileBytesServer.ts");
 const { TerminalServer } = require("../../src/main/terminalServer.ts");
-const { findFreePort } = require("../../src/lib/portProbe.ts");
 const { SysinfoService } = require("../../src/main/sysinfo.ts");
 import { waitFor } from "./waitFor.mjs";
 import { tmpDir } from "./fsHelpers.mjs";
@@ -203,7 +199,6 @@ test(
     "terminal output before connect is buffered and flushed on open",
     { skip: process.platform === "win32" ? "win32: needs bash -c / sleep / POSIX paths" : false },
     async () => {
-        const port = await findFreePort(33000 + Math.floor(Math.random() * 2000));
         const server = new TerminalServer({
             shell: "bash",
             // CD_DONE re-arms the cwd tick flag after cd, so a probe racing ahead cannot strand _cwd at "/" (flag is
@@ -211,7 +206,7 @@ test(
             params: ["-c", "echo EARLY_MARKER; cd /tmp; echo CD_DONE; sleep 10"],
             cwd: "/",
             env: { ...process.env, TERM: "xterm-256color" },
-            port,
+            port: 0,
             onPush: () => {},
         });
         try {

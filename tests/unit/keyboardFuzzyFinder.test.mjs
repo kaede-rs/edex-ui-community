@@ -1,7 +1,3 @@
-// Component regressions: Keyboard key-element Map cache
-// (findKey without querySelector, rebuilt on remount) and
-// FuzzyFinder early-break search (cap reached = listing walk
-// stops, result order unchanged).
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { createComponentHarness } from "./componentMount.mjs";

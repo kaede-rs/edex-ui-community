@@ -1,7 +1,3 @@
-// Performance/robustness regressions: terminal leading-edge
-// flush + queued-input cap, lsof/ps probes, fileBytes handle
-// identity, file-icons loader separation, sysinfo view memo,
-// electrobun config minify/postBuild gating.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -14,20 +10,18 @@ import { trySymlink, tmpDir } from "./fsHelpers.mjs";
 
 const require = createRequire(import.meta.url);
 const { TerminalServer, lsofPath } = require("../../src/main/terminalServer.ts");
-const { findFreePort } = require("../../src/lib/portProbe.ts");
 const { registerFileBytes, registerMediaFile, fontsBaseUrl } = require("../../src/main/fileBytesServer.ts");
 const { createFileIconsLoader } = require("../../src/lib/fileIconsLoader.ts");
 const { SysinfoService } = require("../../src/main/sysinfo.ts");
 
 async function makeServer(timers) {
-    const port = await findFreePort(37000 + Math.floor(Math.random() * 2000));
     const server = new TerminalServer({
         // Stock shell per platform: bash may not exist on Windows.
         shell: process.platform === "win32" ? "powershell.exe" : "bash",
         params: process.platform === "win32" ? ["-NoLogo"] : ["--norc", "-i"],
         cwd: os.tmpdir(),
         env: { ...process.env, TERM: "xterm-256color" },
-        port,
+        port: 0,
         onPush: () => {},
         ...(timers ? { now: timers.now, scheduleFlush: timers.scheduleFlush } : {}),
     });

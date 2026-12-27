@@ -3,16 +3,12 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import { writeFileAtomicSync, writeFileAtomic, copyFileAtomicSync, copyFileAtomic } from "../../src/lib/atomicWrite.ts";
+import { writeFileAtomicSync, writeFileAtomic, copyFileAtomic } from "../../src/lib/atomicWrite.ts";
 import { reserveExtraTerminalSlot, releaseExtraTerminalSlot } from "../../src/lib/terminalSlots.ts";
 import { isPortFree, findFreePort, isBindConflict, attemptPorts } from "../../src/lib/portProbe.ts";
 import { createWorkerBackoff } from "../../src/lib/workerBackoff.ts";
 import { terminalFitCorrection } from "../../src/lib/terminalFit.ts";
 import { tmpDir } from "./fsHelpers.mjs";
-
-// Regressions: extra-terminal slot leak,
-// worker respawn backoff, port fallback, atomic config writes,
-// fit correction keyed on window size.
 
 test("extra terminal slots: failed spawn returns its slot, live terminal never clobbered", () => {
     const extraTtys = { 3002: null, 3003: null, 3004: null, 3005: null };
@@ -185,16 +181,12 @@ test("atomic write: replaces content, leaves no temp, failure keeps original", a
         closeSync: fs.closeSync,
         renameSync: fs.renameSync,
         unlinkSync: fs.unlinkSync,
-        copyFileSync: fs.copyFileSync,
     };
     writeFileAtomicSync(file, '{"durable":true}', countingFs);
     assert.equal(fdatasyncs, 1);
     assert.equal(fs.readFileSync(file, "utf-8"), '{"durable":true}');
     // Atomic copy (asset mirror): replaces content, no temp left.
     const src = path.join(dir, "src.json");
-    fs.writeFileSync(src, '{"copied":true}');
-    copyFileAtomicSync(src, file);
-    assert.equal(fs.readFileSync(file, "utf-8"), '{"copied":true}');
     fs.writeFileSync(src, '{"copied":"async"}');
     await copyFileAtomic(src, file);
     assert.equal(fs.readFileSync(file, "utf-8"), '{"copied":"async"}');

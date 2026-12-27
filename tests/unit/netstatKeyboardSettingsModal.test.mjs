@@ -1,6 +1,3 @@
-// Renderer regressions mounted in happy-dom: Netstat IPv4 cell with an
-// IPv6 external address, physical CapsLock state mirroring, and the
-// settings modal double-open guard.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { createComponentHarness } from "./componentMount.mjs";

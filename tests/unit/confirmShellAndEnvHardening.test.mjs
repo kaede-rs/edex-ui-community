@@ -1,8 +1,3 @@
-// Confirm/shell/env hardening regressions: app-shortcut trigger+action
-// pairing, confirm detail caps, attached shell-flag forms, env denylist
-// and masking additions, protected openPath executable exemption,
-// media registry cap, confirm queue refusal reasons, RPC clock
-// rollback, confirm text value/detail newline handling, pdf.js options.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

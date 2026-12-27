@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { createFileIconsLoader } from "../../src/lib/fileIconsLoader.ts";
 import { waitFor } from "./waitFor.mjs";
+import { clampLongTimers } from "./fakeTimers.mjs";
 import { tmpDir } from "./fsHelpers.mjs";
 
 function makeAssetsDir(t) {
@@ -29,8 +30,16 @@ test("warmUp loads matcher + icons off the first listing", async (t) => {
     const loader = createFileIconsLoader(makeAssetsDir(t));
     assert.equal(loader.matchIcon, null, "nothing loaded before warm-up");
     const errors = [];
-    loader.warmUp((err) => errors.push(err));
-    await waitFor(() => loader.matchIcon !== null);
+    // The 1500ms first-paint delay is asserted as scheduled,
+    // not waited out.
+    const timers = clampLongTimers(1500);
+    try {
+        loader.warmUp((err) => errors.push(err));
+        await waitFor(() => loader.matchIcon !== null);
+    } finally {
+        timers.restore();
+    }
+    assert.deepEqual(timers.clamped, [1500], "warm-up waits out first paint");
     assert.deepEqual(errors, []);
     assert.equal(loader.matchIcon("a.txt"), "file-text");
     assert.ok(loader.loadFileIcons()["file-text"], "icons indexed by warm-up");
@@ -43,8 +52,14 @@ test("warmUp failure reports and first load retries (fallback)", async (t) => {
     fs.rmSync(iconsFile);
     const loader = createFileIconsLoader(dir);
     const errors = [];
-    loader.warmUp((err) => errors.push(err));
-    await waitFor(() => errors.length === 1);
+    const timers = clampLongTimers(1500);
+    try {
+        loader.warmUp((err) => errors.push(err));
+        await waitFor(() => errors.length === 1);
+    } finally {
+        timers.restore();
+    }
+    assert.deepEqual(timers.clamped, [1500], "warm-up waits out first paint");
     // Assets restored (e.g. mirror finished): the listing-time load must retry
     // from scratch instead of serving a latched failure.
     fs.writeFileSync(iconsFile, saved);

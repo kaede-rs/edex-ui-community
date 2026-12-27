@@ -3,7 +3,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createOpenFuzzyFinder, createUseAppShortcut, handleShortcutTrigger } from "../../src/renderer/appShortcut.ts";
-import { APP_SHORTCUT_ACTIONS } from "../../src/lib/shortcutsSchema.ts";
+import { APP_SHORTCUT_ACTIONS } from "../../src/lib/shortcutsPolicy.ts";
 
 function withWindow(fake, run) {
     const previous = globalThis.window;

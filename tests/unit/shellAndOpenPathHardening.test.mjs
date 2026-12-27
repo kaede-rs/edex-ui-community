@@ -1,5 +1,3 @@
-// Shell/openPath hardening: per-shell quoting, pseudo-fs mount exclusion, editor temp mode, env denylist,
-// openPath refused types + Windows normalisation, sensitive profiles, shell-env cap, update cache, CI creds.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";

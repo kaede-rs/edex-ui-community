@@ -2,7 +2,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
-import { validateSettings } from "../../src/lib/settingsSchema.ts";
+import { safeParseSettings } from "../../src/lib/settingsSchema.ts";
+
+function settingsError(input) {
+    const result = safeParseSettings(input);
+    return result.success ? null : result.issues[0].message;
+}
 import {
     settingsChangeConfirmation,
     settingsChangeConfirmationReason,
@@ -11,10 +16,6 @@ import {
 import { isAuthorizedTerminalClient, generateTerminalToken } from "../../src/lib/terminalAuth.ts";
 import fs from "node:fs";
 import { makeTree as makeHomeTree, tmpDir } from "./fsHelpers.mjs";
-
-// Regressions: chained-listing capability escape,
-// sensitive-dir deny, mount grant, confirmation policy, env
-// denylist, settings validation holes, subprotocol token.
 
 const makeTree = () =>
     makeHomeTree("edex-caps-confirm-", {
@@ -97,7 +98,7 @@ test("shell shortcut confirmation: on-disk set never prompts, additions do", () 
     );
 });
 
-test("validateSettings: env denylist, audioVolume NaN, IPv6 pingAddr, port floor", () => {
+test("settings schema: env denylist, audioVolume NaN, IPv6 pingAddr, port floor", () => {
     // Denylisted env keys no longer reject the whole settings
     // object: normalizeEnv drops just those keys with a warning
     // (existing settings files keep their other env entries).
@@ -105,20 +106,20 @@ test("validateSettings: env denylist, audioVolume NaN, IPv6 pingAddr, port floor
     const originalWarn = console.warn;
     console.warn = (...args) => warnings.push(args.join(" "));
     try {
-        validateSettings({ env: { LD_PRELOAD: "/tmp/x.so", FOO: "bar" } });
-        validateSettings({ env: { NODE_OPTIONS: "--require /tmp/x" } });
-        validateSettings({ env: { DYLD_INSERT_LIBRARIES: "/tmp/x" } });
+        assert.equal(settingsError({ env: { LD_PRELOAD: "/tmp/x.so", FOO: "bar" } }), null);
+        assert.equal(settingsError({ env: { NODE_OPTIONS: "--require /tmp/x" } }), null);
+        assert.equal(settingsError({ env: { DYLD_INSERT_LIBRARIES: "/tmp/x" } }), null);
     } finally {
         console.warn = originalWarn;
     }
     assert.equal(warnings.length, 3);
     assert.match(warnings[0], /LD_PRELOAD/);
-    validateSettings({ env: { FOO: "bar" } });
-    assert.throws(() => validateSettings({ audioVolume: NaN }), /audioVolume/);
-    validateSettings({ pingAddr: "2606:4700:4700::1111" });
-    validateSettings({ pingAddr: "1.1.1.1" });
-    assert.throws(() => validateSettings({ port: 80 }), /1024-65529/);
-    validateSettings({ port: 3000, externalIpLookup: false });
+    assert.equal(settingsError({ env: { FOO: "bar" } }), null);
+    assert.match(settingsError({ audioVolume: NaN }) ?? "", /audioVolume/);
+    assert.equal(settingsError({ pingAddr: "2606:4700:4700::1111" }), null);
+    assert.equal(settingsError({ pingAddr: "1.1.1.1" }), null);
+    assert.match(settingsError({ port: 80 }) ?? "", /1024-65529/);
+    assert.equal(settingsError({ port: 3000, externalIpLookup: false }), null);
 });
 
 test("terminal token: URL query no longer authorizes, subprotocol does", () => {

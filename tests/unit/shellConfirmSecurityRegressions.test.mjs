@@ -1,9 +1,3 @@
-// Shell/confirmation security regressions: PowerShell curly quotes, effective-shell
-// judgement, new-trigger shortcut confirmation, openExternal
-// allowlist, dot-segment write confirmation, sensitive wallet/
-// profile paths, bounded JSON reads, settings omission deletion,
-// env denylist/masking, openPath details, RPC bucket isolation,
-// instance-lock focus on give-up.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -22,6 +16,7 @@ import { registerSettingsBridge } from "../../src/bridge/settings.ts";
 import { dispatchInvoke, registerInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { acquireInstanceLock } from "../../src/lib/instanceLock.ts";
 import { tmpDir } from "./fsHelpers.mjs";
+import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
 
 const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
 const reject = (message) => {
@@ -425,22 +420,27 @@ test("rpc rate limit: per-method rejections do not drain the overall bucket", as
 });
 
 test("instance lock: attempt cap still requests focus instead of vanishing", async () => {
+    const timers = installFakeTimers();
     const dir = tmpDir("edex-shell-confirm-lock-");
     try {
         fs.writeFileSync(
             path.join(dir, ".instance.lock"),
             JSON.stringify({ pid: 999999, token: "stale", startTime: null, createdAt: 0 })
         );
-        const lock = await acquireInstanceLock(dir, {
-            fileOps: {
-                renameSync: () => {
-                    throw new Error("rename blocked");
+        const lock = await advanceUntilSettled(
+            timers,
+            acquireInstanceLock(dir, {
+                fileOps: {
+                    renameSync: () => {
+                        throw new Error("rename blocked");
+                    },
                 },
-            },
-        });
+            })
+        );
         assert.equal(lock, null);
         assert.ok(fs.existsSync(path.join(dir, ".instance.focus")));
     } finally {
+        timers.restore();
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });

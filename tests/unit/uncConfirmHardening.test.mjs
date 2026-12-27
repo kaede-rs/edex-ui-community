@@ -1,9 +1,3 @@
-// Regressions: ungranted UNC (every spelling) never touches the
-// network before confirmation, listDir fan-out never touches an
-// ungranted-UNC/sensitive link target, listDir recording pinned
-// to the listed dir, total confirm-detail cap, hardlink nlink
-// re-judgment on read/write/serve, openPath final re-inspection,
-// env denylist additions, cmd delayed expansion.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -67,12 +61,11 @@ test("ungranted UNC verdicts are spelled-only: no realpath/stat before confirm",
 
 test("grantMount bridge probes the UNC share only after Allow", () => {
     const source = fs.readFileSync(new URL("../../src/bridge/fs.ts", import.meta.url), "utf-8");
-    const grantMount = source.slice(
-        source.indexOf("async function grantMount"),
-        source.indexOf("async function listDir")
-    );
+    const grantStart = source.indexOf("async function grantMount");
+    const grantEnd = source.indexOf("\nasync function ", grantStart + 1);
+    const grantMount = source.slice(grantStart, grantEnd === -1 ? undefined : grantEnd);
     const confirmAt = grantMount.indexOf("confirmInMain(");
-    const probeAt = grantMount.indexOf("fs.promises.stat(resolved)");
+    const probeAt = grantMount.search(/promises\.stat\(/);
     assert.ok(confirmAt >= 0 && probeAt > confirmAt, "stat probe runs after the confirmation dialog");
 });
 

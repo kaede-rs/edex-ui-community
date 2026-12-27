@@ -1,6 +1,3 @@
-// Listing recording: chunked yield (main stays responsive, result
-// identical to sync), symlink hints, name-only entries (payload
-// path dropped), and the write-confirmation/sensitive additions.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
@@ -192,8 +189,9 @@ test("write confirmation covers PowerShell profiles and build recipes, not ordin
     assert.equal(confirm("/home/u/project/Dockerfile.dev"), true);
     assert.equal(confirm("/home/u/project/app.dockerfile"), true);
     assert.equal(confirm("/home/u/project/Containerfile"), true);
+    // Scripts prompt wherever they live, PowerShell profile or not.
+    assert.equal(confirm("/home/u/project/profile.ps1"), true, "profile.ps1 outside PowerShell dirs is a script");
     // Ordinary files stay prompt-free.
-    assert.equal(confirm("/home/u/project/profile.ps1"), false, "profile.ps1 outside PowerShell dirs is a script");
     assert.equal(confirm("/home/u/project/notes.txt"), false);
     assert.equal(confirm("/home/u/project/dockerfile-notes.md"), false);
     assert.equal(confirm("/home/u/project/CMakeLists.txt.bak"), false);

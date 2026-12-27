@@ -8,10 +8,6 @@ import { tmpDir } from "./fsHelpers.mjs";
 const require = createRequire(import.meta.url);
 const { openPathVerdict } = require("../../src/lib/openPathPolicy.ts");
 
-// Security core: openPath allowlist, userData
-// seed narrowing + protected dirs, confirmation queue, cwd grant
-// cap, sensitive-name additions, write inode pinning, icon subset.
-
 test("openPath: allowlisted document/media types open directly", () => {
     for (const name of [
         "report.pdf",

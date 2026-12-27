@@ -214,3 +214,48 @@ test("registerAll off darwin registers exactly the user list, no Cmd twins", asy
         assert.deepEqual(failed, [], platform);
     }
 });
+
+test("registerAll entry guards: defaults/TAB_X/extra keys register, bad entries fail or skip", async () => {
+    const list = [
+        ...DEFAULT_SHORTCUTS,
+        { type: "app", trigger: "Ctrl+Alt+X", action: "TAB_X", enabled: true },
+        { type: "shell", trigger: "Ctrl+Alt+L", action: "ls", linebreak: true, custom: 1 },
+        { type: "app", trigger: "Ctrl+Alt+D", action: "COPY", enabled: false },
+        { type: "app", trigger: "Ctrl+Alt+1", action: "NOPE" },
+        { type: "app", trigger: "Ctrl+Alt+2", action: 42 },
+        { type: "shell", trigger: "Ctrl+Alt+3", action: 42 },
+        { type: "shell", trigger: "Ctrl+Alt+4", action: "x".repeat(4097) },
+        { type: "other", trigger: "Ctrl+Alt+5", action: "COPY" },
+        { type: "app", trigger: "x".repeat(65), action: "COPY" },
+        null,
+    ];
+    const warnings = [];
+    const ctx = fakeCtx(list, warnings);
+    const forwarded = new Map();
+    ctx.registerGlobalShortcut = (accel, callback) => {
+        forwarded.set(accel, callback);
+        return true;
+    };
+    const pushed = [];
+    ctx.pushToRenderer = (channel, descriptor) => pushed.push(descriptor);
+    registerShortcutsBridge(ctx);
+    const result = await dispatchInvoke({ ns: "shortcuts", method: "registerAll", args: [list] });
+    // Defaults (minus the disabled DEV_DEBUG), TAB_X expanded to
+    // five, the shell entry; disabled/oversized-trigger/null skip
+    // silently, the rest land in failed.
+    for (const s of DEFAULT_SHORTCUTS.filter((entry) => entry.enabled && entry.action !== "TAB_X")) {
+        assert.ok(result.registered.includes(s.trigger), s.trigger);
+    }
+    // Both TAB_X entries (default Ctrl+X, added Ctrl+Alt+X)
+    // expand to TAB_1..TAB_5 registrations.
+    for (const trigger of ["Ctrl+1", "Ctrl+5", "Ctrl+Alt+1", "Ctrl+Alt+5"]) {
+        assert.ok(result.registered.includes(trigger), trigger);
+    }
+    assert.ok(result.registered.includes("Ctrl+Alt+L"));
+    assert.ok(!result.registered.includes("Ctrl+Alt+D"), "disabled entry skipped");
+    assert.deepEqual(result.failed, ["Ctrl+Alt+1", "Ctrl+Alt+2", "Ctrl+Alt+3", "Ctrl+Alt+4", "Ctrl+Alt+5"]);
+    // Extra keys ride along in the forwarded descriptor.
+    forwarded.get("Ctrl+Alt+L")();
+    assert.equal(pushed.at(-1).custom, 1);
+    assert.equal(pushed.at(-1).linebreak, true);
+});
