@@ -229,7 +229,7 @@ export function initPanels(): void {
 
     // Netstat/LocationGlobe publish their live-getter object into window.mods from onMount (flushSync
     // runs it before mount() returns); assigning mount's return would overwrite it with component
-    // exports (no offline/iface/_animate), so returns are deliberately discarded.
+    // exports (no offline/iface/live getters), so returns are deliberately discarded.
     flushSync(() => mount(Netstat, { target: rightCol }));
     flushSync(() => mount(LocationGlobe, { target: rightCol }));
     window.mods.conninfo = flushSync(() => mount(Conninfo, { target: rightCol })) as Mods["conninfo"];

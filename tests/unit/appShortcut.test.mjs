@@ -70,8 +70,8 @@ test("useAppShortcut: ready actions dispatch as before", async () => {
                 2: { clipboard: { copy() {}, paste() {} } },
             },
             fsDisp: {
-                toggleListview: () => calls.push("listview"),
-                toggleHidedotfiles: () => calls.push("dotfiles"),
+                toggleFsListView: () => calls.push("listview"),
+                toggleHideDotfiles: () => calls.push("dotfiles"),
             },
             audioManager: {},
             mods: { netstat: {} },

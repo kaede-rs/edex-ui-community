@@ -183,7 +183,7 @@ export class FilesystemState {
     // return needs no querySelector scan to know reveal is pending.
     private _pendingReveal = false;
     private _detachedRetryTimer: ReturnType<typeof setTimeout> | null = null;
-    private _iconNamesCache: { names: string[] | null; iconNames: string[] | null } = {
+    private _iconNamesCache: { names: string[] | null; iconNames: Array<string | undefined> | null } = {
         names: null,
         iconNames: null,
     };
@@ -349,17 +349,26 @@ export class FilesystemState {
         if (this._isDiskView) this.render(this.cwd).catch((err: unknown) => console.warn(err));
     };
 
+    private _onSpaceBarKeydown = (e: KeyboardEvent): void => {
+        if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            this._onSpaceBarClick();
+        }
+    };
+
     private _bindListeners(): void {
         if (this._listenersBound) return;
         this._listenersBound = true;
         this.filesContainer.addEventListener("click", this._onFilesClick);
         this.spaceBarEl.addEventListener("click", this._onSpaceBarClick);
+        this.spaceBarEl.addEventListener("keydown", this._onSpaceBarKeydown);
     }
     private _unbindListeners(): void {
         if (!this._listenersBound) return;
         this._listenersBound = false;
         this.filesContainer.removeEventListener("click", this._onFilesClick);
         this.spaceBarEl.removeEventListener("click", this._onSpaceBarClick);
+        this.spaceBarEl.removeEventListener("keydown", this._onSpaceBarKeydown);
     }
 
     // Watcher lives in main (edex.fs.watchDir); changes set the 1s refresh flag. Deferred until
@@ -545,7 +554,7 @@ export class FilesystemState {
         }
     }
 
-    toggleHidedotfiles(): void {
+    toggleHideDotfiles(): void {
         if (window.settings.hideDotfiles) {
             this.container.classList.remove("hideDotfiles");
             window.settings.hideDotfiles = false;
@@ -555,7 +564,7 @@ export class FilesystemState {
         }
     }
 
-    toggleListview(): void {
+    toggleFsListView(): void {
         if (window.settings.fsListView) {
             this.container.classList.remove("list-view");
             window.settings.fsListView = false;
@@ -820,6 +829,16 @@ export class FilesystemState {
                 );
             })
         ) {
+            // Carry the media stamp onto the fresh listing:
+            // openMedia reads type off cwd (this list), and a
+            // fresh "file" here made image/video/audio clicks
+            // throw "unknown type" after an identical refresh.
+            prevList.forEach((prev, i) => {
+                const next = blockList[i] as FsEntry;
+                if (next.type === "file" && (prev.type === "image" || prev.type === "video" || prev.type === "audio")) {
+                    next.type = prev.type;
+                }
+            });
             this._renderedList = blockList;
             return;
         }
@@ -828,13 +847,13 @@ export class FilesystemState {
         // Cache key is the previous name array (length, then element compare, early exit): a
         // joined-string key would allocate/copy every name per render (~0.2ms at 5000).
         const cachedNames = this._iconNamesCache.names;
-        let iconNames: string[];
+        let iconNames: Array<string | undefined>;
         if (
             cachedNames !== null &&
             cachedNames.length === blockList.length &&
             cachedNames.every((name, i) => name === blockList[i]?.name)
         ) {
-            iconNames = this._iconNamesCache.iconNames as string[];
+            iconNames = this._iconNamesCache.iconNames as Array<string | undefined>;
         } else {
             const names = blockList.map((e) => e.name);
             iconNames = await window.edex.assets.matchIcons(names);
@@ -866,7 +885,10 @@ export class FilesystemState {
         // cannot lose an icon it is about to paint.
         // Keep-set is a 20000-entry Set; build it only over cap.
         if (Object.keys(this.icons as Record<string, Icon>).length > ICON_CACHE_MAX) {
-            pruneIconCache(this.icons as Record<string, Icon>, new Set([...FIXED_ICON_NAMES, ...iconNames]));
+            pruneIconCache(
+                this.icons as Record<string, Icon>,
+                new Set([...FIXED_ICON_NAMES, ...iconNames.filter((name): name is string => !!name)])
+            );
         }
         if (token !== this._renderToken || this.failed) return false;
         // Painting a listing means not failed: undo failed-state chrome (hidden space bar, block

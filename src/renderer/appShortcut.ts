@@ -136,10 +136,10 @@ export function createUseAppShortcut(deps: { openFuzzyFinder: () => Promise<void
                 await deps.openFuzzyFinder();
                 return true;
             case "FS_LIST_VIEW":
-                w.fsDisp?.toggleListview();
+                w.fsDisp?.toggleFsListView();
                 return true;
             case "FS_DOTFILES":
-                w.fsDisp?.toggleHidedotfiles();
+                w.fsDisp?.toggleHideDotfiles();
                 return true;
             case "KB_PASSMODE":
                 w.keyboard?.togglePasswordMode();

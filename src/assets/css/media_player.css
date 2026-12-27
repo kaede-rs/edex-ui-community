@@ -97,3 +97,9 @@
 .volume_icon:hover {
     cursor: pointer;
 }
+
+.media_controls [role="button"]:focus-visible,
+.media_controls [role="slider"]:focus-visible {
+    outline: 0.2vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
+    outline-offset: 0.1vh;
+}

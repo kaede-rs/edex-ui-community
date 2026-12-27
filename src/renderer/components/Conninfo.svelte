@@ -52,6 +52,7 @@
     let stopChartsCleanup: (() => void) | undefined;
     let infoUpdater: PollHandle | undefined;
     let destroyed = false;
+    let initRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
     function initCharts(): void {
         const TimeSeries = w.TimeSeries;
@@ -147,13 +148,24 @@
     }
 
     onMount(() => {
-        loadScriptOnce("node_modules/smoothie/smoothie.js").then(() => {
-            if (!destroyed) initCharts();
-        });
+        // Loader evicts failed scripts, so retry re-fetches; no
+        // unhandled rejection and no permanently blank panel.
+        const start = (): void => {
+            loadScriptOnce("node_modules/smoothie/smoothie.js")
+                .then(() => {
+                    if (!destroyed && charts.length === 0) initCharts();
+                })
+                .catch((err: unknown) => {
+                    console.warn("Conninfo: smoothie load failed, retrying", err);
+                    if (!destroyed) initRetryTimer = setTimeout(start, 2000);
+                });
+        };
+        start();
     });
 
     onDestroy(() => {
         destroyed = true;
+        clearTimeout(initRetryTimer);
         infoUpdater?.clear();
         stopChartsCleanup?.();
         charts.forEach((chart) => chart.dispose());

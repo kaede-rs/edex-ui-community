@@ -1,5 +1,11 @@
-/* Support for other screen ratios than 16:9 */
-@media (aspect-ratio: 16/10) {
+/* Support for other screen ratios than 16:9. Bands, not exact
+   matches: each tuned ratio owns the range up to the midpoint
+   with its neighbour (22/15, 76/45, 56/27), so in-between ratios
+   (3:2, 43:18, windowed sizes) get the nearest tuned layout
+   instead of falling back to the 16:9 default. The default band
+   [76/45, 56/27] contains 16:9 unchanged. */
+@media (aspect-ratio > 22/15) and (aspect-ratio < 76/45) {
+    /* Tuned at 16:10; also covers 3:2. */
     section#filesystem > h3.title {
         width: 43.5vw;
     }
@@ -50,8 +56,8 @@
     }
 }
 
-@media (aspect-ratio: 64/27) {
-    /* Commercial name of 64/27 ratio is 21:9 */
+@media (aspect-ratio > 56/27) {
+    /* Tuned at 64:27 (commercially 21:9); also covers 43:18. */
     div.keyboard_row#row_1 > div.keyboard_enter {
         height: 2.1vw;
         margin-top: 0.2vh;
@@ -87,7 +93,8 @@
     }
 }
 
-@media (aspect-ratio: 5/4), (aspect-ratio: 4/3) {
+@media (aspect-ratio <= 22/15) {
+    /* Tuned at 5:4 / 4:3. */
     section#filesystem {
         display: none;
     }

@@ -195,6 +195,7 @@
         </tr>
     </thead>
     <tbody id="processList">
+        <tr><td colspan="8">--</td></tr>
     </tbody>
   </table>`,
             },
@@ -210,6 +211,14 @@
         const headers = document.querySelectorAll("#processContainer .header");
         for (const header of headers) {
             const title = header.textContent;
+            header.setAttribute("tabindex", "0");
+            header.setAttribute("aria-label", `Sort by ${title}`);
+            (header as HTMLElement).addEventListener("keydown", (e: KeyboardEvent) => {
+                if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    (header as HTMLElement).click();
+                }
+            });
             header.addEventListener("click", () => {
                 for (const header of headers) {
                     header.textContent = (header.textContent as string).replace("\u25B2", "").replace("\u25BC", "");
@@ -242,6 +251,4 @@
     });
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events -- click opens the process list; no keyboard equivalent -->
-<!-- svelte-ignore a11y_no_static_element_interactions -- see above -->
-<div id="mod_toplist" onclick={processList}><h1>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table; no SSR --><table id="mod_toplist_table">{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>
+<div id="mod_toplist" role="button" tabindex="0" aria-label="Open active processes" onclick={processList} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); processList(); } }}><h1>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table; no SSR --><table id="mod_toplist_table">{#if rows.length === 0}<tr><td>--</td><td><strong>--</strong></td><td>--</td><td>--</td></tr>{/if}{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>

@@ -70,7 +70,7 @@
         }
     }
 
-    export async function displayTitleScreen(): Promise<boolean | undefined> {
+    async function displayTitleScreen(): Promise<boolean | undefined> {
         let bootScreen = document.getElementById("boot_screen") as HTMLElement | null;
         if (bootScreen === null) {
             bootScreen = document.createElement("section");

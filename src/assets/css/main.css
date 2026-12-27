@@ -81,3 +81,22 @@ body.skip-animation *::after {
     transition: none !important;
     animation-duration: 0.01s !important;
 }
+
+/* Reduced motion: same end states, no intro/blink animation.
+   Duration (not animation:none) so fill-forwards fades still land
+   on their final opacity; iteration cap stops infinite blinks. */
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        transition: none !important;
+        animation-duration: 0.01s !important;
+        animation-iteration-count: 1 !important;
+    }
+
+    /* Glitch copies only exist mid-animation; hide them outright. */
+    section#boot_screen h1.glitch::before,
+    section#boot_screen h1.glitch::after {
+        opacity: 0 !important;
+    }
+}

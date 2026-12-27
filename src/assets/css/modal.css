@@ -165,6 +165,14 @@ div.modal_popup textarea:focus {
     outline: none !important;
 }
 
+/* Same focus inversion as td input: outline:none above must not
+   leave keyboard focus invisible. */
+div.modal_popup textarea:focus-visible,
+div.modal_popup summary:focus-visible {
+    background: rgb(var(--color_r), var(--color_g), var(--color_b));
+    color: var(--color_light_black);
+}
+
 div.modal_popup td input {
     width: 100%;
     background: var(--color_light_black);

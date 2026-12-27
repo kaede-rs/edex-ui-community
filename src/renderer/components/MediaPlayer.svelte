@@ -117,15 +117,57 @@
         );
     }
 
-    function updateVolume(x: number): void {
-        let vol =
-            (x - (volumeBar.offsetLeft + ((volumeBar.offsetParent as HTMLElement | null)?.offsetLeft ?? 0))) /
-            volumeBar.clientWidth;
-        if (vol > 1) vol = 1;
-        if (vol < 0) vol = 0;
+    function setVolume(vol: number): void {
+        vol = Math.min(1, Math.max(0, vol));
         volumeBar.style.clip = "rect(0px, " + (vol * 100) / 20 + "vw,2vh,0px)";
         media.volume = vol;
+        volume.setAttribute("aria-valuenow", String(Math.round(vol * 100)));
         updateVolumeIcon(vol);
+    }
+
+    function updateVolume(x: number): void {
+        setVolume(
+            (x - (volumeBar.offsetLeft + ((volumeBar.offsetParent as HTMLElement | null)?.offsetLeft ?? 0))) /
+                volumeBar.clientWidth
+        );
+    }
+
+    function togglePlay(): void {
+        if (media.paused || media.ended) media.play().catch((err: unknown) => console.warn(err));
+        else media.pause();
+    }
+
+    function toggleMute(): void {
+        media.muted = !media.muted;
+        if (media.muted) volumeIcon.innerHTML = iconHtml("mute");
+        else updateVolumeIcon(media.volume);
+    }
+
+    // div controls are keyboard-operable like buttons: Enter/Space activates.
+    function activateOnKey(e: KeyboardEvent, action: () => void): void {
+        if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            action();
+        }
+    }
+
+    function seekOnKey(e: KeyboardEvent): void {
+        if (!Number.isFinite(media.duration)) return;
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+            e.preventDefault();
+            media.currentTime = Math.min(
+                media.duration,
+                Math.max(0, media.currentTime + (e.key === "ArrowRight" ? 5 : -5))
+            );
+        }
+    }
+
+    function volumeOnKey(e: KeyboardEvent): void {
+        if (e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowLeft" || e.key === "ArrowDown") {
+            e.preventDefault();
+            media.muted = false;
+            setVolume(media.volume + (e.key === "ArrowRight" || e.key === "ArrowUp" ? 0.1 : -0.1));
+        }
     }
 
     function updateVolumeIcon(vol: number): void {
@@ -162,6 +204,7 @@
         media.addEventListener("timeupdate", () => {
             if (!Number.isFinite(media.duration) || media.duration <= 0) return;
             progressBar.style.width = Math.floor((media.currentTime / media.duration) * 100) + "%";
+            progress.setAttribute("aria-valuenow", String(Math.floor((media.currentTime / media.duration) * 100)));
             mediaTime.textContent = mediaTimeToHMS(media.currentTime);
         });
         document.addEventListener("fullscreenchange", onFullscreenChange);
@@ -186,6 +229,4 @@
     });
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events -- controls are mouse/touch targets; keyboard control is the terminal's -->
-<!-- svelte-ignore a11y_no_static_element_interactions -- see above -->
-<div><div class="media_container" data-fullscreen="false" bind:this={mediaContainer}>{#if type === "audio"}<audio class="media fsDisp_mediaDisp" preload="auto" bind:this={media}><source src={src} />Unsupported audio format!</audio>{:else}<video class="media fsDisp_mediaDisp" preload="auto" bind:this={media}><source src={src} />Unsupported video format!</video>{/if}<div class="media_controls" data-state="hidden" bind:this={mediaControls}><div class="playpause media_button" data-state="play" bind:this={playpause} onclick={() => (media.paused || media.ended ? media.play().catch((err: unknown) => console.warn(err)) : media.pause())}><svg viewBox="0 0 {icons['play']!.width} {icons['play']!.height}" fill={iconcolor}>{@html icons['play']!.svg}</svg></div><div class="progress_container"><div class="progress" bind:this={progress} onclick={(e) => { if (!Number.isFinite(media.duration)) return; const pos = Math.min(1, Math.max(0, (e.pageX - (progress.offsetLeft + ((progress.offsetParent as HTMLElement | null)?.offsetLeft ?? 0))) / progress.offsetWidth)); media.currentTime = pos * media.duration; }}><span class="progress_bar" bind:this={progressBar}></span></div></div><div class="media_time" bind:this={mediaTime}>00:00:00</div><div class="volume_icon" bind:this={volumeIcon} onclick={() => { media.muted = !media.muted; if (media.muted) volumeIcon.innerHTML = iconHtml("mute"); else updateVolumeIcon(media.volume); }}><svg viewBox="0 0 {icons['volume']!.width} {icons['volume']!.height}" fill={iconcolor}>{@html icons['volume']!.svg}</svg></div><div class="volume" bind:this={volume} onmousedown={(e) => { volumeDrag = true; media.muted = false; updateVolume(e.pageX); }}><div class="volume_bkg"></div><div class="volume_bar" bind:this={volumeBar}></div></div>{#if type === "video"}<div class="fs media_button" data-state="go-fullscreen" bind:this={fullscreenBtn} onclick={handleFullscreen}><svg viewBox="0 0 {icons['fullscreen']!.width} {icons['fullscreen']!.height}" fill={iconcolor}>{@html icons['fullscreen']!.svg}</svg></div>{/if}</div></div></div>
+<div><div class="media_container" data-fullscreen="false" bind:this={mediaContainer}>{#if type === "audio"}<audio class="media fsDisp_mediaDisp" preload="auto" bind:this={media}><source src={src} />Unsupported audio format!</audio>{:else}<video class="media fsDisp_mediaDisp" preload="auto" bind:this={media}><source src={src} />Unsupported video format!</video>{/if}<div class="media_controls" data-state="hidden" bind:this={mediaControls}><div class="playpause media_button" data-state="play" role="button" tabindex="0" aria-label="Play or pause" bind:this={playpause} onclick={togglePlay} onkeydown={(e) => activateOnKey(e, togglePlay)}><svg viewBox="0 0 {icons['play']!.width} {icons['play']!.height}" fill={iconcolor}>{@html icons['play']!.svg}</svg></div><div class="progress_container"><div class="progress" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" bind:this={progress} onkeydown={seekOnKey} onclick={(e) => { if (!Number.isFinite(media.duration)) return; const pos = Math.min(1, Math.max(0, (e.pageX - (progress.offsetLeft + ((progress.offsetParent as HTMLElement | null)?.offsetLeft ?? 0))) / progress.offsetWidth)); media.currentTime = pos * media.duration; }}><span class="progress_bar" bind:this={progressBar}></span></div></div><div class="media_time" bind:this={mediaTime}>00:00:00</div><div class="volume_icon" role="button" tabindex="0" aria-label="Mute or unmute" bind:this={volumeIcon} onclick={toggleMute} onkeydown={(e) => activateOnKey(e, toggleMute)}><svg viewBox="0 0 {icons['volume']!.width} {icons['volume']!.height}" fill={iconcolor}>{@html icons['volume']!.svg}</svg></div><div class="volume" role="slider" tabindex="0" aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" bind:this={volume} onkeydown={volumeOnKey} onmousedown={(e) => { volumeDrag = true; media.muted = false; updateVolume(e.pageX); }}><div class="volume_bkg"></div><div class="volume_bar" bind:this={volumeBar}></div></div>{#if type === "video"}<div class="fs media_button" data-state="go-fullscreen" role="button" tabindex="0" aria-label="Toggle fullscreen" bind:this={fullscreenBtn} onclick={handleFullscreen} onkeydown={(e) => activateOnKey(e, handleFullscreen)}><svg viewBox="0 0 {icons['fullscreen']!.width} {icons['fullscreen']!.height}" fill={iconcolor}>{@html icons['fullscreen']!.svg}</svg></div>{/if}</div></div></div>

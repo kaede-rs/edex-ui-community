@@ -28,15 +28,15 @@
     export function followTab(): boolean | undefined {
         return filesystem.followTab();
     }
-    export function toggleListview(): void {
-        filesystem.toggleListview();
+    export function toggleFsListView(): void {
+        filesystem.toggleFsListView();
     }
-    export function toggleHidedotfiles(): void {
-        filesystem.toggleHidedotfiles();
+    export function toggleHideDotfiles(): void {
+        filesystem.toggleHideDotfiles();
     }
     // Live cwd/dirpath live on the singleton (fuzzyFinder reads
     // window.fsDisp.cwd / .dirpath); re-exported for bind:this users.
     export const state = filesystem;
 </script>
 
-<section id="filesystem" style="width: 0px; margin-right: 0px;" class={initialClass} bind:this={container}><h3 class="title"><p>FILESYSTEM</p><p id="fs_disp_title_dir"></p></h3><div id="fs_disp_container" bind:this={filesContainer}></div><div id="fs_space_bar" bind:this={spaceBarEl}><h1>EXIT DISPLAY</h1><h3 bind:this={spaceBarText}>Calculating available space...</h3><progress value="100" max="100" bind:this={spaceBarProgress}></progress></div></section>
+<section id="filesystem" style="width: 0px; margin-right: 0px;" class={initialClass} bind:this={container}><h3 class="title"><p>FILESYSTEM</p><p id="fs_disp_title_dir"></p></h3><div id="fs_disp_container" bind:this={filesContainer}></div><div id="fs_space_bar" role="button" tabindex="0" aria-label="Exit disk view" bind:this={spaceBarEl}><h1>EXIT DISPLAY</h1><h3 bind:this={spaceBarText}>Calculating available space...</h3><progress value="100" max="100" bind:this={spaceBarProgress}></progress></div></section>

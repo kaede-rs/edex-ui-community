@@ -32,17 +32,13 @@ export interface EdexState {
 // functions (mount's return). netstat/globe replace their entry
 // with a live-getter object on mount.
 export interface Mods {
-    clock: { updateClock: () => void; getLastTime: () => Date; isTwelveHours: () => boolean };
-    sysinfo: { updateDate: () => void; updateUptime: () => Promise<void>; updateBattery: () => void };
-    hardwareInspector: { updateInfo: () => void };
-    cpuinfo: {
-        updateCPUload: () => void;
-        updateCPUtemp: () => void;
-        updateCPUspeed: () => void;
-        updateCPUtasks: () => void;
-    };
-    ramwatcher: { updateInfo: () => void };
-    toplist: { updateList: () => void; processList: () => void };
+    // Stored mount handles, never called through mods (panels poll themselves).
+    clock: object;
+    sysinfo: object;
+    hardwareInspector: object;
+    cpuinfo: object;
+    ramwatcher: object;
+    toplist: object;
     netstat: {
         offline: boolean;
         iface: string | null;
@@ -50,7 +46,7 @@ export interface Mods {
         geoLookup: (ip: string) => Promise<unknown>;
         updateInfo: () => Promise<void>;
     };
-    globe: { addTemporaryConnectedMarker: (ip: string) => Promise<void>; _animate: () => void };
+    globe: { addTemporaryConnectedMarker: (ip: string) => Promise<void> };
     conninfo: { updateInfo: () => void };
 }
 

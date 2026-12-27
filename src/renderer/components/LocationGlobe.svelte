@@ -5,6 +5,7 @@
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
     import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
+    import { createFrameThrottler } from "../../lib/resizeThrottle.js";
 
     type GlobePin = { remove: () => void };
     type GlobeMarker = { remove: () => void };
@@ -38,6 +39,7 @@
     let destroyed = false;
     let observer: IntersectionObserver | undefined;
     let resizeHandler: (() => void) | undefined;
+    let resizeThrottler: { request: () => void; cancel: () => void } | undefined;
     let locUpdater: PollHandle | undefined;
     let connsUpdater: PollHandle | undefined;
     let buildTimer: ReturnType<typeof setTimeout> | undefined;
@@ -120,14 +122,6 @@
         conns.splice(index, 1);
     }
 
-    export function addRandomConnectedMarkers(): void {
-        if (!globe) return;
-        const randomLat = getRandomInRange(40, 90, 3);
-        const randomLong = getRandomInRange(-180, 0, 3);
-        globe.addMarker(randomLat, randomLong, "");
-        globe.addMarker(randomLat - 20, randomLong + 150, "", true);
-    }
-
     export async function addTemporaryConnectedMarker(ip: string): Promise<void> {
         const epoch = pinEpoch;
         let geo: { latitude?: number | string; longitude?: number | string } = {};
@@ -146,20 +140,16 @@
         }
     }
 
-    export function removeMarkers(): void {
+    function removeMarkers(): void {
         if (!globe) return;
         globe.markers.forEach((marker) => marker.remove());
         globe.markers = [];
     }
 
-    export function removePins(): void {
+    function removePins(): void {
         if (!globe) return;
         globe.pins.forEach((pin) => pin.remove());
         globe.pins = [];
-    }
-
-    function getRandomInRange(from: number, to: number, fixed: number): number {
-        return Number((Math.random() * (to - from) + from).toFixed(fixed));
     }
 
     export function updateLoc(): void {
@@ -260,10 +250,7 @@
         _animate: startAnimate,
         addConn,
         removeConn,
-        addRandomConnectedMarkers,
         addTemporaryConnectedMarker,
-        removeMarkers,
-        removePins,
         updateLoc,
         updateConns,
     };
@@ -331,13 +318,18 @@
                 w.audioManager.scan.play();
             });
 
-            resizeHandler = () => {
+            // Frame-throttled like the terminal fit: drag-resize
+            // fires per pixel, setSize reallocates the drawing
+            // buffer; the throttler reads size at fire time, so
+            // the final size always lands.
+            resizeThrottler = createFrameThrottler(() => {
                 const canvas = rootEl.querySelector("canvas") as HTMLElement;
                 if (!canvas || !globe) return;
                 globe.camera.aspect = canvas.offsetWidth / canvas.offsetHeight;
                 globe.camera.updateProjectionMatrix();
                 globe.renderer.setSize(canvas.offsetWidth, canvas.offsetHeight);
-            };
+            });
+            resizeHandler = resizeThrottler.request;
             window.addEventListener("resize", resizeHandler);
 
             const constellation: { lat: number; lon: number; altitude: number }[] = [];
@@ -381,6 +373,7 @@
         connsUpdater?.clear();
         if (observer) observer.disconnect();
         if (resizeHandler) window.removeEventListener("resize", resizeHandler);
+        resizeThrottler?.cancel();
     });
 </script>
 

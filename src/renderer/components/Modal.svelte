@@ -182,6 +182,8 @@
         posY: number;
         lastMouseX: number;
         lastMouseY: number;
+        dragWidth: number;
+        dragHeight: number;
     };
 
     // Runs at insertion, mirroring the constructor tail: focus,
@@ -193,6 +195,12 @@
         });
         node.addEventListener("touchstart", () => {
             focus();
+        });
+        node.addEventListener("keydown", (e) => {
+            if (e.key === "Escape") {
+                e.preventDefault();
+                close();
+            }
         });
         focus();
 
@@ -217,6 +225,16 @@
         draggedModal.zindex = draggedModal.getAttribute("style");
 
         function applyDragStyle(dragging: boolean): void {
+            // Keep the whole modal reachable: clamp inside the
+            // viewport (a modal larger than it pins to 0,0).
+            draggedModal.posX = Math.min(
+                Math.max(0, draggedModal.posX),
+                Math.max(0, window.innerWidth - draggedModal.dragWidth)
+            );
+            draggedModal.posY = Math.min(
+                Math.max(0, draggedModal.posY),
+                Math.max(0, window.innerHeight - draggedModal.dragHeight)
+            );
             draggedModal.setAttribute(
                 "style",
                 `${draggedModal.zindex}${dragging ? "background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);" : ""}left: ${draggedModal.posX}px;top: ${draggedModal.posY}px;`
@@ -230,7 +248,16 @@
             draggedModal.posY = rect.top;
         }, 500);
 
+        function beginDrag(): void {
+            const rect = draggedModal.getBoundingClientRect();
+            if (!Number.isFinite(draggedModal.posX)) draggedModal.posX = rect.left;
+            if (!Number.isFinite(draggedModal.posY)) draggedModal.posY = rect.top;
+            draggedModal.dragWidth = rect.width;
+            draggedModal.dragHeight = rect.height;
+        }
+
         function modalMousedownHandler(e: MouseEvent): void {
+            beginDrag();
             draggedModal.lastMouseX = e.clientX;
             draggedModal.lastMouseY = e.clientY;
 
@@ -256,6 +283,7 @@
         dragTarget.addEventListener("mousedown", modalMousedownHandler);
 
         function modalTouchstartHandler(e: TouchEvent): void {
+            beginDrag();
             draggedModal.lastMouseX = (e.changedTouches[0] as Touch).clientX;
             draggedModal.lastMouseY = (e.changedTouches[0] as Touch).clientY;
 
@@ -293,4 +321,4 @@
     }
 </script>
 
-<div id="modal_{id}" class={classes} style="z-index: {styleZIndex};" data-augmented-ui={augmentedUi} use:setup><h1>{#if typeof options.titleHtml === "string"}{@html options.titleHtml}{:else}{title}{/if}</h1>{#if children}{@render children()}{:else if type === "custom"}{@html options.html || ""}{:else if typeof options.messageHtml === "string"}<h5>{@html options.messageHtml}</h5>{:else}<h5 style="white-space: pre-line;">{message}</h5>{/if}<div>{#each buttons as button, index}<button data-modal-button={index}>{button.label}</button>{/each}</div></div>
+<div id="modal_{id}" class={classes} style="z-index: {styleZIndex};" data-augmented-ui={augmentedUi} role={type === "error" || type === "warning" ? "alertdialog" : "dialog"} aria-label={title} use:setup><h1>{#if typeof options.titleHtml === "string"}{@html options.titleHtml}{:else}{title}{/if}</h1>{#if children}{@render children()}{:else if type === "custom"}{@html options.html || ""}{:else if typeof options.messageHtml === "string"}<h5>{@html options.messageHtml}</h5>{:else}<h5 style="white-space: pre-line;">{message}</h5>{/if}<div>{#each buttons as button, index}<button data-modal-button={index}>{button.label}</button>{/each}</div></div>

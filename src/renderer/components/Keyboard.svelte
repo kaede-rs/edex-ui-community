@@ -52,13 +52,6 @@
     export function attach(): void {
         attachKeyboard();
     }
-    export function getContainer(): HTMLElement {
-        return container;
-    }
-    export function isLinkedToTerm(): boolean {
-        return keyboardApi.linkedToTerm;
-    }
-
     const _shortcuts: Record<string, Shortcut[]> = {
         CtrlAltShift: [],
         CtrlAlt: [],
@@ -754,45 +747,6 @@
     function compose(table: keyof typeof DIACRITIC_TABLES, char: string): string {
         const t = DIACRITIC_TABLES[table];
         return t.has(char) ? (t.get(char) as string) : char;
-    }
-    export function addCircum(char: string): string {
-        return compose("addCircum", char);
-    }
-    export function addTrema(char: string): string {
-        return compose("addTrema", char);
-    }
-    export function addAcute(char: string): string {
-        return compose("addAcute", char);
-    }
-    export function addGrave(char: string): string {
-        return compose("addGrave", char);
-    }
-    export function addCaron(char: string): string {
-        return compose("addCaron", char);
-    }
-    export function addBar(char: string): string {
-        return compose("addBar", char);
-    }
-    export function addBreve(char: string): string {
-        return compose("addBreve", char);
-    }
-    export function addTilde(char: string): string {
-        return compose("addTilde", char);
-    }
-    export function addMacron(char: string): string {
-        return compose("addMacron", char);
-    }
-    export function addCedilla(char: string): string {
-        return compose("addCedilla", char);
-    }
-    export function addOverring(char: string): string {
-        return compose("addOverring", char);
-    }
-    export function toGreek(char: string): string {
-        return compose("toGreek", char);
-    }
-    export function addIotasub(char: string): string {
-        return compose("addIotasub", char);
     }
 </script>
 

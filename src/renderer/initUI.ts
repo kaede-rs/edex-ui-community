@@ -52,12 +52,12 @@ export function createMainTerminal(): void {
     shellContainer.insertAdjacentHTML(
         "beforeend",
         `
-        <ul id="main_shell_tabs">
-            <li id="shell_tab0" data-shell-tab="0" class="active"><p>MAIN SHELL</p></li>
-            <li id="shell_tab1" data-shell-tab="1"><p>EMPTY</p></li>
-            <li id="shell_tab2" data-shell-tab="2"><p>EMPTY</p></li>
-            <li id="shell_tab3" data-shell-tab="3"><p>EMPTY</p></li>
-            <li id="shell_tab4" data-shell-tab="4"><p>EMPTY</p></li>
+        <ul id="main_shell_tabs" role="tablist" aria-label="Shell tabs">
+            <li id="shell_tab0" data-shell-tab="0" class="active" role="tab" tabindex="0" aria-selected="true"><p>MAIN SHELL</p></li>
+            <li id="shell_tab1" data-shell-tab="1" role="tab" tabindex="0" aria-selected="false"><p>EMPTY</p></li>
+            <li id="shell_tab2" data-shell-tab="2" role="tab" tabindex="0" aria-selected="false"><p>EMPTY</p></li>
+            <li id="shell_tab3" data-shell-tab="3" role="tab" tabindex="0" aria-selected="false"><p>EMPTY</p></li>
+            <li id="shell_tab4" data-shell-tab="4" role="tab" tabindex="0" aria-selected="false"><p>EMPTY</p></li>
         </ul>
         <div id="main_shell_innercontainer">
             <pre id="terminal0" class="active"></pre>
@@ -67,9 +67,17 @@ export function createMainTerminal(): void {
             <pre id="terminal4"></pre>
         </div>`
     );
-    (document.getElementById("main_shell_tabs") as HTMLElement).addEventListener("click", (e) => {
+    const shellTabs = document.getElementById("main_shell_tabs") as HTMLElement;
+    shellTabs.addEventListener("click", (e) => {
         const tab = (e.target as HTMLElement).closest<HTMLElement>("[data-shell-tab]");
         if (tab) window.focusShellTab(Number(tab.dataset.shellTab)).catch((err: unknown) => console.warn(err));
+    });
+    shellTabs.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        const tab = (e.target as HTMLElement).closest<HTMLElement>("[data-shell-tab]");
+        if (!tab) return;
+        e.preventDefault();
+        window.focusShellTab(Number(tab.dataset.shellTab)).catch((err: unknown) => console.warn(err));
     });
     const mainTerm = {} as TerminalClientHandle;
     // flushSync mount: handle.term must be usable on return.
@@ -261,8 +269,11 @@ window.focusShellTab = async (tabIndex: number): Promise<void> => {
 
         document.querySelectorAll(`ul#main_shell_tabs > li:not(:nth-child(${tabIndex + 1}))`).forEach((e) => {
             e.setAttribute("class", "");
+            e.setAttribute("aria-selected", "false");
         });
-        (document.getElementById("shell_tab" + tabIndex) as HTMLElement).setAttribute("class", "active");
+        const activeTab = document.getElementById("shell_tab" + tabIndex) as HTMLElement;
+        activeTab.setAttribute("class", "active");
+        activeTab.setAttribute("aria-selected", "true");
 
         document
             .querySelectorAll(`div#main_shell_innercontainer > pre:not(:nth-child(${tabIndex + 1}))`)

@@ -39,6 +39,7 @@
     let speedUpdater: PollHandle | undefined;
     let tasksUpdater: PollHandle | undefined;
     let destroyed = false;
+    let initRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
     export function updateCPUload(): void {
         if (updatingCPUload) return;
@@ -118,104 +119,118 @@
             }
             return data;
         };
-        Promise.all([loadCpu(), loadScriptOnce("node_modules/smoothie/smoothie.js")]).then(async ([data]) => {
-            if (destroyed) return;
-            const TimeSeries = w.TimeSeries as new (options?: { resetBounds?: boolean }) => TimeSeriesLike;
-            const SmoothieChart = w.SmoothieChart;
-            divide = Math.floor(data.cores / 2);
-            cores = data.cores;
+        // One loadCpu loop shared by retries: a smoothie failure
+        // must not stack another cpu() poller per attempt. The
+        // loader evicts failed scripts, so retry re-fetches.
+        const cpuReady = loadCpu();
+        const start = (): void => {
+            Promise.all([cpuReady, loadScriptOnce("node_modules/smoothie/smoothie.js")]).then(async ([data]) => {
+                if (destroyed) return;
+                const TimeSeries = w.TimeSeries as new (options?: { resetBounds?: boolean }) => TimeSeriesLike;
+                const SmoothieChart = w.SmoothieChart;
+                divide = Math.floor(data.cores / 2);
+                cores = data.cores;
 
-            let name = data.manufacturer + data.brand;
-            name = name.slice(0, 30);
-            const lastSpace = name.lastIndexOf(" ");
-            if (lastSpace > 0) name = name.slice(0, lastSpace);
-            cpuName = name;
-            if (isWin) temp = String(data.cores);
-            ready = true;
-            await tick();
-            if (destroyed) return;
+                let name = data.manufacturer + data.brand;
+                name = name.slice(0, 30);
+                const lastSpace = name.lastIndexOf(" ");
+                if (lastSpace > 0) name = name.slice(0, lastSpace);
+                cpuName = name;
+                if (isWin) temp = String(data.cores);
+                ready = true;
+                await tick();
+                if (destroyed) return;
 
-            for (let i = 0; i < 2; i++) {
-                rawCharts.push(
-                    new SmoothieChart({
-                        limitFPS: 15,
-                        responsive: true,
-                        millisPerPixel: 50,
-                        grid: {
-                            fillStyle: "transparent",
-                            strokeStyle: "transparent",
-                            verticalSections: 0,
-                            borderVisible: false,
-                        },
-                        labels: {
-                            disabled: true,
-                        },
-                        yRangeFunction: () => {
-                            return { min: 0, max: 100 };
-                        },
-                    })
-                );
-            }
-
-            for (let i = 0; i < data.cores; i++) {
-                // yRangeFunction pins 0-100, so bounds are never
-                // read: resetBounds:false drops one interval per core.
-                series.push(new TimeSeries({ resetBounds: false }));
-
-                const serie = series[i] as TimeSeriesLike;
-                const options = {
-                    lineWidth: 1.7,
-                    strokeStyle: `rgb(${w.theme.r},${w.theme.g},${w.theme.b})`,
-                };
-
-                if (i < divide) {
-                    (rawCharts[0] as SmoothieChartLike).addTimeSeries(serie, options);
-                } else {
-                    (rawCharts[1] as SmoothieChartLike).addTimeSeries(serie, options);
+                for (let i = 0; i < 2; i++) {
+                    rawCharts.push(
+                        new SmoothieChart({
+                            limitFPS: 15,
+                            responsive: true,
+                            millisPerPixel: 50,
+                            grid: {
+                                fillStyle: "transparent",
+                                strokeStyle: "transparent",
+                                verticalSections: 0,
+                                borderVisible: false,
+                            },
+                            labels: {
+                                disabled: true,
+                            },
+                            yRangeFunction: () => {
+                                return { min: 0, max: 100 };
+                            },
+                        })
+                    );
                 }
-            }
 
-            for (let i = 0; i < 2; i++) {
-                charts.push(
-                    scheduleSmoothieChart(
-                        rawCharts[i] as SmoothieChartLike,
-                        document.getElementById(`mod_cpuinfo_canvas_${i}`),
-                        500
-                    )
-                );
-            }
-            stopChartsCleanup = stopChartsWhenHidden(charts);
+                for (let i = 0; i < data.cores; i++) {
+                    // yRangeFunction pins 0-100, so bounds are never
+                    // read: resetBounds:false drops one interval per core.
+                    series.push(new TimeSeries({ resetBounds: false }));
 
-            updatingCPUload = false;
-            updateCPUload();
-            if (!isWin) {
-                updateCPUtemp();
-            }
-            updatingCPUspeed = false;
-            updateCPUspeed();
-            updatingCPUtasks = false;
-            updateCPUtasks();
-            loadUpdater = pollWhileVisible(() => {
+                    const serie = series[i] as TimeSeriesLike;
+                    const options = {
+                        lineWidth: 1.7,
+                        strokeStyle: `rgb(${w.theme.r},${w.theme.g},${w.theme.b})`,
+                    };
+
+                    if (i < divide) {
+                        (rawCharts[0] as SmoothieChartLike).addTimeSeries(serie, options);
+                    } else {
+                        (rawCharts[1] as SmoothieChartLike).addTimeSeries(serie, options);
+                    }
+                }
+
+                for (let i = 0; i < 2; i++) {
+                    charts.push(
+                        scheduleSmoothieChart(
+                            rawCharts[i] as SmoothieChartLike,
+                            document.getElementById(`mod_cpuinfo_canvas_${i}`),
+                            500
+                        )
+                    );
+                }
+                stopChartsCleanup = stopChartsWhenHidden(charts);
+
+                updatingCPUload = false;
                 updateCPUload();
-            }, 1000);
-            if (!isWin) {
-                tempUpdater = pollWhileVisible(() => {
+                if (!isWin) {
                     updateCPUtemp();
-                }, 5000);
-            }
-            // Speed label at 2s; the load chart above
-            // stays 1s. Matches the main poll schedule.
-            speedUpdater = pollWhileVisible(() => {
+                }
+                updatingCPUspeed = false;
                 updateCPUspeed();
-            }, 2000);
-            tasksUpdater = pollWhileVisible(() => {
+                updatingCPUtasks = false;
                 updateCPUtasks();
-            }, 5000);
-        });
+                loadUpdater = pollWhileVisible(() => {
+                    updateCPUload();
+                }, 1000);
+                if (!isWin) {
+                    tempUpdater = pollWhileVisible(() => {
+                        updateCPUtemp();
+                    }, 5000);
+                }
+                // Speed label at 2s; the load chart above
+                // stays 1s. Matches the main poll schedule.
+                speedUpdater = pollWhileVisible(() => {
+                    updateCPUspeed();
+                }, 2000);
+                tasksUpdater = pollWhileVisible(() => {
+                    updateCPUtasks();
+                }, 5000);
+            }).catch((err: unknown) => {
+                // No unhandled rejection, no dead panel: retry the
+                // load until it lands (only pre-ready failures;
+                // after ready the polls above own recovery).
+                console.warn("Cpuinfo: init failed, retrying", err);
+                if (!destroyed && !ready) initRetryTimer = setTimeout(start, 2000);
+            });
+        };
+        start();
     });
 
     onDestroy(() => {
         destroyed = true;
+        clearTimeout(initRetryTimer);
         loadUpdater?.clear();
         tempUpdater?.clear();
         speedUpdater?.clear();

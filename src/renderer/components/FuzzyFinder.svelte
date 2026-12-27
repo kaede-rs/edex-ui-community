@@ -178,4 +178,4 @@
             w.term[w.currentTerm]!.term.focus();
         }}
         handle={disp}
-    ><input type="search" id="fuzzyFinder" placeholder="Search file in cwd..." use:setupInput oninput={onInput} onchange={onChange} onkeydown={onKeydown} /><ul id="fuzzyFinder-results" use:setupResults>{#each rows as row}<li id={row.id} class={row.selected ? "fuzzyFinderMatchSelected" : undefined}>{row.label}</li>{/each}</ul></Modal>{/if}
+    ><input type="search" id="fuzzyFinder" aria-label="Search file in cwd" placeholder="Search file in cwd..." use:setupInput oninput={onInput} onchange={onChange} onkeydown={onKeydown} /><ul id="fuzzyFinder-results" role="listbox" aria-label="Matching files" use:setupResults>{#each rows as row}<li id={row.id} role="option" aria-selected={row.selected} class={row.selected ? "fuzzyFinderMatchSelected" : undefined}>{row.label}</li>{/each}</ul></Modal>{/if}

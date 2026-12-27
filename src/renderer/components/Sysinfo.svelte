@@ -14,10 +14,10 @@
         }
     })();
 
-    let year = $state("1970");
-    let monthDay = $state("JAN 1");
-    let uptimeHtml = $state("0:0:0");
-    let power = $state("00%");
+    let year = $state("--");
+    let monthDay = $state("--");
+    let uptimeHtml = $state("--");
+    let power = $state("--");
 
     let uptimeUpdater: PollHandle | undefined;
     let batteryUpdater: PollHandle | undefined;
@@ -80,9 +80,15 @@
     }
 
     export async function updateUptime(): Promise<void> {
+        let rawUptime: number;
+        try {
+            rawUptime = await window.edex.app.getUptime();
+        } catch {
+            return; // keep the "--" placeholder; next poll retries
+        }
         // hours/minutes become zero-padded strings below.
         const uptime = {
-            raw: Math.floor(await window.edex.app.getUptime()),
+            raw: Math.floor(rawUptime),
             days: 0,
             hours: 0 as number | string,
             minutes: 0 as number | string,
@@ -120,6 +126,9 @@
                 } else {
                     power = "ON";
                 }
+            })
+            .catch(() => {
+                // keep the "--" placeholder; next poll retries
             });
     }
 

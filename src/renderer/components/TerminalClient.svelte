@@ -290,7 +290,7 @@
             if (opts.retryConnect) {
                 try {
                     const info = await w.edex.app.getAppInfo();
-                    if (Number.isInteger(info.terminalPort) && info.terminalPort !== port) {
+                    if (typeof info.terminalPort === "number" && Number.isInteger(info.terminalPort) && info.terminalPort !== port) {
                         port = info.terminalPort;
                         handle.port = port;
                         announceToServer();
@@ -313,6 +313,32 @@
         throw lastError || new Error("terminal connect failed");
     }
 
+    // Ack coalescing: one ack frame per parsed chunk was a
+    // socket send per output burst fragment. Batch to 64KiB or
+    // 16ms — far inside the server's 1MiB unacked window, so
+    // flow control never stalls waiting for the timer. Pending
+    // acks belong to their socket: a reconnect must not inherit
+    // credit for output the new connection never sent.
+    let pendingAckChars = 0;
+    let pendingAckSocket: WebSocket | null = null;
+    let ackTimer: ReturnType<typeof setTimeout> | null = null;
+    function flushAck(): void {
+        if (ackTimer !== null) clearTimeout(ackTimer);
+        ackTimer = null;
+        if (pendingAckChars > 0 && pendingAckSocket && pendingAckSocket.readyState === WebSocket.OPEN) {
+            pendingAckSocket.send(`\0edex-ack:${pendingAckChars}`);
+        }
+        pendingAckChars = 0;
+        pendingAckSocket = null;
+    }
+    function queueAck(ackSocket: WebSocket | null, chars: number): void {
+        if (pendingAckSocket !== null && pendingAckSocket !== ackSocket) flushAck();
+        pendingAckSocket = ackSocket;
+        pendingAckChars += chars;
+        if (pendingAckChars >= 65536) flushAck();
+        else if (ackTimer === null) ackTimer = setTimeout(flushAck, 16);
+    }
+
     let lastSoundFX = Date.now();
     const recentMarkerIps = new Map<string, number>();
     let lastRefit = Number.NaN; // unset until first fit(), as in the class
@@ -325,11 +351,7 @@
         if (typeof e.data === "string" && e.data) {
             const ackSocket = socket;
             const ackChars = e.data.length;
-            term.write(e.data, () => {
-                if (ackSocket && ackSocket.readyState === WebSocket.OPEN) {
-                    ackSocket.send(`\0edex-ack:${ackChars}`);
-                }
-            });
+            term.write(e.data, () => queueAck(ackSocket, ackChars));
         }
         const d = Date.now();
 
@@ -444,6 +466,10 @@
         helperTextarea.removeEventListener("keydown", onHelperKeydown);
         socketQueue = [];
         socketQueueBytes = 0;
+        if (ackTimer !== null) clearTimeout(ackTimer);
+        ackTimer = null;
+        pendingAckChars = 0;
+        pendingAckSocket = null;
         for (const subscription of ioSubscriptions) subscription.dispose();
         ioSubscriptions = [];
         if (socket) {
