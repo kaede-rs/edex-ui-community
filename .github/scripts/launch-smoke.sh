@@ -1,66 +1,30 @@
 #!/usr/bin/env bash
-# Launch smoke shared by the dev-bundle and stable-installer
-# steps in ci.yml: boot the given executable, wait for the main
-# process to log "Connected to frontend", confirm it is still
-# alive after, and fail if the log carries a renderer error.
-# The connect line alone would also pass a shell whose renderer
-# threw on boot (the globe __require ReferenceError shipped
-# exactly that way), so Uncaught/TypeError/ReferenceError-style
-# lines are a failure even when the frontend connected. The
-# patterns are deliberately narrow (error class names, not the
-# word "error") so ordinary warn logs do not flake the smoke;
-# whether every renderer error reaches this log at all is
-# unverified on Windows/macOS, where the layout itself is
-# still inferred (see ci.yml).
+# Launch smoke (dev-bundle and stable-installer steps in
+# ci.yml): boot the executable, wait for "Connected to
+# frontend", confirm it stays alive, and fail on renderer
+# errors (Uncaught/TypeError/ReferenceError-style lines) even
+# when it connected — a renderer that threw on boot shipped
+# exactly that way once. Patterns stay narrow so warn logs do
+# not flake it.
 #
-# Installer mode (EDEX_SMOKE_INSTALLER=1, every stable step):
-# the executable is the self-extracting installer, not the
-# app. Verified locally on Linux x64 and in CI on Linux
-# arm64: it installs under the profile, launches the app
-# detached (its stdout is not captured here), prints
-# "Installation completed successfully." and exits. Verified
-# in CI on macOS arm64 (2026-12-20): the stable .app's
-# Contents/MacOS/launcher is the same self-extractor (it
-# extracted, installed the uninstaller under the profile and
-# printed the completion line) but the extractor process then
-# stayed alive without ever logging a frontend connection,
-# so judging it as the app can never pass. Unlike
-# Linux/Windows (stable/app/bin/launcher under the profile),
-# macOS has no installed copy under the profile: the devkit
-# (2.0.8) paths code puts only self-extraction/<hash>.tar
-# and the uninstall manifest under Application
-# Support/<identifier>/stable/, with the app itself living
-# in its .app (execPath example: /Applications/<App>.app/
-# Contents/MacOS/...), and Electrobun's distribution docs
-# call the first launch a "self-replacement". So on macOS
-# the installed launcher is the same Contents/MacOS/launcher
-# path, expanded in place; searching the profile for it
-# (the previous guess) can only miss or pick up staging.
-# So: run it, wait
-# for it to exit, for the completion line (then give it a
-# short grace to exit on its own before killing it), or to
-# stay in the foreground as the app with a connection (in
-# which case the normal verdict applies); stop the instance
-# it auto-launched, then boot the installed launcher it left
-# under the profile (macOS: the expanded .app launcher) and
-# judge that launch normally. Whether the Windows Setup
-# behaves the same way is inferred, not verified; a miss
-# shows up as the profile tree dump / instance lock in the
-# log, with the real names. The macOS in-place expansion is
-# inferred from the devkit paths code + distribution docs,
-# not yet seen green in CI; a miss dumps every candidate
-# location (profile, real-home Application Support, the
-# .app tree, xattrs, processes) so the next log settles it.
+# Installer mode (EDEX_SMOKE_INSTALLER=1): the executable is
+# the self-extracting installer. It installs under the
+# profile, auto-launches the app detached, and prints
+# "Installation completed successfully." (Linux verified
+# locally + CI; macOS .app launcher verified in CI 2026-12-20
+# to do the same, then stay alive without connecting — the
+# app expands in place in its .app, no installed copy under
+# the profile; Windows Setup behaviour is inferred). So: wait
+# for exit/completion line (short grace, then kill) or a
+# foreground connection, stop the auto-launched instance,
+# then boot the installed launcher (macOS: the expanded .app
+# launcher) and judge that launch normally. Misses dump
+# candidate locations so the log settles the layout.
 #
 # Usage: launch-smoke.sh <log-file> <executable> [screenshot]
-# Env: RUNNER_OS (Linux/macOS/Windows, from the runner),
-#      EDEX_SMOKE_HOME (optional profile root to reuse, e.g.
-#      where a stable installer just installed the app;
-#      default is a fresh temp profile),
-#      EDEX_SMOKE_ARGS (args for the executable; default
-#      --nointro, set empty for a stable installer whose
-#      argument handling is unknown),
-#      EDEX_SMOKE_INSTALLER (1 = installer mode, see above).
+# Env: RUNNER_OS, EDEX_SMOKE_HOME (profile root to reuse;
+#      default fresh temp), EDEX_SMOKE_ARGS (default
+#      --nointro), EDEX_SMOKE_INSTALLER (1 = installer mode).
 set -u
 
 LOG="$1"
@@ -70,21 +34,14 @@ SCREENSHOT="${3:-}"
 : >> "$LOG"
 echo "launcher: $LAUNCHER" >> "$LOG"
 
-# Phase lines go to stdout (not only the log file) with a
-# timestamp, so a step that is cancelled from outside (the
-# Linux x64 stable step on 2026-12-20 was cancelled ~2s after
-# "frontend connected", inside the post-connect sleep, with
-# no step/job timeout anywhere near expiring) still shows
-# exactly which phase it died in and when.
+# Timestamped phase lines to stdout too, so an externally
+# cancelled step still shows which phase it died in.
 phase() {
     echo "[smoke $(date '+%H:%M:%S')] $*" | tee -a "$LOG"
 }
 
-# On an external cancel/timeout the runner SIGTERMs the step;
-# dump what we have instead of leaving a bare "operation was
-# canceled". Normal completion never signals this script
-# (only the app child is killed), so the trap cannot fire on
-# the success path.
+# External cancel/timeout SIGTERMs the step: dump the log
+# instead of a bare "operation was canceled".
 on_cancel() {
     echo "::warning::launch-smoke received SIGTERM/SIGINT (external cancel or step timeout); dumping $LOG and profile processes"
     ps aux 2>/dev/null | grep -i edex | grep -v grep || true
@@ -94,17 +51,11 @@ on_cancel() {
 trap on_cancel TERM INT
 phase "start: launcher=$LAUNCHER runner_os=${RUNNER_OS:-<unset>} installer_mode=${EDEX_SMOKE_INSTALLER:-0}"
 
-# Fresh profile dir where the redirect is known to take:
-# first-run defaults, settings migration and asset mirror are
-# part of what this smoke proves, and a cached userData must
-# not mask a first-run crash. Windows userData follows
-# LOCALAPPDATA (Electrobun Utils.paths), hence the
-# cygpath-converted redirects there. On macOS the $HOME
-# redirect is best-effort only: if userData resolves via
-# NSHomeDirectory it ignores $HOME, so a fresh profile is not
-# guaranteed there. The runner is ephemeral either way, so
-# the real profile starts empty and only state an earlier
-# step of this same job created could leak in.
+# Fresh profile: first-run defaults/migration/mirror are part
+# of what this proves; cached userData must not mask a crash.
+# Windows userData follows LOCALAPPDATA (cygpath redirects);
+# macOS $HOME redirect is best-effort (NSHomeDirectory may
+# ignore it), but the runner profile starts empty either way.
 # Kept for macOS diagnostics: if the native extractor
 # resolves the home directory without $HOME (NSHomeDirectory),
 # the install records land under the real home instead of

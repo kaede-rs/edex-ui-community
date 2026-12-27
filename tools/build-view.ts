@@ -1,5 +1,5 @@
 // View bundling: Bun.build + Svelte, no Vite. Staging (build/view/) maps to views/mainview/,
-// layout mirrors src/ so lazy-load paths work: generated index.html (CSS order as ui.html),
+// layout mirrors src/ so lazy-load paths work: generated index.html (stylesheet order below),
 // main.js + chunks, assets/<subset> byte-identical (renderer path loads only; main-only assets
 // ship once in the main copy), node_modules/** only browser libs loaded by path (LIB_COPIES).
 // UMD libs (fit/howler/smoothie) copied unprocessed, lazily loaded as window globals —
@@ -14,18 +14,10 @@ import path from "node:path";
 import { sveltePlugin } from "./svelte-plugin.ts";
 
 const root = path.join(import.meta.dirname, "..");
-const args = process.argv.slice(2);
-const flag = (name: string): string | undefined => {
-    const i = args.indexOf(name);
-    return i >= 0 ? args[i + 1] : undefined;
-};
-const dev = args.includes("--dev");
-const entry = path.resolve(root, flag("--entry") ?? process.env.EDEX_VIEW_ENTRY ?? "src/renderer/main.ts");
-const outdir = path.resolve(root, flag("--out") ?? "build/view");
+const dev = process.argv.includes("--dev");
+const entry = path.join(root, "src/renderer/main.ts");
+const outdir = path.join(root, "build/view");
 const srcDir = path.join(root, "src");
-// Renderer deps live in src/package.json; root node_modules is the
-// fallback once manifests merge.
-const nmRoots = [path.join(srcDir, "node_modules"), path.join(root, "node_modules")];
 
 // [package-relative source, staging-relative dest]: dest keeps the exact node_modules/... paths
 // renderer loads by string. Exported for the vendor smoke test pinning xterm/webgl .mjs paths.
@@ -43,6 +35,9 @@ export const LIB_COPIES: Array<[string, string]> = [
     ["pdfjs-dist/legacy/build/pdf.worker.min.mjs", "node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs"],
     ["pdfjs-dist/cmaps", "node_modules/pdfjs-dist/cmaps"],
     ["pdfjs-dist/standard_fonts", "node_modules/pdfjs-dist/standard_fonts"],
+    // DocReader passes wasmUrl/iccUrl (JBIG2/OpenJPEG/QCMS decoders).
+    ["pdfjs-dist/wasm", "node_modules/pdfjs-dist/wasm"],
+    ["pdfjs-dist/iccs", "node_modules/pdfjs-dist/iccs"],
 ];
 
 // LIB_COPIES sources minified via Bun.Transpiler (smoothie 47968 -> ~14.3KB, no upstream min;
@@ -51,23 +46,27 @@ export const LIB_COPIES: Array<[string, string]> = [
 const MINIFY_TRANSFORM = new Set(["smoothie/smoothie.js", "@xterm/addon-ligatures/lib/addon-ligatures.mjs"]);
 
 // CSP for views://: 'self' + explicit views: scheme (custom-scheme 'self' matching varies).
-// Loopback ws = terminal sockets; loopback http = side channel for bytes/media/fonts. No
-// unsafe-inline/eval for scripts; style keeps unsafe-inline for style attrs + theme <style>.
+// Loopback ports cannot be pinned (terminal port is a setting + bind-retry shifts it, the
+// file-bytes port is ephemeral) and CSP has no port ranges, so loopback http is narrowed by
+// path prefix to the side channel's three routes instead; ws stays any-port (terminal path
+// is "/"). The servers themselves bind 127.0.0.1 and require per-launch tokens, and the
+// file-bytes CORS reflects only views://. No unsafe-inline/eval for scripts; style keeps
+// unsafe-inline for style attrs + theme <style>.
 const CSP = [
     "default-src 'none'",
     "script-src 'self' views:",
     "style-src 'self' views: 'unsafe-inline'",
-    "img-src 'self' views: data: http://127.0.0.1:*",
-    "media-src 'self' views: http://127.0.0.1:*",
-    "font-src 'self' views: data: http://127.0.0.1:*",
-    "connect-src 'self' views: ws://127.0.0.1:* http://127.0.0.1:*",
+    "img-src 'self' views: data: http://127.0.0.1:*/media/",
+    "media-src 'self' views: http://127.0.0.1:*/media/",
+    "font-src 'self' views: data: http://127.0.0.1:*/fonts/",
+    "connect-src 'self' views: ws://127.0.0.1:* http://127.0.0.1:*/bytes/",
     "worker-src 'self' views: blob:",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'none'",
 ].join("; ");
 
-// Same stylesheet order as src/ui.html (cascade is visual contract).
+// Stylesheet order is visual contract (cascade).
 // Panel CSS stays lazy: renderer appends those links at boot.
 function indexHtml(): string {
     return `<!doctype html>
@@ -140,7 +139,7 @@ export function assertSupportedBunVersion(version: string = Bun.version): void {
 // one used to warn and exit 0, shipping a view whose terminal/
 // charts/PDF die on first use. Fail the build instead, before
 // staging is touched. Exported for the missing-lib regression test.
-export function resolveLibCopies(roots: string[] = nmRoots): Array<[string, string, string]> {
+export function resolveLibCopies(roots: string[] = [path.join(root, "node_modules")]): Array<[string, string, string]> {
     const resolved: Array<[string, string, string]> = [];
     const missing: string[] = [];
     for (const [src, dest] of LIB_COPIES) {
@@ -150,7 +149,7 @@ export function resolveLibCopies(roots: string[] = nmRoots): Array<[string, stri
     }
     if (missing.length > 0) {
         throw new Error(
-            `${missing.length} renderer lib path(s) not found (run bun install in src/):\n  ` + missing.join("\n  ")
+            `${missing.length} renderer lib path(s) not found (run bun install):\n  ` + missing.join("\n  ")
         );
     }
     return resolved;
@@ -158,115 +157,128 @@ export function resolveLibCopies(roots: string[] = nmRoots): Array<[string, stri
 
 let copiedBytes = 0;
 let copiedFiles = 0;
-function copyTree(from: string, to: string): void {
+async function copyTree(from: string, to: string): Promise<void> {
     const stat = fs.statSync(from);
     if (stat.isDirectory()) {
-        fs.mkdirSync(to, { recursive: true });
-        for (const name of fs.readdirSync(from)) copyTree(path.join(from, name), path.join(to, name));
+        for (const entry of fs.readdirSync(from, { recursive: true, withFileTypes: true })) {
+            if (entry.isFile()) {
+                copiedBytes += fs.statSync(path.join(entry.parentPath, entry.name)).size;
+                copiedFiles++;
+            }
+        }
     } else {
-        fs.mkdirSync(path.dirname(to), { recursive: true });
-        fs.copyFileSync(from, to);
         copiedBytes += stat.size;
         copiedFiles++;
     }
+    await fs.promises.cp(from, to, { recursive: true });
 }
 
 async function main(): Promise<void> {
     assertSupportedBunVersion();
-    if (!fs.existsSync(entry)) {
-        throw new Error(
-            `view entry not found: ${path.relative(root, entry)}\n` +
-                "Expected src/renderer/main.ts (renderer migration) or pass --entry <path> / EDEX_VIEW_ENTRY."
-        );
-    }
+    if (!fs.existsSync(entry)) throw new Error(`view entry not found: ${path.relative(root, entry)}`);
     const libCopies = resolveLibCopies();
+    // outdir is a fixed staging path, never caller input: refuse
+    // to rm anything else if that ever changes.
+    if (outdir !== path.join(root, "build/view")) throw new Error(`refusing to clear unexpected outdir: ${outdir}`);
     fs.rmSync(outdir, { recursive: true, force: true });
     fs.mkdirSync(outdir, { recursive: true });
 
-    const result = await Bun.build({
-        entrypoints: [entry],
-        outdir,
-        target: "browser",
-        format: "esm",
-        splitting: true,
-        minify: !dev,
-        sourcemap: "none",
-        naming: { entry: "main.js", chunk: "[name]-[hash].js" },
-        // Runtime-copied libs (LIB_COPIES) dynamic-imported by
-        // path from the bundle root: pdfjs, xterm core,
-        // addon-webgl, addon-ligatures.
-        external: ["./node_modules/*"],
-        plugins: [
-            sveltePlugin({ dev }),
-            {
-                // electrobun/view resolves from the Hutch-projected
-                // SDK (.hutch/devkit, `hutch electrobun sync`), not
-                // node_modules: the npm package is only a bootstrap.
-                name: "electrobun-sdk",
-                setup(build) {
-                    build.onResolve({ filter: /^electrobun\/view$/ }, () => ({
-                        path: path.join(root, ".hutch", "devkit", "api", "browser", "index.ts"),
-                    }));
+    // Bundle, globe and copies write disjoint paths under outdir,
+    // so run them concurrently.
+    const bundle = async (): Promise<void> => {
+        const result = await Bun.build({
+            entrypoints: [entry],
+            outdir,
+            target: "browser",
+            format: "esm",
+            splitting: true,
+            minify: !dev,
+            sourcemap: "none",
+            naming: { entry: "main.js", chunk: "[name]-[hash].js" },
+            // Runtime-copied libs (LIB_COPIES) dynamic-imported by
+            // path from the bundle root: pdfjs, xterm core,
+            // addon-webgl, addon-ligatures.
+            external: ["./node_modules/*"],
+            plugins: [
+                sveltePlugin({ dev }),
+                {
+                    // electrobun/view resolves from the Hutch-projected
+                    // SDK (.hutch/devkit, `hutch electrobun sync`), not
+                    // node_modules.
+                    name: "electrobun-sdk",
+                    setup(build) {
+                        build.onResolve({ filter: /^electrobun\/view$/ }, () => ({
+                            path: path.join(root, ".hutch", "devkit", "api", "browser", "index.ts"),
+                        }));
+                    },
                 },
-            },
-        ],
-    });
-    if (!result.success) {
-        for (const log of result.logs) console.error(log);
-        throw new Error("Bun.build failed: view");
-    }
-    for (const out of result.outputs) {
-        console.log(`bundle: ${path.basename(out.path)} ${(out.size / 1024).toFixed(1)} KiB`);
-    }
-
-    // Assets byte-identical: CSS must not go through Bun's pipeline (lightningcss re-serializes).
-    // Subset only: other src/assets is main-read and ships in electrobun's main copy; duplicating
-    // cost ~6MB. Renderer path loads: css/*, audio/*, vendor/encom-globe.js, misc/grid.json — keep
-    // this list in sync with those.
-    const ASSET_COPIES = ["css", "audio"];
-    for (const rel of ASSET_COPIES) {
-        copyTree(path.join(srcDir, "assets", rel), path.join(outdir, "assets", rel));
-    }
-    const gridMinified = minifyGridJson(fs.readFileSync(path.join(srcDir, "assets", "misc", "grid.json"), "utf8"));
-    const gridDest = path.join(outdir, "assets", "misc", "grid.json");
-    fs.mkdirSync(path.dirname(gridDest), { recursive: true });
-    fs.writeFileSync(gridDest, gridMinified);
-    copiedBytes += Buffer.byteLength(gridMinified);
-    copiedFiles++;
-
-    // file-icons.json ships in the main copy, not the view: stage minified beside view staging for
-    // electrobun's mainAssetCopyMap. Outside outdir on purpose — inside duplicates 3.17MB.
-    const iconsMinified = minifyJson(fs.readFileSync(path.join(srcDir, "assets", "icons", "file-icons.json"), "utf8"));
-    const iconsDest = path.join(path.dirname(outdir), "main-assets", "icons", "file-icons.json");
-    fs.mkdirSync(path.dirname(iconsDest), { recursive: true });
-    fs.writeFileSync(iconsDest, iconsMinified);
-    console.log(`main-assets: icons/file-icons.json ${(Buffer.byteLength(iconsMinified) / 1024).toFixed(1)} KiB`);
-
-    // encom-globe: iife + minify, nothing external (see header).
-    // Transpiler alone is not an option here: it drops the
-    // typeof require guard the browserify bundle relies on.
-    const globe = await buildEncomGlobe(path.join(outdir, "assets", "vendor"));
-    if (!globe.success) {
-        for (const log of globe.logs) console.error(log);
-        throw new Error("Bun.build failed: encom-globe");
-    }
-    for (const out of globe.outputs) {
-        copiedBytes += out.size;
-        copiedFiles++;
-    }
-
-    for (const [src, dest, found] of libCopies) {
-        if (MINIFY_TRANSFORM.has(src)) {
-            const minified = minifyClassicScript(fs.readFileSync(found, "utf8"));
-            const destPath = path.join(outdir, dest);
-            fs.mkdirSync(path.dirname(destPath), { recursive: true });
-            fs.writeFileSync(destPath, minified);
-            copiedBytes += Buffer.byteLength(minified);
-            copiedFiles++;
-        } else {
-            copyTree(found, path.join(outdir, dest));
+            ],
+        });
+        if (!result.success) {
+            for (const log of result.logs) console.error(log);
+            throw new Error("Bun.build failed: view");
         }
-    }
+        for (const out of result.outputs) {
+            console.log(`bundle: ${path.basename(out.path)} ${(out.size / 1024).toFixed(1)} KiB`);
+        }
+    };
+
+    const globe = async (): Promise<void> => {
+        // encom-globe: iife + minify, nothing external (see header).
+        // Transpiler alone drops the typeof require guard the
+        // browserify bundle relies on.
+        const result = await buildEncomGlobe(path.join(outdir, "assets", "vendor"));
+        if (!result.success) {
+            for (const log of result.logs) console.error(log);
+            throw new Error("Bun.build failed: encom-globe");
+        }
+        for (const out of result.outputs) {
+            copiedBytes += out.size;
+            copiedFiles++;
+        }
+    };
+
+    const copies = async (): Promise<void> => {
+        // Assets byte-identical: CSS must not go through Bun's pipeline (lightningcss re-serializes).
+        // Subset only: other src/assets is main-read and ships in electrobun's main copy; duplicating
+        // cost ~6MB. Renderer path loads: css/*, audio/*, vendor/encom-globe.js, misc/grid.json.
+        await Promise.all(
+            ["css", "audio"].map((rel) => copyTree(path.join(srcDir, "assets", rel), path.join(outdir, "assets", rel)))
+        );
+        const gridMinified = minifyGridJson(fs.readFileSync(path.join(srcDir, "assets", "misc", "grid.json"), "utf8"));
+        const gridDest = path.join(outdir, "assets", "misc", "grid.json");
+        fs.mkdirSync(path.dirname(gridDest), { recursive: true });
+        fs.writeFileSync(gridDest, gridMinified);
+        copiedBytes += Buffer.byteLength(gridMinified);
+        copiedFiles++;
+
+        // file-icons.json ships in the main copy, not the view: stage minified beside view staging
+        // for electrobun's mainAssetCopyMap. Outside outdir — inside duplicates 3.17MB.
+        const iconsMinified = minifyJson(
+            fs.readFileSync(path.join(srcDir, "assets", "icons", "file-icons.json"), "utf8")
+        );
+        const iconsDest = path.join(path.dirname(outdir), "main-assets", "icons", "file-icons.json");
+        fs.mkdirSync(path.dirname(iconsDest), { recursive: true });
+        fs.writeFileSync(iconsDest, iconsMinified);
+        console.log(`main-assets: icons/file-icons.json ${(Buffer.byteLength(iconsMinified) / 1024).toFixed(1)} KiB`);
+
+        await Promise.all(
+            libCopies.map(async ([src, dest, found]) => {
+                if (MINIFY_TRANSFORM.has(src)) {
+                    const minified = minifyClassicScript(fs.readFileSync(found, "utf8"));
+                    const destPath = path.join(outdir, dest);
+                    fs.mkdirSync(path.dirname(destPath), { recursive: true });
+                    fs.writeFileSync(destPath, minified);
+                    copiedBytes += Buffer.byteLength(minified);
+                    copiedFiles++;
+                } else {
+                    await copyTree(found, path.join(outdir, dest));
+                }
+            })
+        );
+    };
+
+    await Promise.all([bundle(), globe(), copies()]);
     fs.writeFileSync(path.join(outdir, "index.html"), indexHtml());
     console.log(
         `copied: ${copiedFiles} files, ${(copiedBytes / 1024 / 1024).toFixed(2)} MiB -> ${path.relative(root, outdir)}/`

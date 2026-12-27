@@ -195,15 +195,13 @@ was removed.
 Themes (`src/assets/themes/*.json`, 21 files), keyboard layouts
 (`src/assets/kb_layouts/*.json`, 19 files), CSS
 (`src/assets/css/`), `src/assets/misc/boot_log.txt`, the app icon
-(`src/assets/icons/icon.icns`, `media/icon.*`,
-`media/linuxIcons/`), logo and screenshots (`media/`) carry no
-separate third-party license notice in the tree and are treated as
-part of upstream eDEX-UI under GPL-3.0-only. Two caveats: some keyboard
-layouts and themes were community-contributed upstream (e.g. the
-DVORAK layout credited in the README) with no per-file grant
-recorded, and `media/sponsor-uidev-bytes.jpg` is a third-party
-sponsor image whose terms are not recorded — both are noted here
-as unverified rather than asserted clean.
+(`media/icon.ico`, `media/icon.iconset/`,
+`media/linuxIcons/512x512.png`), logo and screenshots (`media/`)
+carry no separate third-party license notice in the tree and are
+treated as part of upstream eDEX-UI under GPL-3.0-only. One caveat:
+some keyboard layouts and themes were community-contributed upstream
+(e.g. the DVORAK layout credited in the README) with no per-file
+grant recorded — noted here as unverified rather than asserted clean.
 
 Runtime npm dependencies (xterm.js, systeminformation,
 pdfjs-dist, etc.) are not vendored in this repo; they are installed

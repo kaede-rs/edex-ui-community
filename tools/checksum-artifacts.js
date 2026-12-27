@@ -1,5 +1,6 @@
-// Write artifacts/SHA256SUMS for a local stable build, same files CI sums, so a manual release
-// carries the same integrity file. Sums detect corruption only; unsigned builds prove no
+// Write artifacts/SHA256SUMS over the installer and the Electrobun update files
+// (stable-*: update.json, tar.zst payload, checksum.json). Single implementation:
+// CI runs this too. Sums detect corruption only; unsigned builds prove no
 // authorship. Run: bun run checksum (after build:stable).
 import path from "node:path";
 
@@ -8,7 +9,7 @@ const artifacts = [];
 for await (const name of new Bun.Glob("*.{dmg,zip,tar.gz}").scan({ cwd: artifactsDir })) {
     artifacts.push(name);
 }
-for await (const name of new Bun.Glob("stable-*-update.json").scan({ cwd: artifactsDir })) {
+for await (const name of new Bun.Glob("stable-*").scan({ cwd: artifactsDir })) {
     artifacts.push(name);
 }
 artifacts.sort();

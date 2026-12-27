@@ -15,9 +15,9 @@
 eDEX-UI Community is a fullscreen terminal emulator and system
 monitor that looks and feels like a sci-fi computer interface.
 It is developed cross-platform, but only the Linux x64 build is
-verified so far; the Windows x64, macOS arm64 and Linux arm64
-builds are set up in CI and not yet verified on real hardware
-(see "Platform status" in the Q&A).
+verified on real hardware so far; the Windows x64, macOS arm64
+and Linux arm64 builds run in CI and are not yet verified on
+real hardware (see "Platform status" in the Q&A).
 
 ---
 
@@ -82,7 +82,8 @@ if one is published. The upstream v2.2.8 binaries are from 2021
 and do not include this fork's changes. Fork builds are unsigned
 (no code-signing certificate, no Apple notarization). When a CI
 run completes, its artifacts include a `SHA256SUMS` file covering
-the installer and its `stable-*-update.json`. That file only
+the installer and its Electrobun update files (`stable-*`:
+update.json, the tar.zst update payload, checksum.json). That file only
 detects corruption (a truncated or damaged download): it is not
 a signature and does not prove who built the artifact, since
 anyone who could replace the artifact could replace the sums
@@ -90,15 +91,12 @@ with it. Check downloads against it for integrity, not for
 authenticity.
 
 Platform status, honestly: **Linux x64 is the CI-verified and
-real-machine-tested build.** The CI workflow is also set up to
-build **Windows x64**, **macOS arm64** (Apple Silicon; no Intel
-build) and **Linux arm64** installers, but those three legs have
-not run in CI yet at all, let alone been verified on real
-hardware (the cross-platform code paths are unit-tested only) —
-expect rough edges and please report what breaks. The installer
-file names for those three legs below are inferred from
-Electrobun's naming rules and not yet seen from a real build.
-Every build
+real-machine-tested build.** CI also builds **Windows x64**,
+**macOS arm64** (Apple Silicon; no Intel build) and **Linux
+arm64** installers, and those legs have run green in CI
+(2026-12-20), but none of the three is verified on real
+hardware yet — expect rough edges and please report what
+breaks. Every build
 bundles the CEF/Chromium runtime, so installers are large
 (~189MiB on Linux x64).
 
@@ -111,20 +109,17 @@ bundles the CEF/Chromium runtime, so installers are large
   must be installed (Electrobun links them even though the UI
   itself renders with the bundled CEF); this applies to arm64
   exactly as to x64.
-- **Windows x64** — a zip (expected name
-  `win-x64-eDEX-UICommunity-Setup.zip`): extract it and run the
-  Setup executable inside (expected name
-  `eDEX-UI Community-Setup.exe`; the zip's contents are likewise
-  unseen from a real build). The build is
+- **Windows x64** — a zip
+  (`win-x64-eDEX-UICommunity-Setup.zip`): extract it and run the
+  Setup executable inside. The build is
   unsigned, so SmartScreen will warn: choose **More info**, then
   **Run anyway**. On machines with Smart App Control enabled,
   Windows may block the unsigned installer outright with no
   run-anyway option; there is no workaround short of signing,
   which this fork does not do.
-- **macOS arm64** — a disk image (expected name
-  `macos-arm64-eDEX-UICommunity.dmg`): open it and drag the app
-  to Applications (the disk image's contents, including the
-  exact `.app` name, are likewise unseen from a real build).
+- **macOS arm64** — a disk image
+  (`macos-arm64-eDEX-UICommunity.dmg`): open it and drag
+  `eDEX-UI Community.app` to Applications.
   The build has no signing certificate and is not notarized;
   whether Electrobun ad-hoc signs the bundle is unverified (CI
   logs `codesign -dv` output with the macOS artifact), so
@@ -134,8 +129,7 @@ bundles the CEF/Chromium runtime, so installers are large
   If that option does not appear or the app still will not open,
   and you have verified the download against `SHA256SUMS`, remove
   the quarantine flag in Terminal instead:
-  `xattr -dr com.apple.quarantine "/Applications/eDEX-UI Community.app"`
-  (adjust the app name if the bundle is named differently).
+  `xattr -dr com.apple.quarantine "/Applications/eDEX-UI Community.app"`.
 
 The config directory (`settings.json`, `shortcuts.json`, themes,
 keyboards, fonts) is Electrobun's per-app userData folder. For a
@@ -294,8 +288,7 @@ see `.github/workflows/ci.yml`.
 
 After the [setup above](CONTRIBUTING.md#quick-setup-linux-first),
 `bun run build:stable` bundles the view and worker, then runs
-`hutch electrobun build --env=stable` for the host OS/arch
-(`bun run build:linux` is kept as a compatibility alias).
+`hutch electrobun build --env=stable` for the host OS/arch.
 
 On Linux x64 that produces
 `artifacts/linux-x64-eDEX-UICommunity-Setup.tar.gz`
@@ -305,7 +298,8 @@ Electrobun update payload (`stable-linux-x64-*.tar.zst`,
 `stable-linux-x64-update.json`). Other hosts produce the
 corresponding installer in `artifacts/`
 (`linux-arm64-…-Setup.tar.gz`, `win-x64-…-Setup.zip`,
-`macos-arm64-….dmg`) and a `stable-<os>-<arch>-update.json`.
+`macos-arm64-….dmg`) and its `stable-<os>-<arch>-*` update
+files.
 There is no AppImage anymore. `bun run build:dev` is the same
 pipeline with `--env=dev` and no installer.
 
@@ -313,15 +307,14 @@ pipeline with `--env=dev` and no installer.
 
 Upstream nightly binaries are gone with the archived upstream
 repo. For this fork, a CI run on `main` that completes successfully
-would publish the unsigned installers as workflow artifacts —
+publishes the unsigned installers as workflow artifacts —
 `Linux-installer` (Linux x64), `Linux-arm64-installer`,
 `Windows-x64-installer` and `macOS-arm64-installer` — each with
-its `stable-*-update.json` and a `SHA256SUMS` covering both
-files, kept for 7 days (see `.github/workflows/ci.yml`). The
-sums detect download corruption only; they do not authenticate
-the build (see Platform status above for which legs are
-verified). A leg that has never gone green produces no
-artifact at all.
+its `stable-*` update files (update.json, tar.zst payload,
+checksum.json) and a `SHA256SUMS` covering them all, kept for
+7 days (see `.github/workflows/ci.yml`). The sums detect
+download corruption only; they do not authenticate the build
+(see Platform status above for which legs are verified).
 
 ## Credits
 

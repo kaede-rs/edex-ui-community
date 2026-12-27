@@ -9,8 +9,8 @@ security reports for this fork.
 
 | Version | Supported                       |
 | ------- | ------------------------------- |
-| 3.x     | Yes                             |
-| < 3.0   | No (upstream / pre-fork builds) |
+| 4.x     | Yes                             |
+| < 4.0   | No (upstream / pre-fork builds) |
 
 ## Reporting a Vulnerability
 
@@ -44,6 +44,7 @@ enabling it would break the application rather than harden it.
 
 The renderer boundary is instead: navigation rules pinning the
 RPC-bearing view to the bundled app page, the page CSP, and
-main-side capability checks and confirmation dialogs for every
-bridge operation. No `--no-sandbox` Chromium flag is passed, so
+main-side capability checks on bridge operations, with
+confirmation dialogs for the persistence-affecting and
+otherwise sensitive ones. No `--no-sandbox` Chromium flag is passed, so
 CEF's own process sandbox remains at its default.

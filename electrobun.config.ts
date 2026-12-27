@@ -180,7 +180,7 @@ export default {
         // and WebGL rendering. Size is the accepted cost.
         linux: { bundleCEF: true, defaultRenderer: "cef", chromiumFlags, icon: "media/linuxIcons/512x512.png" },
         // Electrobun only accepts a .iconset folder or Icon
-        // Composer .icon file for mac.icons, not media/icon.icns;
+        // Composer .icon file for mac.icons, not an .icns;
         // media/icon.iconset is generated from media/logo.svg.
         mac: { bundleCEF: true, defaultRenderer: "cef", chromiumFlags, icons: "media/icon.iconset" },
         win: { bundleCEF: true, defaultRenderer: "cef", chromiumFlags, icon: "media/icon.ico" },

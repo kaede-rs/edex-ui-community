@@ -4,13 +4,12 @@ description: >-
     installer script, add it to PATH, and sync the Electrobun
     devkit into .hutch/devkit. Caller must run bun install first
     (sync loads electrobun.config.ts, which walks node_modules).
-
-# Composite action instead of YAML anchors: anchors/aliases are
-# supported on GitHub.com since 2025-09, but a composite keeps
-# the POSIX/Windows branches and the pinned inputs in one place
-# and works on every runner image. The pins themselves stay in
-# the workflow env (ci.yml) and are passed in as inputs; bump
-# version + both installer hashes together there.
+    ~/.hutch and .hutch are cached keyed by Hutch version +
+    hutch.config.ts; on a hit the installer download is skipped
+    but sync still runs. Only the build matrix saves (one leg
+    per OS/arch, no save races); other jobs restore-only. Pins
+    stay in the workflow env and are passed in; bump version +
+    both installer hashes together there.
 inputs:
     version:
         description: Hutch version to install
@@ -21,12 +20,33 @@ inputs:
     install-ps1-sha256:
         description: SHA256 of the Windows install.ps1
         required: true
+    cache-mode:
+        description: save or restore
+        default: restore
 
 runs:
     using: composite
     steps:
-        - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
-          if: runner.os != 'Windows'
+        - name: Cache Hutch + devkit
+          id: hutch-cache
+          if: inputs.cache-mode == 'save'
+          uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          with:
+              path: |
+                  ~/.hutch
+                  .hutch
+              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts') }}
+        - name: Restore Hutch + devkit cache
+          id: hutch-cache-restore
+          if: inputs.cache-mode == 'restore'
+          uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          with:
+              path: |
+                  ~/.hutch
+                  .hutch
+              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts') }}
+        - name: Install Hutch (pinned, hash-verified)
+          if: runner.os != 'Windows' && steps.hutch-cache.outputs.cache-hit != 'true' && steps.hutch-cache-restore.outputs.cache-hit != 'true'
           shell: bash
           env:
               HUTCH_VERSION: ${{ inputs.version }}
@@ -39,10 +59,8 @@ runs:
                   echo "$HUTCH_INSTALL_SH_SHA256  $RUNNER_TEMP/hutch-install.sh" | shasum -a 256 -c -
               fi
               sh "$RUNNER_TEMP/hutch-install.sh" --version "$HUTCH_VERSION" --no-modify-path
-              echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
-              "$HOME/.hutch/bin/hutch" electrobun sync
-        - name: Install Hutch (pinned, hash-verified) + Electrobun devkit (Windows)
-          if: runner.os == 'Windows'
+        - name: Install Hutch (pinned, hash-verified, Windows)
+          if: runner.os == 'Windows' && steps.hutch-cache.outputs.cache-hit != 'true' && steps.hutch-cache-restore.outputs.cache-hit != 'true'
           shell: pwsh
           env:
               HUTCH_VERSION: ${{ inputs.version }}
@@ -53,6 +71,16 @@ runs:
               $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
               if ($hash -ne $env:HUTCH_INSTALL_PS1_SHA256) { throw "hutch install.ps1 sha256 mismatch: $hash" }
               & ([scriptblock]::Create((Get-Content -Raw $installer))) -Version $env:HUTCH_VERSION -NoModifyPath
+        - name: Add Hutch to PATH + sync devkit
+          if: runner.os != 'Windows'
+          shell: bash
+          run: |
+              echo "$HOME/.hutch/bin" >> "$GITHUB_PATH"
+              "$HOME/.hutch/bin/hutch" electrobun sync
+        - name: Add Hutch to PATH + sync devkit (Windows)
+          if: runner.os == 'Windows'
+          shell: pwsh
+          run: |
               "$HOME\.hutch\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
               $env:Path = "$HOME\.hutch\bin;$env:Path"
               hutch electrobun sync

@@ -17,20 +17,15 @@
         "bun": ">=1.5.0"
     },
     "scripts": {
-        "start": "bun run build:view && bun run build:worker && hutch electrobun dev",
+        "start": "bun tools/build-view.ts --dev && bun tools/build-worker.ts --dev && hutch electrobun dev",
         "lint": "bun lint --no-script . && bun check && svelte-check && bun fmt --check",
-        "format": "bun fmt",
-        "format:check": "bun fmt --check",
-        "typecheck": "bun check && svelte-check",
-        "test:unit": "bun test",
-        "test": "bun run test:unit",
+        "test:unit": "bun test tests/unit",
+        "test:coverage": "bun test tests/unit --coverage",
         "checksum": "bun tools/checksum-artifacts.js",
-        "test:coverage": "bun test --coverage",
         "build:view": "bun tools/build-view.ts",
         "build:worker": "bun tools/build-worker.ts",
-        "build:dev": "bun run build:view && bun run build:worker && hutch electrobun build --env=dev",
-        "build:stable": "bun run build:view && bun run build:worker && hutch electrobun build --env=stable",
-        "build:linux": "bun run build:stable"
+        "build:dev": "bun tools/build-view.ts --dev && bun tools/build-worker.ts --dev && hutch electrobun build --env=dev",
+        "build:stable": "bun run build:view && bun run build:worker && hutch electrobun build --env=stable"
     },
     "repository": {
         "type": "git",
@@ -52,8 +47,8 @@
         "@types/bun": "1.5.0",
         "cson-parser": "4.0.9",
         "happy-dom": "^21.0.4",
-        "mime-types": "^3.0.2",
-        "pretty-bytes": "^7.2.0",
+        "mime-types": "3.0.2",
+        "pretty-bytes": "7.2.0",
         "svelte": "^5.61.1",
         "svelte-check": "^4.8.1",
         "typescript": "^6"

@@ -14,20 +14,165 @@ const repoRoot = path.join(__dirname, "..");
 // regexes: escape backslashes before dots so neither acts as regex syntax.
 const suffixRegExp = (literal) => new RegExp(literal.replace(/\\/g, "\\\\").replace(/\./g, "\\.") + "$", "i");
 
-// Icon SVG is inlined into renderer DOM: strip <script>/<foreignObject> (paired + self-closing,
-// repeated until stable) and on* handlers (quoted/unquoted) so a compromised upstream icon
-// cannot smuggle active content. Current set has none, so parity is unaffected; this bites only
-// on a future upstream change. Regex-level, matching the extracted fragment shape.
+// Icon SVG is inlined into renderer DOM (innerHTML), so a compromised upstream icon must
+// not smuggle active content: drop script-capable elements (incl. SMIL animate/set, which
+// can retarget href), on* handlers however separated ("/onload=" is valid markup),
+// non-fragment href/src-style references (javascript:/data:/external), and dangerous CSS in
+// <style>/style= (shipped icons use benign .stN fill rules, kept verbatim). The tokenizer
+// respects quoted attribute values; untouched tags pass through byte-identical, so the
+// current icon set is unchanged.
+const SVG_DROP_ELEMENTS = new Set([
+    "script",
+    "foreignobject",
+    "math",
+    "annotation-xml",
+    "iframe",
+    "object",
+    "embed",
+    "form",
+    "input",
+    "button",
+    "select",
+    "textarea",
+    "keygen",
+    "link",
+    "meta",
+    "base",
+    "frame",
+    "frameset",
+    "applet",
+    "audio",
+    "video",
+    "source",
+    "track",
+    "handler",
+    "listener",
+    "animate",
+    "animatetransform",
+    "animatemotion",
+    "animatecolor",
+    "set",
+    "discard",
+]);
+const SVG_REF_ATTRS = new Set([
+    "href",
+    "xlink:href",
+    "src",
+    "action",
+    "formaction",
+    "poster",
+    "data",
+    "background",
+    "cite",
+    "longdesc",
+    "ping",
+    "manifest",
+    "code",
+    "codebase",
+    "dynsrc",
+    "lowsrc",
+]);
+
+function decodeEntitiesForCheck(value) {
+    return value
+        .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
+        .replace(/&#(\d+);?/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)))
+        .replace(
+            /&(colon|tab|newline);/gi,
+            (_, name) => ({ colon: ":", tab: "\t", newline: "\n" })[name.toLowerCase()]
+        );
+}
+
+function cssIsDangerous(css) {
+    // Decode CSS escapes first: "@\69mport" and "u\72l(" are the same constructs.
+    const decoded = css
+        .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
+        .replace(/\\(.)/g, "$1");
+    if (/@import|expression\s*\(|javascript:|vbscript:|-moz-binding|behavior\s*:/i.test(decoded)) return true;
+    const urls = [...decoded.matchAll(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi)];
+    if (urls.length !== (decoded.match(/url\(/gi) || []).length) return true;
+    return urls.some((m) => !m[2].trim().startsWith("#"));
+}
+
+function cleanStyleText(css) {
+    if (!cssIsDangerous(css)) return css;
+    const cleaned = css
+        .replace(/@import[^;}]*(?:;|(?=\}))/gi, "")
+        .replace(/url\(\s*(['"]?)(?!#)[^'")]*\1\s*\)/gi, "url(#)")
+        .replace(/expression\([^)]*\)/gi, "")
+        .replace(/(?:javascript|vbscript):/gi, "")
+        .replace(/(?:-moz-binding|behavior)\s*:[^;}]*/gi, "");
+    // Escaped constructs survive the raw replaces; if anything
+    // dangerous is still detectable, drop the whole block.
+    return cssIsDangerous(cleaned) ? "" : cleaned;
+}
+
+function svgAttrIsDangerous(name, value) {
+    const lower = name.toLowerCase();
+    if (lower.startsWith("on") && lower.length > 2) return true;
+    if (value === undefined) return false;
+    // eslint-disable-next-line no-control-regex -- stripping controls is the point
+    const decoded = decodeEntitiesForCheck(value).replace(/[\u0000-\u0020\u007f]/g, "");
+    if (/^(?:javascript|vbscript|data:text\/html)/i.test(decoded)) return true;
+    if (SVG_REF_ATTRS.has(lower) && !value.trim().startsWith("#")) return true;
+    // style= plus paint-server references (fill/clip-path/... url(...)).
+    if ((lower === "style" || /url\(/i.test(value)) && cssIsDangerous(value)) return true;
+    return false;
+}
+
 export function sanitizeSvg(svg) {
-    let out = svg;
-    for (;;) {
-        const next = out
-            .replace(/<(?:script|foreignObject)\b[^>]*\/>/gi, "")
-            .replace(/<(?:script|foreignObject)\b[^>]*>[\s\S]*?<\/(?:script|foreignObject)\s*>/gi, "");
-        if (next === out) break;
-        out = next;
+    let out = "";
+    let dropName = "";
+    let dropDepth = 0;
+    let inStyle = false;
+    const token =
+        /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<\/?([a-zA-Z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|[^<]+|</g;
+    for (const match of svg.matchAll(token)) {
+        const [raw, cdata, name, attrText, selfClose] = match;
+        if (cdata !== undefined) {
+            if (!dropDepth && inStyle) out += cleanStyleText(cdata);
+            continue;
+        }
+        if (name === undefined) {
+            if (dropDepth) continue;
+            // Comments pass through: shipped icons carry license
+            // attribution in them, and they are inert in the DOM.
+            if (raw.startsWith("<!--")) {
+                out += raw;
+                continue;
+            }
+            out += inStyle ? cleanStyleText(raw) : raw;
+            continue;
+        }
+        const lower = name.toLowerCase();
+        const closing = raw.startsWith("</");
+        if (dropDepth) {
+            if (lower === dropName) {
+                if (closing) dropDepth--;
+                else if (!selfClose) dropDepth++;
+            }
+            continue;
+        }
+        if (SVG_DROP_ELEMENTS.has(lower)) {
+            if (!closing && !selfClose) {
+                dropName = lower;
+                dropDepth = 1;
+            }
+            continue;
+        }
+        if (lower === "style") inStyle = !closing && !selfClose;
+        if (closing) {
+            out += raw;
+            continue;
+        }
+        const attrs = [...attrText.matchAll(/([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/g)];
+        const kept = attrs.filter((attr) => !svgAttrIsDangerous(attr[1], attr[2] ?? attr[3] ?? attr[4]));
+        out +=
+            kept.length === attrs.length
+                ? raw
+                : `<${name}${kept.map((attr) => ` ${attr[0]}`).join("")}${selfClose ? "/>" : ">"}`;
     }
-    return out.replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>"']+)/gi, "");
+    return out;
 }
 
 // Matcher logic owned here, emitted into file-icons-match.js by renderMatchScript; do not

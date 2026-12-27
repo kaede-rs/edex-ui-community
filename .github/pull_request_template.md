@@ -4,7 +4,7 @@
 
 ## How was it verified?
 
-<!-- Commands run and their results, e.g. `npm run lint`, `npm run format:check`, `npm run typecheck`, CI build. -->
+<!-- Commands run and their results, e.g. `bun run lint`, `bun run test:unit`, CI build. -->
 
 ## Screenshots (required for any UI change)
 
@@ -13,6 +13,6 @@
 ## Checklist
 
 - [ ] One change only; no drive-by reformatting mixed with logic
-- [ ] `npm run lint`, `npm run format:check`, and `npm run typecheck` pass locally
+- [ ] `bun run lint` and `bun run test:unit` pass locally
 - [ ] No new dependency added without justification (see CONTRIBUTING.md)
 - [ ] Appearance is unchanged, or screenshots prove otherwise

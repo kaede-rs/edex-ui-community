@@ -7,15 +7,16 @@ v2.2.8 (GitSquared/edex-ui, archived Oct 18th, 2021); this file starts there.
 
 - Cross-platform CI builds: the build job is now a matrix
   (Linux x64, Linux arm64, Windows x64, macOS arm64); each leg
-  runs the unit tests and uploads its unsigned installer,
-  `stable-*-update.json` and a `SHA256SUMS` covering both as a
-  workflow artifact. Only Linux x64 is verified: the new legs
-  have not run in CI yet, let alone on real hardware, and the
-  Windows/macOS installer names are inferred from Electrobun's
-  naming rules; the verify step now asserts each leg's exact
-  installer prefix and `stable-*-update.json` name and the
-  installer binary's arch, failing closed when `file`/`lipo`
-  is missing on the runner.
+  uploads its unsigned installer, its `stable-*` update files
+  (update.json, tar.zst payload, checksum.json) and a
+  `SHA256SUMS` covering them all as a workflow artifact, and
+  the non-Linux-x64 legs run the unit tests on their own OS
+  (Linux x64 runs them in the dedicated job). The legs have run
+  green in CI (2026-12-20); only Linux x64 is verified on real
+  hardware. The verify step asserts each leg's exact installer
+  prefix and `stable-*-update.json` name and the installer
+  binary's arch, failing closed when `file`/`lipo` is missing
+  on the runner.
   A per-leg launch-smoke job boots both the dev build and the
   stable installer, waiting for the frontend to connect, the
   launcher to still be alive after, and no renderer error
@@ -30,8 +31,8 @@ v2.2.8 (GitSquared/edex-ui, archived Oct 18th, 2021); this file starts there.
   Installer/launcher discovery prefers Setup/app-named
   binaries and never picks the bundled bun or a helper; any
   fallback pick is logged by its real name.
-  `bun run build:stable` is the platform-neutral build script
-  (`build:linux` kept as an alias), and app icons are wired up
+  `bun run build:stable` is the platform-neutral build script,
+  and app icons are wired up
   for all three OSes, including a macOS `.iconset`
   (`media/icon.iconset`, generated from `media/logo.svg` by
   `tools/generate-iconset.js`; Electrobun does not accept the
@@ -46,6 +47,10 @@ v2.2.8 (GitSquared/edex-ui, archived Oct 18th, 2021); this file starts there.
   leg, Windows included (the installer itself verifies the
   release archive against its manifest). Action SHA pins and
   `contents: read` permissions are unchanged.
+- Fixed: the PDF reader's pdf.js wasm/ICC decoder assets
+  (`wasm/`, `iccs/`) were referenced at runtime but never copied
+  into the view staging, so JBIG2/OpenJPEG/QCMS decoding could
+  not load; they now ship with the other pdf.js assets.
 - Audit bug fixes, each with a regression test: Netstat no
   longer freezes on an empty interface list, a missing external
   connection, or a failed external-IP lookup (OFFLINE shown,

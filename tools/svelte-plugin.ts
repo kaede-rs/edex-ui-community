@@ -1,15 +1,10 @@
-// Hand-rolled Svelte 5 plugin for Bun.build. Not bun-plugin-svelte: it forces
-// preserveWhitespace:false when minifying, and whitespace text nodes are visual contract here
-// (inline-block panels/keyboard). This keeps the knob explicit and bans <style>: CSS stays in
-// global sheets copied byte-identical, so cascade order never shifts.
+// Hand-rolled Svelte 5 plugin for Bun.build, not bun-plugin-svelte: bans <style> so CSS stays
+// in global sheets copied byte-identical and cascade order never shifts. Whitespace handling
+// stays at Svelte's default, which the inline-block panels/keyboard were tuned against.
 import { compile, compileModule } from "svelte/compiler";
 import type { BunPlugin } from "bun";
 
 export interface SveltePluginOptions {
-    // Default false (Svelte default): whitespace runs collapse to a
-    // single space. Set true only for a component whose template
-    // whitespace must reach the DOM verbatim.
-    preserveWhitespace?: boolean;
     dev?: boolean;
 }
 
@@ -35,7 +30,6 @@ export function sveltePlugin(options: SveltePluginOptions = {}): BunPlugin {
                     // External so a <style> block surfaces as css.code
                     // we can reject instead of injected runtime styles.
                     css: "external",
-                    preserveWhitespace: options.preserveWhitespace ?? false,
                     dev: options.dev ?? false,
                 });
                 for (const w of warnings) console.warn(`[svelte] ${w.code}: ${w.message}`);

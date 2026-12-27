@@ -4,6 +4,21 @@ updates:
       directory: "/"
       schedule:
           interval: "weekly"
+      # Minor/patch bumps land as one PR; majors stay separate.
+      groups:
+          npm-minor-patch:
+              patterns:
+                  - "*"
+              update-types:
+                  - "minor"
+                  - "patch"
+      ignore:
+          # Parity oracles: exact-pinned, bumped manually with
+          # the parity tests (tests name the pinned versions).
+          - dependency-name: "mime-types"
+          - dependency-name: "pretty-bytes"
+          # Tracks the Bun pin in .bun-version; bump together.
+          - dependency-name: "@types/bun"
     - package-ecosystem: "github-actions"
       directory: "/"
       schedule:
