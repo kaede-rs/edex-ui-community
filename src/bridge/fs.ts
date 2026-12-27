@@ -18,6 +18,7 @@ import type { BootContext } from "../main/bootContext.js";
 import { registerFileBytes, registerMediaFile } from "../main/fileBytesServer.js";
 import { FS_ENTRY_KIND } from "../shared/rpcSchema.js";
 import { readFileCappedSync } from "../lib/jsonFile.js";
+import { fsyncParentDir, renameWithRetry, writeTempFile } from "../lib/atomicWrite.js";
 
 // O_NONBLOCK on every open of a renderer-named path: a FIFO swapped
 // in after listing must not hang main waiting for a writer; the
@@ -25,44 +26,11 @@ import { readFileCappedSync } from "../lib/jsonFile.js";
 const OPEN_READ = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
 const OPEN_READ_WRITE = fs.constants.O_RDWR | (fs.constants.O_NONBLOCK ?? 0);
 
-// Editor save: temp + fdatasync + rename in the same dir, so a crash leaves old or new, never a
+// Editor save: temp + fdatasync + rename in the same dir (lib/atomicWrite's
+// writeTempFile/renameWithRetry/fsyncParentDir), so a crash leaves old or new, never a
 // truncated mix. Rename breaks hardlink aliases/symlinks/foreign ownership (and unwritable-dir
 // cases), so those keep the identity-pinned handle write, accepting possible partial content.
 // ACLs/xattrs are not carried across rename; mode bits are.
-
-async function writeSaveTemp(targetPath: string, content: string, mode?: number): Promise<string> {
-    const dir = path.dirname(targetPath);
-    const tmp = path.join(
-        dir,
-        `.${path.basename(targetPath)}.edex-tmp-${process.pid}-${crypto.randomBytes(6).toString("hex")}`
-    );
-    // Create owner-only regardless of umask: the temp holds full new content beside the target, and
-    // a world-readable window would leak an editor buffer for a 0600 file. Widen only once written.
-    const handle = await fs.promises.open(tmp, "wx", 0o600);
-    try {
-        await handle.writeFile(content, "utf-8");
-        await handle.chmod(mode ?? 0o666 & ~process.umask());
-        await handle.datasync();
-    } catch (err) {
-        await handle.close().catch(() => {});
-        await fs.promises.unlink(tmp).catch(() => {});
-        throw err;
-    }
-    await handle.close();
-    return tmp;
-}
-
-async function fsyncParentDir(filePath: string): Promise<void> {
-    let handle: FileHandle | undefined;
-    try {
-        handle = await fs.promises.open(path.dirname(filePath), OPEN_READ);
-        await handle.sync();
-    } catch {
-        // Best effort (unsupported on Windows); rename already done.
-    } finally {
-        if (handle) await handle.close().catch(() => {});
-    }
-}
 
 async function writeThroughHandle(handle: FileHandle, content: string): Promise<void> {
     await handle.truncate(0);
@@ -271,6 +239,41 @@ function confirmContentKey(...parts: string[]): string {
     return hash.digest("hex");
 }
 
+// Bounded head preview of the new content for the write-confirm
+// dialog: path+size alone did not show what Allow approves. The
+// SHA-256 beside it covers the whole content, so the preview can
+// stay short; secret-looking assignment values are masked like
+// confirmPolicy's env diff (the dialog is not a shoulder-surfing
+// surface). The assembled detail still passes ConfirmQueue's
+// size cap, which fails closed instead of truncating.
+const WRITE_PREVIEW_MAX_LINES = 20;
+const WRITE_PREVIEW_MAX_CHARS = 1200;
+const SECRET_ASSIGNMENT =
+    /^([^=:\n]*(?:key|token|secret|pass|credential|auth|private|cookie|session)[^=:\n]*[=:]\s*)\S.*$/i;
+
+export function writeContentPreview(content: string): string {
+    const lines = content.split("\n");
+    const shown: string[] = [];
+    let chars = 0;
+    for (const rawLine of lines.slice(0, WRITE_PREVIEW_MAX_LINES)) {
+        const line = rawLine.replace(/\r$/, "").replace(SECRET_ASSIGNMENT, "$1(masked)");
+        const sanitized = sanitizeConfirmText(line);
+        if (chars + sanitized.length > WRITE_PREVIEW_MAX_CHARS) {
+            shown.push(`${sanitized.slice(0, Math.max(0, WRITE_PREVIEW_MAX_CHARS - chars))}…`);
+            chars = WRITE_PREVIEW_MAX_CHARS;
+            break;
+        }
+        shown.push(sanitized);
+        chars += sanitized.length + 1;
+    }
+    const truncated = lines.length > shown.length || chars >= WRITE_PREVIEW_MAX_CHARS;
+    return [
+        `New content preview (first ${shown.length} of ${lines.length} lines):`,
+        ...shown,
+        ...(truncated ? ["… (preview truncated; SHA-256 below covers the full content)"] : []),
+    ].join("\n");
+}
+
 type FsWriteDeps = Pick<BootContext, "fsCaps" | "requireAbsolutePath" | "reject" | "confirmInMain">;
 
 async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: unknown): Promise<boolean> {
@@ -287,7 +290,8 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
     // (nlink > 1 writes through the inode, so every other name for
     // the file — possibly a credential path this name cannot see —
     // changes too). The dialog shows the real target (parent chain
-    // resolved) and old -> new size, never the content itself.
+    // resolved), old -> new size, a bounded preview of the new
+    // content and its SHA-256, so Allow covers identified bytes.
     const beforeStat = await fs.promises.stat(resolved).catch(() => null);
     const hardlinked = (beforeStat?.nlink ?? 1) > 1;
     const configTarget = fsCaps.requiresWriteConfirmation(resolved);
@@ -304,6 +308,11 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
             ...(realTarget !== resolved ? [`Resolves to: ${sanitizeConfirmText(realTarget)}`] : []),
             ...(hardlinked ? [`Hardlink: this file has ${beforeStat!.nlink} names; writing changes all of them.`] : []),
             beforeStat ? `Overwrite: ${beforeStat.size} bytes -> ${newBytes} bytes` : `New file: ${newBytes} bytes`,
+            `SHA-256 (new content): ${crypto
+                .createHash("sha256")
+                .update(content as string)
+                .digest("hex")}`,
+            writeContentPreview(content as string),
         ].join("\n");
         const confirmation = await confirmInMain(
             configTarget ? "Allow writing this config file?" : "Allow writing this hardlinked file?",
@@ -344,7 +353,7 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
         }
         let tmp: string | null = null;
         try {
-            tmp = await writeSaveTemp(resolved, content as string);
+            tmp = await writeTempFile(resolved, content as string);
             const tmpStat = await fs.promises.stat(tmp);
             writtenIdentity = { dev: tmpStat.dev, ino: tmpStat.ino };
             await fs.promises.link(tmp, resolved);
@@ -401,7 +410,7 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
             } else {
                 let tmp: string | null = null;
                 try {
-                    tmp = await writeSaveTemp(resolved, content as string, stat.mode & 0o777);
+                    tmp = await writeTempFile(resolved, content as string, { mode: stat.mode & 0o777 });
                 } catch (err) {
                     const code = (err as NodeJS.ErrnoException).code;
                     // Directory not writable but file is: rename impossible, pinned handle write is the only save.
@@ -431,7 +440,7 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
                         await assertUnchanged();
                         await closeHandle();
                         await assertUnchanged();
-                        await fs.promises.rename(tmp, resolved);
+                        await renameWithRetry(tmp, resolved);
                         tmp = null;
                         await fsyncParentDir(resolved);
                     } finally {

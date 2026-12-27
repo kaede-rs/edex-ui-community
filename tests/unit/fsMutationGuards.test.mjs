@@ -1,15 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { invoke } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
 import { normalizeEnv } from "../../src/lib/settingsNormalize.ts";
 import { sanitizeConfirmText } from "../../src/lib/confirmText.ts";
 import { registerFsBridge } from "../../src/bridge/fs.ts";
-import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
+import { resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { tmpDir } from "./fsHelpers.mjs";
-
-const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
 
 function fsBridge(caps, confirmInMain = async () => ({ allowed: true })) {
     resetRPCRegistry();
@@ -84,13 +83,15 @@ test("hardlink alias: write and read confirm explicitly, refusal blocks both", a
     assert.equal(fs.readFileSync(secret, "utf-8"), "SECRET");
     assert.match(confirms.at(-1).title, /hardlinked/);
     assert.match(confirms.at(-1).detail, /Overwrite: 6 bytes -> 5 bytes/);
-    assert.ok(!confirms.at(-1).detail.includes("pwned"), "content never shown");
+    assert.match(confirms.at(-1).detail, /SHA-256 \(new content\): [0-9a-f]{64}/);
+    assert.ok(confirms.at(-1).detail.includes("pwned"), "new-content preview shown");
+    assert.ok(!confirms.at(-1).detail.includes("SECRET"), "old content never shown");
     allow = true;
     await call("writeFile", alias, "new");
     assert.equal(fs.readFileSync(secret, "utf-8"), "new");
 });
 
-test("write confirmation: real target and old -> new size shown, content never", async (t) => {
+test("write confirmation: real target, old -> new size, preview + hash shown", async (t) => {
     if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
     const home = tmpDir("edex-write-size-");
     const rc = path.join(home, ".bashrc");
@@ -107,7 +108,8 @@ test("write confirmation: real target and old -> new size shown, content never",
     await call("writeFile", link, "xy");
     assert.match(confirms.at(-1).detail, /Resolves to: .*\.bashrc/);
     assert.match(confirms.at(-1).detail, /Overwrite: 5 bytes -> 2 bytes/);
-    assert.ok(!confirms.at(-1).detail.includes("xy\n") && !confirms.at(-1).detail.endsWith("xy"));
+    assert.match(confirms.at(-1).detail, /SHA-256 \(new content\): [0-9a-f]{64}/);
+    assert.ok(confirms.at(-1).detail.endsWith("xy"), "new-content preview shown");
 });
 
 test("log sink: boot logger sanitizes every line (newline/ESC forgery)", () => {

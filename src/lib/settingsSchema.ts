@@ -6,9 +6,52 @@ import * as v from "valibot";
 import { normalizeEnv, normalizeShellArgs } from "./settingsNormalize.js";
 
 const NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
-const HOST_PATTERN = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/;
-// IPv6 literal; zone ids are not accepted.
-const IPV6_PATTERN = /^[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*$/;
+
+// pingAddr is an IP literal or hostname, parsed for real: a
+// character-class pattern passed ":::" and "999.999.999.999",
+// which then failed (or resolved somewhere unintended) at ping
+// time. Pure parser, no node:net: this module is type-imported
+// by the renderer bundle.
+function isIpv4(value: string): boolean {
+    const parts = value.split(".");
+    return parts.length === 4 && parts.every((part) => /^(0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255);
+}
+
+function isIpv6(value: string): boolean {
+    // Zone ids are not accepted.
+    if (value.includes("%")) return false;
+    const halves = value.split("::");
+    if (halves.length > 2) return false;
+    const groups = (half: string): string[] => (half === "" ? [] : half.split(":"));
+    const head = groups(halves[0] as string);
+    const tail = halves.length === 2 ? groups(halves[1] as string) : [];
+    const all = [...head, ...tail];
+    // An embedded dotted-quad tail counts as two groups.
+    let count = all.length;
+    const last = all[all.length - 1];
+    if (last !== undefined && last.includes(".")) {
+        if (!isIpv4(last)) return false;
+        count += 1;
+        all.pop();
+    }
+    if (!all.every((group) => /^[0-9A-Fa-f]{1,4}$/.test(group))) return false;
+    return halves.length === 2 ? count < 8 : count === 8;
+}
+
+function isHostname(value: string): boolean {
+    if (value.length === 0 || value.length > 253) return false;
+    const labels = value.split(".");
+    // All-numeric labels are a malformed IPv4, not a hostname
+    // ("999.999.999.999", "1.2.3" must not reach the resolver).
+    if (labels.every((label) => /^[0-9]+$/.test(label))) return false;
+    return labels.every(
+        (label) => label.length >= 1 && label.length <= 63 && /^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?$/.test(label)
+    );
+}
+
+function isPingAddr(value: string): boolean {
+    return isIpv4(value) || isIpv6(value) || isHostname(value);
+}
 
 function boundedString(key: string, limit: number) {
     const message = `settings.${key} must be a string of at most ${limit} characters`;
@@ -86,11 +129,7 @@ export const settingSchemas = {
     pingAddr: v.pipe(
         v.string(pingAddrMessage),
         v.maxLength(253, pingAddrMessage),
-        v.check(
-            (value) =>
-                value.length > 0 && (HOST_PATTERN.test(value) || (value.includes(":") && IPV6_PATTERN.test(value))),
-            pingAddrMessage
-        )
+        v.check((value) => isPingAddr(value), pingAddrMessage)
     ),
     clockHours: v.picklist([12, 24], "settings.clockHours must be 12 or 24"),
     // Base port; four extra terminals use port+2..port+5.
@@ -114,6 +153,7 @@ export const settingSchemas = {
     experimentalFeatures: booleanSetting("experimentalFeatures"),
     externalIpLookup: booleanSetting("externalIpLookup"),
     geoIpLookup: booleanSetting("geoIpLookup"),
+    updateCheck: booleanSetting("updateCheck"),
     // MaxMind account IDs are numeric; empty = unset.
     maxmindAccountId: v.pipe(v.string(maxmindAccountIdMessage), v.regex(/^(?:[0-9]{1,20})?$/, maxmindAccountIdMessage)),
     // Secret: fixed message and redacted issue input, never echo it.
@@ -176,6 +216,7 @@ export const settingsSchema = v.pipe(
             experimentalFeatures: v.exactOptional(settingSchemas.experimentalFeatures),
             externalIpLookup: v.exactOptional(settingSchemas.externalIpLookup),
             geoIpLookup: v.exactOptional(settingSchemas.geoIpLookup),
+            updateCheck: v.exactOptional(settingSchemas.updateCheck),
             maxmindAccountId: v.exactOptional(settingSchemas.maxmindAccountId),
             maxmindLicenseKey: v.exactOptional(settingSchemas.maxmindLicenseKey),
         },

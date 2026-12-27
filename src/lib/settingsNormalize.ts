@@ -341,7 +341,11 @@ function warnDroppedEnvKey(key: string): void {
     console.warn(`settings.env key is not allowed (loader/interpreter injection), dropping it: ${key}`);
 }
 
-function validateEnvObject(env: Record<string, unknown>, onDroppedKey: EnvKeyDroppedWarning): Record<string, string> {
+function validateEnvObject(
+    env: Record<string, unknown>,
+    onDroppedKey: EnvKeyDroppedWarning,
+    platform: string
+): Record<string, string> {
     if (Object.keys(env).length > 128) throw new Error("settings.env has too many entries");
     const out: Record<string, string> = {};
     for (const [key, value] of Object.entries(env)) {
@@ -367,14 +371,19 @@ function validateEnvObject(env: Record<string, unknown>, onDroppedKey: EnvKeyDro
         if (/[\u0000-\u001f\u007f]/.test(value)) {
             throw new Error(`settings.env.${key} must not contain newline or control characters`);
         }
-        out[key] = value;
+        // Windows env names are case-insensitive: "Foo" and "FOO"
+        // are one variable there, so fold to upper and let the
+        // later entry win instead of keeping both spellings for
+        // the spawn environment to pick between arbitrarily.
+        out[platform === "win32" ? key.toUpperCase() : key] = value;
     }
     return out;
 }
 
 export function normalizeEnv(
     env: unknown,
-    onDroppedKey: EnvKeyDroppedWarning = warnDroppedEnvKey
+    onDroppedKey: EnvKeyDroppedWarning = warnDroppedEnvKey,
+    platform: string = typeof process === "undefined" ? "" : process.platform
 ): Record<string, string> {
     if (env === undefined || env === null) return {};
     if (typeof env === "string") {
@@ -389,10 +398,10 @@ export function normalizeEnv(
         if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
             throw new Error("settings.env must be an object of string→string");
         }
-        return validateEnvObject(parsed as Record<string, unknown>, onDroppedKey);
+        return validateEnvObject(parsed as Record<string, unknown>, onDroppedKey, platform);
     }
     if (typeof env === "object" && !Array.isArray(env)) {
-        return validateEnvObject(env as Record<string, unknown>, onDroppedKey);
+        return validateEnvObject(env as Record<string, unknown>, onDroppedKey, platform);
     }
     throw new Error("settings.env must be a string or an object of string→string");
 }

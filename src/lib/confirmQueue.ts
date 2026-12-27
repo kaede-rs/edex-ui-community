@@ -1,17 +1,12 @@
-// Serializes main-side confirm dialogs: renderer loops (writeFile/openPath/grantMount) stacking
-// modals are a flooding + click-through risk. One at a time in request order; pending requests
-// coalesce only when the caller supplies a contentKey identifying the exact operation (the
-// detail alone is not the content: a dotfile save confirms by path, so two different saves to
-// one path share a detail and one Allow must not approve both); after Cancel, identical
-// requests auto-cancel within the cooldown;
-// global maxPending/maxPerWindow bounds (varying detail must not defeat them); excess and
-// dialog errors fail closed as Cancel. confirmDetailed distinguishes a user Cancel from a
-// queue refusal (rate limit / pending cap / cooldown / dialog error) so callers need not
-// report every refusal as "cancelled by user". No approval cache: the detail is not the
-// approved content (a dotfile save confirms by path only), so reusing an Allow for a later
-// identical-looking request would approve content the user never saw. No dialog timeout
-// either: the native dialog cannot be withdrawn, so timing out would stack the next dialog
-// over the still-open one and let a late Allow land on a stale request.
+// Serializes main-side confirm dialogs: renderer loops stacking modals are a flooding +
+// click-through risk. One at a time in request order; pending requests coalesce only on a
+// caller-supplied contentKey identifying the exact operation (the detail alone is not the
+// content, so one Allow must not approve a different save to the same path); after Cancel,
+// identical requests auto-cancel within the cooldown; global pending/rate bounds cannot be
+// defeated by varying the detail; excess and dialog errors fail closed as Cancel, with
+// confirmDetailed distinguishing a user Cancel from a queue refusal. No approval cache (the
+// detail is not the approved content) and no dialog timeout (the native dialog cannot be
+// withdrawn, so a late Allow could land on a stale request).
 
 export interface ConfirmQueueOptions {
     now?: () => number;

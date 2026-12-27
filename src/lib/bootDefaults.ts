@@ -26,6 +26,7 @@ export interface DefaultSettings {
     experimentalFeatures: boolean;
     externalIpLookup: boolean;
     geoIpLookup: boolean;
+    updateCheck: boolean;
     maxmindAccountId: string;
     maxmindLicenseKey: string;
 }
@@ -96,6 +97,8 @@ export function defaultSettings(
         // from MaxMind with the user's own account ID + license
         // key; the fork does not redistribute it.
         geoIpLookup: false,
+        // Update check opt-out: on unless the user disables it.
+        updateCheck: true,
         maxmindAccountId: "",
         maxmindLicenseKey: "",
     };

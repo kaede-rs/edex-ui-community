@@ -15,6 +15,7 @@ import { needsGeometryFallback, planWindowGeometry } from "../lib/windowGeometry
 import { migrateSettingsCwd } from "../lib/migrateCwd.js";
 import { migrateUserData, migrationSourceCandidates } from "../lib/migrateUserData.js";
 import { defaultSettings, defaultShell } from "../lib/bootDefaults.js";
+import { resolveExecutable } from "../lib/resolveExecutable.js";
 import { stripProxyEnv } from "../lib/terminalEnv.js";
 import { readShellEnv } from "../lib/shellEnv.js";
 import { DEFAULT_SHORTCUTS } from "../lib/shortcutsPolicy.js";
@@ -226,21 +227,6 @@ function loadSettings(settingsFile: string): BootSettings {
     return settings;
 }
 
-function resolveExecutable(name: string): string | null {
-    // Bun.which covers PATH lookup; absolute/relative paths with a
-    // separator are checked directly. X_OK alone passes for a
-    // directory (search permission), so require a regular file:
-    // a directory "shell" otherwise reaches spawn and kills boot.
-    const candidate = name.includes("/") || name.includes(path.sep) ? name : Bun.which(name);
-    if (!candidate) return null;
-    try {
-        fs.accessSync(candidate, fs.constants.X_OK);
-        return fs.statSync(candidate).isFile() ? candidate : null;
-    } catch {
-        return null;
-    }
-}
-
 // Semantic settings checks that need the filesystem: shell must
 // resolve to an existing executable, cwd must be an existing
 // directory. Pure shape/range checks live in the valibot schema.
@@ -391,28 +377,13 @@ function createLifecycle(hooks: BootHooks, lock: InstanceLock): Lifecycle {
     };
 
     const relaunch = (): void => {
-        // No Electrobun relaunch API: spawn the new process first (waits on lock via EDEX_RELAUNCH_WAIT),
-        // release lock only once spawn succeeded, then quit — a failed spawn must leave this instance
-        // locked and running, not unlocked beside a second instance.
-        // Only two process shapes are relaunched; anything else
-        // aborts and stays running (fail closed, shape logged so
-        // a real Windows/macOS log can extend this list):
-        // - "bun-entry": execPath is the bundled bun(.exe) and
-        //   argv[1] is the app entry file. Verified on Linux
-        //   (bin/launcher execs bin/bun Resources/main.js);
-        //   inferred, not yet verified, on Windows/macOS.
-        //   Re-execing bun with only flags would start a
-        //   REPL/nothing and quit the app, so the entry must be
-        //   an existing file.
-        // - "launcher": execPath is launcher(.exe) itself and
-        //   argv[1:] holds only user flags (or nothing), so
-        //   re-execing it replays the original launch. A
-        //   non-flag argv[1] here is not forwarded: it could be
-        //   a script path the launcher would misread.
-        // Any other shape (e.g. a .app Contents/MacOS binary
-        // whose argv layout is unknown) could lose the CEF
-        // loader environment the launcher set up, or double-
-        // launch beside this instance, so it is not guessed at.
+        // No Electrobun relaunch API: spawn the new process first (it waits on the lock via
+        // EDEX_RELAUNCH_WAIT), release the lock only once spawn succeeded, then quit — a failed
+        // spawn must leave this instance locked and running. Only two process shapes relaunch
+        // ("bun-entry": bundled bun + existing entry file, since bun with only flags starts a
+        // REPL; "launcher": launcher itself + flag-only argv, replaying the original launch);
+        // anything else aborts and stays running rather than guessing an argv layout that
+        // could lose the loader environment or double-launch beside this instance.
         const execBase = path.basename(process.execPath);
         const entry = process.argv[1];
         const entryIsFile = ((): boolean => {

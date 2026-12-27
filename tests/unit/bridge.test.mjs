@@ -1,14 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { settingsError } from "./bridgeHelpers.mjs";
 import { compareUpdateStatus } from "../../src/lib/updateStatus.ts";
-import { safeParseSettings } from "../../src/lib/settingsSchema.ts";
 import { registerSettingsBridge } from "../../src/bridge/settings.ts";
 import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
-
-function settingsError(input) {
-    const result = safeParseSettings(input);
-    return result.success ? null : result.issues[0].message;
-}
 
 test("compareUpdateStatus returns latest when tag equals current", () => {
     assert.equal(compareUpdateStatus("2.2.8", "v2.2.8"), "latest");

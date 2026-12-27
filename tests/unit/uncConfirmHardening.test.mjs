@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { invoke } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { canonicalUncPath, FsCapabilities, isUncShareRoot } from "../../src/lib/fsCapabilities.ts";
@@ -14,10 +15,9 @@ import { quoteShellArg } from "../../src/lib/shellQuote.ts";
 import { linkTargetMustNotTouch, registerFsBridge } from "../../src/bridge/fs.ts";
 import { registerFileBytes, registerMediaFile } from "../../src/main/fileBytesServer.ts";
 import { registerShellBridge } from "../../src/bridge/shell.ts";
-import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
+import { resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { tmpDir } from "./fsHelpers.mjs";
 
-const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
 const reject = (message) => {
     throw new Error(message);
 };

@@ -104,9 +104,11 @@ test("grantMount cannot grant /proc, and /proc/<pid>/environ stays unreadable vi
 });
 
 test("editor save temp is created 0600 before widening to the final mode", () => {
-    const src = readSource("src/bridge/fs.ts");
-    assert.match(src, /fs\.promises\.open\(tmp, "wx", 0o600\)/);
-    assert.match(src, /handle\.chmod\(mode \?\? \(?0o666 & ~process\.umask\(\)\)?\)/);
+    // Shared with atomic config writes in lib/atomicWrite writeTempFile.
+    const src = readSource("src/lib/atomicWrite.ts");
+    assert.match(src, /promises\.open\(tmp, "wx", 0o600\)/);
+    assert.match(src, /handle\.chmod\(options\.mode \?\? 0o666 & ~process\.umask\(\)\)/);
+    assert.match(readSource("src/bridge/fs.ts"), /writeTempFile\(resolved/);
 });
 
 test("normalizeEnv denylist: toolchain injection, profile redirects, __proto__", () => {

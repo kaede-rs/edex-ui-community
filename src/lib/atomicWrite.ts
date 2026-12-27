@@ -69,12 +69,15 @@ function renameWithRetrySync(
     }
 }
 
-async function renameWithRetry(
-    fsImpl: AtomicWriteFs,
+// Shared with bridge/fs editor saves, which rename their temp
+// over the target the same way (same transient-holder retry).
+export async function renameWithRetry(
     from: string,
     to: string,
-    delays: number[] = RENAME_RETRY_DELAYS_MS
+    options: { fsImpl?: AtomicWriteFs; delaysMs?: number[] | undefined } = {}
 ): Promise<void> {
+    const fsImpl = options.fsImpl ?? fs;
+    const delays = options.delaysMs ?? RENAME_RETRY_DELAYS_MS;
     for (let attempt = 0; ; attempt++) {
         try {
             await fsImpl.promises.rename(from, to);
@@ -111,7 +114,10 @@ function fsyncDirSync(filePath: string, fsImpl: AtomicWriteFsSync): void {
     }
 }
 
-async function fsyncDir(filePath: string, fsImpl: AtomicWriteFs): Promise<void> {
+// Best-effort fsync of filePath's parent dir after a rename/link
+// into it, so the new name itself is durable. Shared with
+// bridge/fs editor saves.
+export async function fsyncParentDir(filePath: string, fsImpl: AtomicWriteFs = fs): Promise<void> {
     let handle: FileHandle | undefined;
     try {
         handle = await fsImpl.promises.open(
@@ -126,6 +132,39 @@ async function fsyncDir(filePath: string, fsImpl: AtomicWriteFs): Promise<void> 
     }
 }
 
+// Write content to a same-directory temp and return its path,
+// ready for the caller's rename/link. Created owner-only
+// regardless of umask — the temp holds the full new content
+// beside the target, and a world-readable window would leak a
+// 0600 file's buffer — then widened to mode (default: the
+// umask-masked 0666 a plain create would get) once written.
+// fdatasync before close. On error the temp is removed.
+export async function writeTempFile(
+    filePath: string,
+    content: string | Buffer,
+    options: { mode?: number | undefined; fsImpl?: AtomicWriteFs } = {}
+): Promise<string> {
+    const fsImpl = options.fsImpl ?? fs;
+    const tmp = tmpPathFor(filePath);
+    let handle: FileHandle | undefined;
+    try {
+        handle = await fsImpl.promises.open(tmp, "wx", 0o600);
+        await handle.writeFile(content, { encoding: "utf-8" });
+        await handle.chmod(options.mode ?? 0o666 & ~process.umask());
+        await handle.datasync();
+        await handle.close();
+        return tmp;
+    } catch (err) {
+        if (handle) await handle.close().catch(() => {});
+        try {
+            await fsImpl.promises.unlink(tmp);
+        } catch {
+            // Temp may never have been created; original error wins.
+        }
+        throw err;
+    }
+}
+
 export function writeFileAtomicSync(
     filePath: string,
     content: string | Buffer,
@@ -135,11 +174,11 @@ export function writeFileAtomicSync(
     const tmp = tmpPathFor(filePath);
     let fd: number | undefined;
     try {
-        fd = fsImpl.openSync(tmp, "wx", options.mode ?? 0o666);
-        // openSync mode is masked by umask; fchmod pins the
-        // exact bits.
-        if (options.mode !== undefined) fsImpl.fchmodSync(fd, options.mode);
+        // Owner-only window like writeTempFile; fchmod then pins
+        // the exact bits (openSync mode alone is umask-masked).
+        fd = fsImpl.openSync(tmp, "wx", 0o600);
         fsImpl.writeFileSync(fd, content, { encoding: "utf-8" });
+        fsImpl.fchmodSync(fd, options.mode ?? 0o666 & ~process.umask());
         fsImpl.fdatasyncSync(fd);
         fsImpl.closeSync(fd);
         fd = undefined;
@@ -168,26 +207,18 @@ export async function writeFileAtomic(
     fsImpl: AtomicWriteFs = fs,
     options: AtomicWriteOptions = {}
 ): Promise<void> {
-    const tmp = tmpPathFor(filePath);
-    let handle: FileHandle | undefined;
+    const tmp = await writeTempFile(filePath, content, { mode: options.mode, fsImpl });
     try {
-        handle = await fsImpl.promises.open(tmp, "wx", options.mode ?? 0o666);
-        if (options.mode !== undefined) await handle.chmod(options.mode);
-        await handle.writeFile(content, { encoding: "utf-8" });
-        await handle.datasync();
-        await handle.close();
-        handle = undefined;
-        await renameWithRetry(fsImpl, tmp, filePath, options.renameRetryDelaysMs);
+        await renameWithRetry(tmp, filePath, { fsImpl, delaysMs: options.renameRetryDelaysMs });
     } catch (err) {
-        if (handle) await handle.close().catch(() => {});
         try {
             await fsImpl.promises.unlink(tmp);
         } catch {
-            // Temp may never have been created; original error wins.
+            // Original error wins.
         }
         throw err;
     }
-    await fsyncDir(filePath, fsImpl);
+    await fsyncParentDir(filePath, fsImpl);
 }
 
 // Copy src over dest atomically (same temp+fdatasync+rename dance):
@@ -201,7 +232,7 @@ export async function copyFileAtomic(src: string, dest: string, fsImpl: AtomicWr
         await handle.datasync();
         await handle.close();
         handle = undefined;
-        await renameWithRetry(fsImpl, tmp, dest);
+        await renameWithRetry(tmp, dest, { fsImpl });
     } catch (err) {
         if (handle) await handle.close().catch(() => {});
         try {
@@ -211,5 +242,5 @@ export async function copyFileAtomic(src: string, dest: string, fsImpl: AtomicWr
         }
         throw err;
     }
-    await fsyncDir(dest, fsImpl);
+    await fsyncParentDir(dest, fsImpl);
 }

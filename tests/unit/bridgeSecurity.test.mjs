@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { invoke } from "./bridgeHelpers.mjs";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 const require = createRequire(import.meta.url);
-const { dispatchInvoke, registerInvoke, resetRPCRegistry, sanitizeRpcName } = require("../../src/main/rpcRegistry.ts");
+const { registerInvoke, resetRPCRegistry, sanitizeRpcName } = require("../../src/main/rpcRegistry.ts");
 const { registerSettingsBridge } = require("../../src/bridge/settings.ts");
 const { registerShortcutsBridge } = require("../../src/bridge/shortcuts.ts");
 const { registerAssetsBridge } = require("../../src/bridge/assets.ts");
@@ -49,8 +50,6 @@ function fakeCtx(overrides = {}) {
         ...overrides,
     };
 }
-
-const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
 
 test("navigation rules pin the view to views://mainview/*", () => {
     const boot = fs.readFileSync(new URL("../../src/main/boot.ts", import.meta.url), "utf-8");

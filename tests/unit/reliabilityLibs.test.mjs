@@ -177,6 +177,7 @@ test("atomic write: replaces content, leaves no temp, failure keeps original", a
     let fdatasyncs = 0;
     const countingFs = {
         openSync: fs.openSync,
+        fchmodSync: fs.fchmodSync,
         writeFileSync: fs.writeFileSync,
         fdatasyncSync(fd) {
             fdatasyncs++;

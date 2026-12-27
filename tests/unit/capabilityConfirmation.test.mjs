@@ -1,13 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { settingsError } from "./bridgeHelpers.mjs";
 import path from "node:path";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
-import { safeParseSettings } from "../../src/lib/settingsSchema.ts";
 
-function settingsError(input) {
-    const result = safeParseSettings(input);
-    return result.success ? null : result.issues[0].message;
-}
 import { settingsChangeConfirmation, shellShortcutsConfirmationDetail } from "../../src/lib/confirmPolicy.ts";
 import { isAuthorizedTerminalClient, generateTerminalToken } from "../../src/lib/terminalAuth.ts";
 import fs from "node:fs";

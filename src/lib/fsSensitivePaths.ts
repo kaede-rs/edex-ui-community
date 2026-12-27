@@ -26,6 +26,8 @@ export const SENSITIVE_SEGMENTS = new Set([
     // (and prompt history): ~/.codex/auth.json, ~/.claude/.
     ".codex",
     ".claude",
+    // NSS certificate/key database (~/.pki/nssdb, Chrome's store).
+    ".pki",
 ]);
 // Credential locations identified by a parent/child segment pair.
 export const SENSITIVE_PAIRS = new Set([
@@ -171,6 +173,27 @@ export const SENSITIVE_PAIRS = new Set([
     // under ~/.config/opencode or ~/.local/share/opencode).
     ".config/opencode",
     "opencode/auth.json",
+    // VS Code forks keep the same state.vscdb session store as
+    // .config/code above, under their own profile dirs.
+    ".config/cursor",
+    "application support/cursor",
+    "roaming/cursor",
+    ".config/windsurf",
+    "application support/windsurf",
+    "roaming/windsurf",
+    // Vesktop (Discord client) profile: session token storage,
+    // same class as .config/discord. LibreWolf under XDG config
+    // (the ~/.librewolf spelling is a sensitive segment above).
+    ".config/vesktop",
+    "application support/vesktop",
+    "roaming/vesktop",
+    ".config/librewolf",
+    // Token-bearing single files: GitHub Copilot OAuth token,
+    // Composer repository credentials, pip index credentials.
+    "github-copilot/apps.json",
+    "github-copilot/hosts.json",
+    "composer/auth.json",
+    "pip/pip.conf",
 ]);
 // Three-segment anchor: config/sam|security alone are plausible project paths, but under
 // System32 they are the SAM/SECURITY hives (account hashes, LSA secrets).
@@ -244,6 +267,17 @@ export const WRITE_CONFIRM_FILES = new Set([
     "fastfile",
     "azure-pipelines.yml",
     "bitbucket-pipelines.yml",
+    // Compose files run containers (volumes/commands) on up;
+    // mise/bunfig/rust-toolchain pick tools, tasks and registry
+    // config the next command in the directory executes under.
+    "docker-compose.yml",
+    "docker-compose.yaml",
+    "compose.yml",
+    "compose.yaml",
+    "mise.toml",
+    "bunfig.toml",
+    "rust-toolchain.toml",
+    "rust-toolchain",
 ]);
 // MSBuild project/props/targets and gemspec/ebuild recipes
 // execute code by design; matched by suffix.
@@ -256,6 +290,11 @@ export const WRITE_CONFIRM_SUFFIXES = [
     ".gemspec",
     ".ebuild",
     ".rake",
+    // VS Code workspace files carry tasks/settings that run on
+    // open; systemd units and Terraform configs execute/apply.
+    ".code-workspace",
+    ".service",
+    ".tf",
 ];
 
 // Pseudo-filesystem roots (/proc, /sys, /dev): process memory/environ, kernel knobs, device
@@ -266,6 +305,9 @@ export const PSEUDO_ROOT_SEGMENTS = new Set(["proc", "sys", "dev"]);
 export function isSensitiveBasename(base: string): boolean {
     return (
         SENSITIVE_FILES.has(base) ||
+        // VS Code-family session store, under any fork's profile.
+        base === "state.vscdb" ||
+        base.startsWith("state.vscdb.") ||
         base === ".env" ||
         base.startsWith(".env.") ||
         // Named env files (prod.env) hold the same secrets as .env; template spellings (env.example

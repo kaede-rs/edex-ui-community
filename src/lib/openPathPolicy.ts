@@ -43,6 +43,10 @@ const REFUSED_EXTENSIONS = new Set([
     ".run",
     ".bin",
     ".jar",
+    // Java Web Start descriptor: opening downloads and runs the app.
+    ".jnlp",
+    // Native library: opening can invoke its entry points (rundll32 association).
+    ".dll",
     ".application",
     ".xbap",
     ".gadget",
@@ -113,6 +117,28 @@ const REFUSED_EXTENSIONS = new Set([
     ".svg",
     ".chm",
 ]);
+
+// Bridge writes to a refused type confirm like config files
+// (fsCapabilities.requiresWriteConfirmation): overwriting an
+// .exe/.lnk/.reg/.service is persistence, whatever the editor
+// buffer holds. Source/document types the editor exists to edit
+// stay prompt-free — openPath refuses them only because their OS
+// association may be an interpreter/browser, not because writing
+// them is unusual.
+const WRITE_CONFIRM_EXEMPT_EXTENSIONS = new Set([
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".html",
+    ".htm",
+    ".xhtml",
+    ".mht",
+    ".mhtml",
+    ".svg",
+]);
+export const WRITE_CONFIRM_EXTENSIONS: ReadonlySet<string> = new Set(
+    [...REFUSED_EXTENSIONS].filter((ext) => !WRITE_CONFIRM_EXEMPT_EXTENSIONS.has(ext))
+);
 
 // Package dirs whose association does more than show a folder (sparsebundle mounts,
 // photoslibrary opens Photos, xcodeproj runs project build behaviour): legitimate to open, but
@@ -236,6 +262,13 @@ function allExtensionsOf(name: string): string[] {
     return normalizeOpenPathName(name)
         .split(":")
         .map((part) => extensionOf(part));
+}
+
+// Write-side twin of the refused check: any ADS side or trailing
+// dot spelling of a write-confirm type counts ("evil.txt:payload.exe",
+// "evil.exe."), judged on the basename alone.
+export function hasWriteConfirmExtension(name: string): boolean {
+    return allExtensionsOf(name).some((ext) => WRITE_CONFIRM_EXTENSIONS.has(ext));
 }
 
 export interface OpenPathTarget {

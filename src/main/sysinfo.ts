@@ -643,14 +643,16 @@ export class SysinfoService {
 
     private computeProcessView(type: string, value: unknown): unknown {
         if (type === "processesCount") return { all: (value as { all: unknown }).all };
+        // Shared list guard: a malformed si result passes through
+        // unchanged for every view, never throws in a transform.
+        const rawList = (value as { list?: unknown }).list;
+        if (!Array.isArray(rawList)) return value;
         if (type === "processes") {
             // Modal renders pid/name/user/cpu/mem/state/started only; si rows also carry command/params/path
             // (full argv, can embed secrets) per process. Drop unused fields; counts ride unchanged.
-            const list = (value as { list?: unknown }).list;
-            if (!Array.isArray(list)) return value;
             return {
                 ...(value as Record<string, unknown>),
-                list: (list as ProcessRow[]).map(({ pid, name, user, cpu, mem, state, started }) => ({
+                list: (rawList as ProcessRow[]).map(({ pid, name, user, cpu, mem, state, started }) => ({
                     pid,
                     name,
                     user,
@@ -662,7 +664,7 @@ export class SysinfoService {
             };
         }
         if (type === "processesTop" || type === "processesAggTop") {
-            let list = [...(value as { list: ProcessRow[] }).list];
+            let list = [...(rawList as ProcessRow[])];
             if (type === "processesAggTop") {
                 list.sort((a, b) => a.pid - b.pid);
                 const byName = new Map<string, ProcessRow>();

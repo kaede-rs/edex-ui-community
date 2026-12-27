@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { invoke } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
@@ -13,12 +14,11 @@ import { DEFAULT_SHORTCUTS } from "../../src/lib/shortcutsPolicy.ts";
 import { registerShortcutsBridge } from "../../src/bridge/shortcuts.ts";
 import { registerShellBridge } from "../../src/bridge/shell.ts";
 import { registerSettingsBridge } from "../../src/bridge/settings.ts";
-import { dispatchInvoke, registerInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
+import { registerInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { acquireInstanceLock } from "../../src/lib/instanceLock.ts";
 import { tmpDir } from "./fsHelpers.mjs";
 import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
 
-const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
 const reject = (message) => {
     throw new Error(message);
 };

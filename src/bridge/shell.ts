@@ -51,7 +51,20 @@ function isTrustedExternalUrl(urlString: string): boolean {
 
 export function registerShellBridge(ctx: BootContext): void {
     const { reject, requireAbsolutePath, fsCaps, confirmInMain } = ctx;
-    const openPathOrError = (resolved: string): string => (ctx.openPath(resolved) ? "" : `Failed to open ${resolved}`);
+    // Cooldown for OS association opens, mirroring openExternal's
+    // in boot: an allowlisted type opens without a dialog, so
+    // renderer script could otherwise flood the OS opener at
+    // invoke rate. Only a successful open starts the cooldown.
+    let lastOpenPathAt = 0;
+    const openPathOrError = (resolved: string): string => {
+        const now = Date.now();
+        if (now - lastOpenPathAt < 1000) {
+            reject("openPath rate-limited: wait a moment and try again");
+        }
+        if (!ctx.openPath(resolved)) return `Failed to open ${resolved}`;
+        lastOpenPathAt = now;
+        return "";
+    };
     registerInvoke("shell", "openExternal", async (urlString) => {
         const url = requireHttpUrl(urlString, reject);
         if (!isTrustedExternalUrl(url)) {

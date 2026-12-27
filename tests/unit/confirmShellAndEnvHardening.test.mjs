@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { invoke } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -20,7 +21,7 @@ import { registerSettingsBridge } from "../../src/bridge/settings.ts";
 import { registerShellBridge } from "../../src/bridge/shell.ts";
 import { registerShortcutsBridge } from "../../src/bridge/shortcuts.ts";
 import { registerMediaFile } from "../../src/main/fileBytesServer.ts";
-import { dispatchInvoke, dispatchSend, registerInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
+import { dispatchSend, registerInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { tmpDir } from "./fsHelpers.mjs";
 import {
     attachKeyboard,
@@ -29,7 +30,6 @@ import {
     resetKeyboardLink,
 } from "../../src/renderer/components/keyboardState.ts";
 
-const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
 const reject = (message) => {
     throw new Error(message);
 };
@@ -446,8 +446,11 @@ test("confirm refusal wiring: reasons reach rejects, embedded values are value-s
         invoke("fs", "writeFile", ["/tmp/a\nb/.bashrc", "x"]),
         /writeFile denied: too many confirmation/
     );
-    // Path newline marked; size line follows (missing file = new).
-    assert.equal(confirms.at(-1).detail, "/tmp/a\u240a\nb/.bashrc\nNew file: 1 bytes");
+    // Path newline marked; size, hash and preview lines follow (missing file = new).
+    assert.match(
+        confirms.at(-1).detail,
+        /^\/tmp\/a\u240a\nb\/.bashrc\nNew file: 1 bytes\nSHA-256 \(new content\): [0-9a-f]{64}\nNew content preview \(first 1 of 1 lines\):\nx$/
+    );
     // grantMount: \r and U+2028 in the mount path are marked too.
     await assert.rejects(invoke("fs", "grantMount", ["/mnt/a\rb\u2028c"]), /grantMount denied: too many confirmation/);
     assert.ok(confirms.at(-1).detail.includes("/mnt/a\u240a\nb\u240a\nc"), confirms.at(-1).detail);

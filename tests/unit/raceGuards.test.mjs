@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { invoke } from "./bridgeHelpers.mjs";
 import { createRequire } from "node:module";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
 const require = createRequire(import.meta.url);
-const { dispatchInvoke, dispatchSend, registerSend, resetRPCRegistry } = require("../../src/main/rpcRegistry.ts");
+const { dispatchSend, registerSend, resetRPCRegistry } = require("../../src/main/rpcRegistry.ts");
 const { registerShellBridge } = require("../../src/bridge/shell.ts");
 const { registerShortcutsBridge } = require("../../src/bridge/shortcuts.ts");
 const { registerWindowBridge } = require("../../src/bridge/window.ts");
@@ -15,7 +16,6 @@ const { sanitizeTerminalEnv } = require("../../src/lib/terminalEnv.ts");
 import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
 import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
 
-const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
 const tmpDir = () => makeTmpDir("edex-race-");
 
 function fakeCtx(overrides = {}) {

@@ -31,6 +31,7 @@ export interface BootSettings {
     pingAddr: string;
     externalIpLookup: boolean;
     geoIpLookup: boolean;
+    updateCheck: boolean;
     maxmindAccountId: string;
     maxmindLicenseKey: string;
     monitor?: number;

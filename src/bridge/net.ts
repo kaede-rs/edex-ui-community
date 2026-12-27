@@ -38,6 +38,38 @@ export function createExternalIpLookup(
     };
 }
 
+// Ping cache/cooldown, same shape as the external-IP lookup:
+// success cached 1s (a renderer burst shares one socket and the
+// latency shown is at most 1s stale), failure cools down 5s so a
+// dead target is not re-probed at invoke rate. Keyed by
+// target+port+local address, capped like the IP cache.
+const PING_CACHE_TTL_MS = 1000;
+const PING_FAILURE_COOLDOWN_MS = 5000;
+const PING_CACHE_MAX = 16;
+
+export function createPingLookup(
+    pingOnce: (target: string, port: number, localAddress: string) => Promise<number>,
+    now: () => number = Date.now
+): (target: string, port: number, localAddress: string) => Promise<number> {
+    const byKey = new Map<string, () => Promise<number>>();
+    return (target, port, localAddress) => {
+        const key = `${target}:${port}:${localAddress}`;
+        let cached = byKey.get(key);
+        if (!cached) {
+            if (byKey.size >= PING_CACHE_MAX) {
+                byKey.delete(byKey.keys().next().value as string);
+            }
+            cached = createCachedCall(() => pingOnce(target, port, localAddress), {
+                successTtlMs: PING_CACHE_TTL_MS,
+                failureCooldownMs: PING_FAILURE_COOLDOWN_MS,
+                now,
+            });
+            byKey.set(key, cached);
+        }
+        return cached();
+    };
+}
+
 export function registerNetBridge(ctx: BootContext): void {
     const { readSettingsSync, reject } = ctx;
     // net: mirrors Netstat — myexternalip.com request + TCP ping, 1900ms timeout. localAddress must
@@ -79,15 +111,7 @@ export function registerNetBridge(ctx: BootContext): void {
         // effect immediately instead of after the TTL.
         return lookupExternalIp(requireLocalAddress(localAddress));
     });
-    registerInvoke("net", "ping", async (target, port, localAddress) => {
-        const configured = readSettingsSync().pingAddr || "1.1.1.1";
-        if (target !== configured && target !== "1.1.1.1") {
-            reject("ping target must be the configured pingAddr");
-        }
-        if (port !== 80) reject("ping port must be 80");
-        const local = requireLocalAddress(localAddress);
-        const pingTarget = target as string;
-        const pingPort = port as number;
+    const pingCached = createPingLookup((pingTarget, pingPort, local) => {
         const family = net.isIP(pingTarget) || net.isIP(local);
         return new Promise<number>((resolve, rejectPromise) => {
             const s = new net.Socket();
@@ -106,5 +130,16 @@ export function registerNetBridge(ctx: BootContext): void {
                 rejectPromise(new Error("Socket timeout"));
             });
         });
+    });
+    registerInvoke("net", "ping", async (target, port, localAddress) => {
+        const configured = readSettingsSync().pingAddr || "1.1.1.1";
+        if (target !== configured && target !== "1.1.1.1") {
+            reject("ping target must be the configured pingAddr");
+        }
+        if (port !== 80) reject("ping port must be 80");
+        // Settings/interface checks run before the cache, like
+        // getExternalIp, so a pingAddr change applies immediately.
+        const local = requireLocalAddress(localAddress);
+        return pingCached(target as string, port as number, local);
     });
 }

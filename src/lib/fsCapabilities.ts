@@ -17,6 +17,7 @@ import {
     WRITE_CONFIRM_FILES,
     WRITE_CONFIRM_SUFFIXES,
 } from "./fsSensitivePaths.js";
+import { hasWriteConfirmExtension } from "./openPathPolicy.js";
 import { FS_ENTRY_KIND } from "../shared/rpcSchema.js";
 
 // Injection points: only the fs/path surface used here, so tests
@@ -705,9 +706,10 @@ export class FsCapabilities {
             // recording's, matched by dirReal) and false returns,
             // so listDir refuses instead of showing a listing
             // whose names now point into another dir.
-            if (this._real(dir) !== ctx.dirReal) {
+            if (!this._sameReal(this._real(dir), ctx.dirReal)) {
                 for (const key of [...(this.listedByDir.get(ctx.dirReal) ?? [])]) {
-                    if (this.listedEntries.get(key)?.dirReal === ctx.dirReal) this._deleteListed(key);
+                    const listed = this.listedEntries.get(key);
+                    if (listed && this._sameReal(listed.dirReal, ctx.dirReal)) this._deleteListed(key);
                 }
                 return false;
             }
@@ -1062,14 +1064,12 @@ export class FsCapabilities {
             // else inside a root) resolves elsewhere and is denied,
             // even though the spelled path never changed.
             const target = this._realOrParent(file);
-            const targetKey = this.caseInsensitivePaths ? target.toLowerCase() : target;
-            const recordedKey = this.caseInsensitivePaths ? recorded.realPath.toLowerCase() : recorded.realPath;
-            return targetKey === recordedKey && this._withinRoots(target);
+            return this._sameReal(target, recorded.realPath) && this._withinRoots(target);
         }
         // Still exists: must resolve to the same target that was
         // read, and be the same inode (a replaced file at the
         // same path is a different file than the one displayed).
-        if (this._real(file) !== recorded.realPath) return false;
+        if (!this._sameReal(this._real(file), recorded.realPath)) return false;
         return this.matchesRecordedIdentity(file, stat);
     }
 
@@ -1172,6 +1172,10 @@ export class FsCapabilities {
                 base === "cmakelists.txt" ||
                 WRITE_CONFIRM_FILES.has(base) ||
                 WRITE_CONFIRM_SUFFIXES.some((suffix) => base.endsWith(suffix)) ||
+                // Executable/installer/shortcut/config-apply types
+                // (the openPath refused set, shared): overwriting
+                // one is persistence even from a text buffer.
+                hasWriteConfirmExtension(base) ||
                 // Shell scripts and *.config.* (vite/webpack/eslint
                 // configs execute at build/tool start) confirm like
                 // build files; ordinary source (.ts/.py/.js) does not.

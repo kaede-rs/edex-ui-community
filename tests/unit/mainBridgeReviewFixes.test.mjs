@@ -5,6 +5,7 @@
 // retry, and the instance-lock sleep/wake heartbeat probe.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { invoke } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { planUserDataMigration, migrateUserData } from "../../src/lib/migrateUserData.ts";
@@ -16,10 +17,9 @@ import { isPublicIp } from "../../src/lib/ipAddress.ts";
 import { isDeniedSettingsEnvKey } from "../../src/lib/settingsNormalize.ts";
 import { writeFileAtomic, writeFileAtomicSync } from "../../src/lib/atomicWrite.ts";
 import { acquireInstanceLock } from "../../src/lib/instanceLock.ts";
-import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
+import { resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { tmpDir, trySymlink } from "./fsHelpers.mjs";
 
-const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
 const reject = (message) => {
     throw new Error(message);
 };

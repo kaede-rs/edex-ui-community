@@ -27,8 +27,13 @@ export function pollWhileVisible(fn: () => void, ms: number): PollHandle {
         if (document.hidden) {
             stop();
         } else {
-            fn();
-            start();
+            // A throwing fn must not leave the interval stopped:
+            // restart in finally, the throw still propagates.
+            try {
+                fn();
+            } finally {
+                start();
+            }
         }
     };
     document.addEventListener("visibilitychange", onVisibilityChange);

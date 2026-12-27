@@ -1,14 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { settingsError } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { FsCapabilities, displayOnlyEntries } from "../../src/lib/fsCapabilities.ts";
-import { safeParseSettings } from "../../src/lib/settingsSchema.ts";
 
-function settingsError(input) {
-    const result = safeParseSettings(input);
-    return result.success ? null : result.issues[0].message;
-}
 import { settingsChangeConfirmation, shellShortcutsConfirmationDetail } from "../../src/lib/confirmPolicy.ts";
 import { quoteShellArg } from "../../src/lib/shellQuote.ts";
 import { sanitizePasteText } from "../../src/lib/pasteSanitize.ts";

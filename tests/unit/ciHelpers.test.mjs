@@ -8,12 +8,14 @@ import { execFileSync } from "node:child_process";
 // .github/scripts/ci-helpers.sh: candidate discovery extracted from
 // ci.yml. Fallback picks must warn with the real name; bun/helper
 // binaries must never be picked. The bash-helper tests are POSIX
-// only (/bin/bash, exec bits, sudo stub); the CI config pins at the
-// bottom are plain string asserts and run on win32 too.
+// only (/bin/bash, exec bits, sudo stub); on win32 the CI legs
+// themselves exercise these helpers for real, which substitutes
+// for the fixture tests. The CI config pins at the bottom are
+// plain string asserts and run on win32 too.
 const root = path.join(import.meta.dirname, "..", "..");
 const helpers = path.join(root, ".github", "scripts", "ci-helpers.sh");
 const posixOnly = {
-    skip: process.platform === "win32" ? "win32: ci-helpers.sh needs /bin/bash + POSIX exec bits" : false,
+    skip: process.platform === "win32" ? "win32: ci-helpers.sh needs /bin/bash + POSIX exec bits; CI実走で代替" : false,
 };
 
 function run(script, env = {}) {
@@ -67,6 +69,35 @@ test("find_app_binary prefers app-named executable, warns on fallback, any skips
     assert.match(anyFallback, new RegExp(`PICK:${bare}/other`));
     const noPick = run(`find_app_binary ${JSON.stringify(bare)} MyApp "pre " " post"; echo "PICK:$FOUND_CANDIDATE"`);
     assert.match(noPick, /PICK:\s*$/m);
+});
+
+test("find_dev_launcher prefers launcher, falls back with warning, never bun/helper", posixOnly, () => {
+    const log = path.join(os.tmpdir(), `ci-helpers-launcher-${process.pid}.log`);
+    fs.writeFileSync(log, "");
+    const pick = (dir) =>
+        run(`find_dev_launcher ${JSON.stringify(dir)} ${JSON.stringify(log)}; echo "PICK:$FOUND_CANDIDATE"`);
+
+    const plain = fixture({ "x/bin/launcher": 0o755, "x/bin/bun": 0o755 });
+    assert.match(pick(plain), /PICK:.*\/launcher\n/);
+    assert.equal(fs.readFileSync(log, "utf8"), "", "preferred pick warns nothing");
+
+    const app = fixture({
+        "x.app/Contents/MacOS/bun": 0o755,
+        "x.app/Contents/MacOS/helper": 0o755,
+        "x.app/Contents/MacOS/eDEX-UI": 0o755,
+    });
+    assert.match(pick(app), /PICK:.*eDEX-UI\n/);
+    assert.match(
+        fs.readFileSync(log, "utf8"),
+        /::warning::launcher fallback \(\.app Contents\/MacOS, app-named\/eDEX\): .*eDEX-UI/
+    );
+
+    const win = fixture({ "x/bin/bun.exe": 0o644, "x/bin/app-helper.exe": 0o644, "x/bin/other.exe": 0o644 });
+    assert.match(pick(win), /PICK:.*other\.exe\n/);
+    assert.match(fs.readFileSync(log, "utf8"), /first non-bun\/non-helper exe under bin\//);
+
+    const none = fixture({ "x/bin/bun.exe": 0o644, "x/bin/app-helper.exe": 0o644 });
+    assert.match(pick(none), /PICK:\s*$/m);
 });
 
 test("expand_archive_zip fails closed with caller error + diagnostics when tools are missing", posixOnly, () => {

@@ -15,6 +15,7 @@ export interface ConfirmSettings {
     pingAddr?: unknown;
     geoIpLookup?: unknown;
     externalIpLookup?: unknown;
+    updateCheck?: unknown;
     port?: unknown;
     maxmindAccountId?: unknown;
     maxmindLicenseKey?: unknown;
@@ -124,7 +125,7 @@ function envKeyDiff(currentEnv: Record<string, unknown>, nextEnv: Record<string,
     const removed: string[] = [];
     for (const key of Object.keys(nextEnv).sort()) {
         const shownKey = sanitizeConfirmText(key);
-        if (!(key in currentEnv)) added.push(`${shownKey}=${displayEnvValue(key, nextEnv[key])}`);
+        if (!Object.hasOwn(currentEnv, key)) added.push(`${shownKey}=${displayEnvValue(key, nextEnv[key])}`);
         else if (currentEnv[key] !== nextEnv[key]) {
             changed.push(
                 `${shownKey}: ${displayEnvValue(key, currentEnv[key])} -> ${displayEnvValue(key, nextEnv[key])}`
@@ -132,7 +133,8 @@ function envKeyDiff(currentEnv: Record<string, unknown>, nextEnv: Record<string,
         }
     }
     for (const key of Object.keys(currentEnv).sort()) {
-        if (!(key in nextEnv)) removed.push(`${sanitizeConfirmText(key)}=${displayEnvValue(key, currentEnv[key])}`);
+        if (!Object.hasOwn(nextEnv, key))
+            removed.push(`${sanitizeConfirmText(key)}=${displayEnvValue(key, currentEnv[key])}`);
     }
     const parts: string[] = [];
     for (const [label, entries] of [
@@ -188,15 +190,18 @@ export function settingsChangeConfirmation(current: unknown, next: unknown): { r
         changes.push("geoIpLookup");
         lines.push(`geoIpLookup: ${geoBefore} -> ${geoAfter}`);
     }
-    // External-IP lookup phones home at boot: enabling it (incl.
-    // omitting a stored false, which resets to the true default)
-    // prompts like GeoIP; disabling never does.
-    // No baseline: true is the boot default, not an enabling.
-    const extBefore = baseline ? baseline.externalIpLookup !== false : true;
-    const extAfter = nextSettings.externalIpLookup === undefined ? true : nextSettings.externalIpLookup === true;
-    if (extAfter && !extBefore) {
-        changes.push("externalIpLookup");
-        lines.push(`externalIpLookup: ${baseline ? extBefore : "(unset)"} -> true`);
+    // Phone-home toggles defaulting true (external-IP lookup,
+    // update check): enabling one (incl. omitting a stored false,
+    // which resets to the true default) prompts like GeoIP;
+    // disabling never does. No baseline: true is the boot
+    // default, not an enabling.
+    for (const key of ["externalIpLookup", "updateCheck"] as const) {
+        const before = baseline ? baseline[key] !== false : true;
+        const after = nextSettings[key] === undefined ? true : nextSettings[key] === true;
+        if (after && !before) {
+            changes.push(key);
+            lines.push(`${key}: ${baseline ? before : "(unset)"} -> true`);
+        }
     }
     // Port picks the terminal server's listen socket next launch.
     const portBefore = typeof baseline?.port === "number" ? baseline.port : 3000;

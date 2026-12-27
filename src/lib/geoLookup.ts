@@ -70,7 +70,13 @@ export function createGeoLookup(loadReader: (settings?: GeoLookupSettings) => Pr
         } catch {
             return null;
         }
-        return reader.get(ip);
+        try {
+            return reader.get(ip);
+        } catch {
+            // A corrupt record/DB must not break the never-rejects
+            // contract callers rely on (header note).
+            return null;
+        }
     }
 
     // Ready means settled: loaded, or failed for this run. Polling readiness starts the one load

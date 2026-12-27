@@ -155,12 +155,9 @@ test("boot: broken settings fall through to normalization instead of returning r
 });
 
 test("boot: resolveExecutable rejects directories", () => {
-    const boot = source("src/main/boot.ts");
-    const fn = boot.slice(
-        boot.indexOf("function resolveExecutable"),
-        boot.indexOf("async function validateSettingsSemantics")
-    );
+    const fn = source("src/lib/resolveExecutable.ts");
     assert.match(fn, /isFile\(\)/);
+    assert.match(source("src/main/boot.ts"), /from "..\/lib\/resolveExecutable\.js"/);
 });
 
 test("boot: version history never overwrites a corrupt file and logs write failures", () => {
