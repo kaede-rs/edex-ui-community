@@ -8,7 +8,8 @@ import { sanitizeTerminalEnv } from "../lib/terminalEnv.js";
 import { generateTerminalToken, isAuthorizedTerminalClient } from "../lib/terminalAuth.js";
 import { shellBasename } from "../lib/shellQuote.js";
 
-// Minimal Bun surface used here; the repo has no @types/bun yet.
+// Minimal Bun surface used here (Bun.Terminal spawn options are
+// not in the bundled types).
 interface BunTerminal {
     write(data: string): void;
     resize(cols: number, rows: number): void;
@@ -27,6 +28,7 @@ interface BunSocket {
     readonly bufferedAmount?: number;
 }
 interface BunServer {
+    readonly port?: number;
     stop(closeActiveConnections?: boolean): void;
     requestIP(req: Request): { address: string } | null;
     upgrade(req: Request, opts: { headers: Record<string, string> }): boolean;
@@ -220,6 +222,7 @@ class TextChunks {
         return taken.join("");
     }
 
+    // Non-destructive join; tests assert buffer contents via String().
     toString(): string {
         return this.parts.length === 1 ? (this.parts[0] as string) : this.parts.join("");
     }
@@ -277,6 +280,18 @@ class TextChunks {
 export function lsofPath(exists: (path: string) => boolean = existsSync): string {
     return exists("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "lsof";
 }
+
+// Same reasoning for ps: stock locations first (/usr/bin on Linux,
+// /bin on macOS), PATH lookup only when neither exists.
+export function psPath(exists: (path: string) => boolean = existsSync): string {
+    if (exists("/usr/bin/ps")) return "/usr/bin/ps";
+    if (exists("/bin/ps")) return "/bin/ps";
+    return "ps";
+}
+
+// lsof/ps normally answer in milliseconds; a hung probe must die
+// instead of stacking behind the 2s tick gate.
+const PROBE_TIMEOUT_MS = 5000;
 
 // Login flag per shell: dash/sh/ash/mksh reject --login (exit 2) and take -l; bash/zsh/fish/ksh/
 // yash/xonsh accept --login; tcsh/csh/PowerShell/cmd/elvish/unknown get none (non-login works,
@@ -367,6 +382,8 @@ export class TerminalServer {
     private _nextTickUpdateProcess = false;
     private _lastCwdProbe = 0;
     private _lastProcessProbe = 0;
+    private _cwdProbeInFlight = false;
+    private _processProbeInFlight = false;
     private _processProbeWanted = true;
     private _unregisterTick: () => void;
     private _opts: TerminalServerOptions;
@@ -390,7 +407,9 @@ export class TerminalServer {
             this._disableCWDtracking = true;
             this._processProbeWanted = false;
         }
-        this.port = opts.port || 3000;
+        // port 0 = ephemeral (tests); the bound port replaces it
+        // after Bun.serve below. Undefined keeps the 3000 default.
+        this.port = opts.port ?? 3000;
         this.token = generateTerminalToken();
 
         const rawEnv: Record<string, string> = {};
@@ -460,8 +479,7 @@ export class TerminalServer {
                             if (Number.isInteger(acked) && acked > 0) this._onAck(acked);
                             return;
                         }
-                        // Writing user input to the pty is the terminal's purpose; socket is token-authenticated and
-                        // loopback-only.
+                        // Socket is token-authenticated and loopback-only.
                         // codeql[js/code-injection]
                         this.write(text);
                     },
@@ -477,6 +495,7 @@ export class TerminalServer {
                     },
                 },
             });
+            if (this._server.port !== undefined) this.port = this._server.port;
             resolveListening();
         } catch (err) {
             console.error(`Terminal websocket error on port ${this.port}:`, (err as Error).message);
@@ -539,7 +558,6 @@ export class TerminalServer {
         if (this._client) this.onopened(proc.pid);
     }
 
-    // Bridge reads tty._cwd for extra-tab spawn cwd.
     get tty(): { pid: number; _cwd: string | undefined; _process: string | undefined } {
         return { pid: this.pid, _cwd: this._cwd, _process: this._process };
     }
@@ -612,8 +630,6 @@ export class TerminalServer {
         }
     }
 
-    // Renderer -> terminal messages, formerly ipc
-    // "terminal_channel-<port>" with sender capture.
     handleRendererMessage(args: unknown[]): void {
         switch (args[0]) {
             case "Renderer startup":
@@ -794,17 +810,22 @@ export class TerminalServer {
     }
 
     private _tick(): void {
-        // cwd/process probes spawn lsof/ps; run each at most
-        // every 2s and only after terminal data.
+        // cwd/process probes spawn lsof/ps; run each at most every 2s, only after terminal data,
+        // and never overlapping: the 2s gate is start-based, so a probe slower than that used to
+        // stack a second lsof/ps behind the first. Results landing after close() are dropped:
+        // onCwdChange grants FS roots and onPush targets a dead tab.
         if (
             this._nextTickUpdateTtyCWD &&
             this._disableCWDtracking === false &&
+            !this._cwdProbeInFlight &&
             Date.now() - this._lastCwdProbe >= 2000
         ) {
             this._nextTickUpdateTtyCWD = false;
             this._lastCwdProbe = Date.now();
+            this._cwdProbeInFlight = true;
             this._getTtyCWD()
                 .then((cwd) => {
+                    if (this._tornDown) return;
                     if (this._cwd === cwd) return;
                     this._cwd = cwd;
                     this._processProbeWanted = true;
@@ -812,13 +833,15 @@ export class TerminalServer {
                     if (this._rendererReady) this._opts.onPush("New cwd", cwd);
                 })
                 .catch((e) => {
-                    if (!this._tornDown) {
-                        console.log("Error while tracking TTY working directory: ", e);
-                        this._disableCWDtracking = true;
-                        if (this._rendererReady) {
-                            this._opts.onPush("Fallback cwd", terminalSpawnCwd(this._opts.cwd, this._platform));
-                        }
+                    if (this._tornDown) return;
+                    console.log("Error while tracking TTY working directory: ", e);
+                    this._disableCWDtracking = true;
+                    if (this._rendererReady) {
+                        this._opts.onPush("Fallback cwd", terminalSpawnCwd(this._opts.cwd, this._platform));
                     }
+                })
+                .finally(() => {
+                    this._cwdProbeInFlight = false;
                 });
         }
 
@@ -826,23 +849,28 @@ export class TerminalServer {
             (this._platform === "linux" || this._platform === "darwin") &&
             this._rendererReady &&
             this._nextTickUpdateProcess &&
+            !this._processProbeInFlight &&
             (this._processProbeWanted || Date.now() - this._lastProcessProbe >= 10000) &&
             Date.now() - this._lastProcessProbe >= 2000
         ) {
             this._nextTickUpdateProcess = false;
             this._processProbeWanted = false;
             this._lastProcessProbe = Date.now();
+            this._processProbeInFlight = true;
             this._getTtyProcess()
                 .then((proc) => {
+                    if (this._tornDown) return;
                     if (this._process === proc) return;
                     this._process = proc;
                     if (this._rendererReady) this._opts.onPush("New process", proc);
                 })
                 .catch((e) => {
-                    if (!this._tornDown) {
-                        console.log("Error while retrieving TTY subprocess: ", e);
-                        if (this._rendererReady) this._opts.onPush("New process", "");
-                    }
+                    if (this._tornDown) return;
+                    console.log("Error while retrieving TTY subprocess: ", e);
+                    if (this._rendererReady) this._opts.onPush("New process", "");
+                })
+                .finally(() => {
+                    this._processProbeInFlight = false;
                 });
         }
     }
@@ -862,6 +890,7 @@ export class TerminalServer {
                     execFile(
                         lsofPath(),
                         ["-a", "-d", "cwd", "-p", String(this.pid), "-Fn"],
+                        { timeout: PROBE_TIMEOUT_MS },
                         (e: Error | null, stdout: string) => {
                             if (e !== null) {
                                 reject(e);
@@ -896,7 +925,7 @@ export class TerminalServer {
                     // than blanking the process display. Only a
                     // fallback failure rejects, as before.
                     const run = (args: string[], fallback: boolean): void => {
-                        execFile("ps", args, (e: Error | null, stdout: string) => {
+                        execFile(psPath(), args, { timeout: PROBE_TIMEOUT_MS }, (e: Error | null, stdout: string) => {
                             const lines =
                                 e === null
                                     ? stdout
@@ -906,7 +935,7 @@ export class TerminalServer {
                                     : [];
                             if (lines.length) {
                                 resolve(lines[lines.length - 1] as string);
-                            } else if (!fallback) {
+                            } else if (!fallback && !this._tornDown) {
                                 run(["-o", "comm=", "-p", String(this.pid)], true);
                             } else if (e !== null) {
                                 reject(e);

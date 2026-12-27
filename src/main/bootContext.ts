@@ -94,9 +94,6 @@ export interface BootPaths {
     innerFontsDir: string;
 }
 
-// What terminal startup needs once boot has resolved it. The
-// terminal/sysinfo modules consume this; boot does not implement
-// them.
 export interface TerminalBootInfo {
     shell: string;
     shellArgs: string[];
@@ -113,13 +110,10 @@ export interface TerminalBootInfo {
 }
 
 export interface BootHooks {
-    // Start the Bun.Terminal-backed terminal server(s) and
-    // register terminal spawn handlers. Must call
-    // ctx.setActualTerminalPort with the bound port.
+    // Must call ctx.setActualTerminalPort with the bound port.
     startTerminal: (ctx: BootContext, info: TerminalBootInfo) => Promise<void>;
-    // Start the sysinfo controller (Bun Worker)
-    // and register sysinfo handlers. Called synchronously after
-    // window creation, before the page can subscribe.
+    // Called synchronously after window creation, before the
+    // page can subscribe.
     startSysinfo: (ctx: BootContext) => void;
     // Teardown on quit/crash: close terminals, stop workers,
     // unregister shortcuts. Must be idempotent.
@@ -138,16 +132,15 @@ export interface BootContext {
     readonly resolvedShell: string | null;
     setResolvedShell: (shell: string) => void;
     isPackaged: boolean;
-    // CLI flags that override settings for this run.
     flags: { nointro: boolean; nocursor: boolean };
     paths: BootPaths;
     // Asset mirror completion; theme/keyboard handlers await it.
     mirrorReady: Promise<void>;
     // Lazy file-icons.json loader (3.1MB, not loaded at boot).
     loadFileIcons: () => Record<string, unknown>;
-    // Icon matcher; set by loadFileIcons() before any caller reads
-    // it (matchIcons loads first).
-    readonly matchIcon: (name: string) => unknown;
+    // Icon matcher once loaded (warm-up or first matchIcons call);
+    // null until then, callers load it themselves on null.
+    readonly matchIcon: ((name: string) => unknown) | null;
     // Null until the window exists; handlers register before that.
     readonly win: WindowAdapter | null;
     getWin: () => WindowAdapter;

@@ -55,8 +55,13 @@ let token = "";
 let fontsDir = "";
 
 function tokenMatches(candidate: string | null): boolean {
-    if (!candidate || candidate.length !== token.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(candidate), Buffer.from(token));
+    if (!candidate) return false;
+    // Byte length, not char length: a multibyte candidate with the
+    // token's char count made timingSafeEqual throw instead of 404.
+    const candidateBytes = Buffer.from(candidate);
+    const tokenBytes = Buffer.from(token);
+    if (candidateBytes.length !== tokenBytes.length) return false;
+    return crypto.timingSafeEqual(candidateBytes, tokenBytes);
 }
 
 // CORS for the app page only: reflect a views:// Origin, omit otherwise (media no-cors and the

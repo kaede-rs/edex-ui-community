@@ -105,8 +105,6 @@ function bootTiming(label: string, atMs?: number): void {
     log.info(`Boot timing: ${label} at +${Math.round(ms)}ms`);
 }
 
-// --- paths -------------------------------------------------------
-
 function resolvePaths(): BootPaths {
     const userDataDir = Utils.paths.userData;
     // Packaged main bundle: Resources/app/bun/index.js, assets at
@@ -129,8 +127,8 @@ function resolvePaths(): BootPaths {
     };
 }
 
-// Global shortcuts, exported for the bridge. Electrobun refuses duplicate accelerators;
-// re-registration (on window focus) replaces the callback instead of failing.
+// Electrobun refuses duplicate accelerators; re-registration
+// (on window focus) replaces the callback instead of failing.
 export function registerGlobalShortcut(accelerator: string, callback: () => void): boolean {
     if (GlobalShortcut.isRegistered(accelerator)) GlobalShortcut.unregister(accelerator);
     return GlobalShortcut.register(accelerator, callback);
@@ -139,8 +137,6 @@ export function registerGlobalShortcut(accelerator: string, callback: () => void
 export function unregisterAllGlobalShortcuts(): void {
     GlobalShortcut.unregisterAll();
 }
-
-// --- displays -------------------------------------------------------
 
 function toDisplayInfo(display: {
     id: number;
@@ -168,28 +164,30 @@ export function getPrimaryDisplay(): DisplayInfo {
     return toDisplayInfo(Screen.getPrimaryDisplay());
 }
 
-// --- settings -------------------------------------------------------
-
 // Load settings.json without hanging startup: missing/broken/non-object falls back to defaults
 // with a warning (broken file untouched), invalid values fall back per-field, env/shellArgs
 // normalized (denylist in settingsNormalize).
 function loadSettings(settingsFile: string): BootSettings {
     const defaults = defaultSettings();
-    let parsed: unknown;
+    let parsed: unknown = null;
+    let readOk = true;
     try {
         parsed = readJsonFile(settingsFile);
     } catch (err) {
+        readOk = false;
         log.warn(
             `Could not read settings file (${err instanceof Error ? err.message : String(err)}); using default settings.`
         );
-        return defaults as unknown as BootSettings;
     }
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    if (readOk && (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))) {
         log.warn("Settings file is not a JSON object; using default settings.");
-        return defaults as unknown as BootSettings;
+        parsed = null;
     }
+    // Broken/missing file falls through with defaults only: raw
+    // defaults carry shellArgs as a string and no env record, and
+    // returning them unnormalized crashed shell resolution later.
     const settings = { ...defaults } as unknown as BootSettings;
-    for (const [key, value] of Object.entries(parsed)) {
+    for (const [key, value] of Object.entries((parsed as Record<string, unknown> | null) ?? {})) {
         if (!Object.hasOwn(settingSchemas, key)) {
             log.warn(`Ignoring invalid setting ${sanitizeForLog(key)}: unknown settings key`);
             continue;
@@ -218,16 +216,17 @@ function loadSettings(settingsFile: string): BootSettings {
 
 function resolveExecutable(name: string): string | null {
     // Bun.which covers PATH lookup; absolute/relative paths with a
-    // separator are checked directly.
-    if (name.includes("/") || name.includes(path.sep)) {
-        try {
-            fs.accessSync(name, fs.constants.X_OK);
-            return name;
-        } catch {
-            return null;
-        }
+    // separator are checked directly. X_OK alone passes for a
+    // directory (search permission), so require a regular file:
+    // a directory "shell" otherwise reaches spawn and kills boot.
+    const candidate = name.includes("/") || name.includes(path.sep) ? name : Bun.which(name);
+    if (!candidate) return null;
+    try {
+        fs.accessSync(candidate, fs.constants.X_OK);
+        return fs.statSync(candidate).isFile() ? candidate : null;
+    } catch {
+        return null;
     }
-    return Bun.which(name);
 }
 
 // Semantic settings checks that need the filesystem: shell must
@@ -259,8 +258,6 @@ async function validateSettingsSemantics(settings: unknown): Promise<void> {
         }
     }
 }
-
-// --- boot -----------------------------------------------------------
 
 export interface BootOptions {
     hooks: BootHooks;
@@ -302,16 +299,12 @@ function migrateAndSeedUserData(paths: BootPaths): void {
 function createFsCaps(paths: BootPaths): FsCapabilities {
     // FS capabilities: seed roots are only userData themes/keyboards/fonts; cwd grants come later.
     // Main-owned config protected/sealed from the FS bridge exactly as under Electron.
-    const fsCaps = new FsCapabilities({
+    return new FsCapabilities({
         seedRoots: [paths.themesDir, paths.kblayoutsDir, paths.fontsDir],
         protectedFiles: [paths.settingsFile, paths.shortcutsFile],
         sealedFiles: [paths.lastWindowStateFile, paths.versionsLogFile],
         protectedDirs: [paths.themesDir, paths.kblayoutsDir, paths.fontsDir],
     });
-    fsCaps.protectFile(paths.settingsFile);
-    fsCaps.protectFile(paths.shortcutsFile);
-    fsCaps.sealFile(paths.lastWindowStateFile);
-    return fsCaps;
 }
 
 function createAssetMirror(paths: BootPaths): { mirrorReady: Promise<void>; startAssetMirror: () => void } {
@@ -480,6 +473,11 @@ interface BootContextDeps {
 
 function buildBootContext(deps: BootContextDeps): BootContext {
     const { flags, paths, mirrorReady, icons, state, fsCaps, confirmInMain, quit, relaunch } = deps;
+    // Cooldown for OS browser opens: the trusted update URL skips
+    // the bridge confirmation, so renderer script could otherwise
+    // flood browser tabs at invoke rate. One open per second is
+    // far above any human click cadence.
+    let lastOpenExternalAt = 0;
     const reject = (message: string): never => {
         log.warn(`Bridge validation: ${message}`);
         throw new Error(message);
@@ -500,7 +498,7 @@ function buildBootContext(deps: BootContextDeps): BootContext {
         mirrorReady,
         loadFileIcons: icons.loadFileIcons,
         get matchIcon() {
-            return icons.matchIcon as (name: string) => unknown;
+            return icons.matchIcon;
         },
         get win() {
             return state.win;
@@ -540,17 +538,36 @@ function buildBootContext(deps: BootContextDeps): BootContext {
         getPrimaryDisplay,
         registerGlobalShortcut,
         unregisterAllGlobalShortcuts,
-        openExternal: (url) => Utils.openExternal(url),
+        openExternal: (url) => {
+            const now = Date.now();
+            if (now - lastOpenExternalAt < 1000) return false;
+            lastOpenExternalAt = now;
+            return Utils.openExternal(url);
+        },
         openPath: (target) => Utils.openPath(target),
         quit,
         relaunch,
     };
 }
 
+// Error dialog bounded at 5s: a wedged native layer (plausible
+// post-crash, or the reason init failed) must not block teardown
+// and lock release forever.
+async function showMessageBoxWithTimeout(title: string, message: string): Promise<void> {
+    const dialog = Utils.showMessageBox({
+        type: "error",
+        title,
+        message,
+        buttons: ["OK"],
+        defaultId: 0,
+        cancelId: 0,
+    }).catch(() => {});
+    const timeout = new Promise<void>((resolve) => setTimeout(resolve, 5000).unref());
+    await Promise.race([dialog, timeout]);
+}
+
 function installFatalHandlers(shutdown: () => void, lock: InstanceLock): void {
-    // Crash path: log, tell user, tear down, exit — exactly once, never a black window with dead
-    // main. Dialog races a 5s timeout: a wedged native layer (plausible post-crash) still exits
-    // and releases the instance lock.
+    // Crash path: log, tell user, tear down, exit — exactly once, never a black window with dead main.
     let uncaughtHandled = false;
     const fatalExit = (err: unknown): void => {
         if (uncaughtHandled) {
@@ -559,16 +576,10 @@ function installFatalHandlers(shutdown: () => void, lock: InstanceLock): void {
         }
         uncaughtHandled = true;
         log.fatal(err);
-        const dialog = Utils.showMessageBox({
-            type: "error",
-            title: "eDEX-UI Community crashed",
-            message: err instanceof Error ? err.message : "Cannot retrieve error message.",
-            buttons: ["OK"],
-            defaultId: 0,
-            cancelId: 0,
-        }).catch(() => {});
-        const timeout = new Promise<void>((resolve) => setTimeout(resolve, 5000).unref());
-        void Promise.race([dialog, timeout]).finally(() => {
+        void showMessageBoxWithTimeout(
+            "eDEX-UI Community crashed",
+            err instanceof Error ? err.message : "Cannot retrieve error message."
+        ).finally(() => {
             shutdown();
             process.exit(1);
         });
@@ -657,14 +668,10 @@ export async function boot(options: BootOptions): Promise<BootContext> {
         });
     } catch (err) {
         log.fatal(err);
-        await Utils.showMessageBox({
-            type: "error",
-            title: "eDEX-UI Community failed to start",
-            message: err instanceof Error ? err.message : String(err),
-            buttons: ["OK"],
-            defaultId: 0,
-            cancelId: 0,
-        }).catch(() => {});
+        await showMessageBoxWithTimeout(
+            "eDEX-UI Community failed to start",
+            err instanceof Error ? err.message : String(err)
+        );
         shutdown();
         process.exit(1);
     }
@@ -809,7 +816,6 @@ async function startTerminal(
         onFrontendConnected: () => {
             log.success("Connected to frontend!");
             bootTiming("terminal connected");
-            bootTiming("terminal usable");
         },
         onFrontendDisconnected: () => {
             log.error("Lost connection to frontend");
@@ -854,23 +860,40 @@ function recordVersionHistory(ctx: BootContext): void {
     const versionHistoryPath = ctx.paths.versionsLogFile;
     fs.promises
         .readFile(versionHistoryPath, "utf-8")
-        .then((raw) => {
-            const parsed: unknown = JSON.parse(raw);
-            return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-                ? (parsed as Record<string, { firstSeen: number; lastSeen: number }>)
-                : {};
-        })
-        .catch(() => ({}) as Record<string, { firstSeen: number; lastSeen: number }>)
+        .then(
+            (raw) => {
+                const parsed: unknown = JSON.parse(raw);
+                if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+                    throw new Error("versions log is not a JSON object");
+                }
+                return parsed as Record<string, { firstSeen: number; lastSeen: number }>;
+            },
+            (err: NodeJS.ErrnoException) => {
+                // Missing file is a fresh install; any other read
+                // failure must not fall through to overwriting it.
+                if (err.code === "ENOENT") return {} as Record<string, { firstSeen: number; lastSeen: number }>;
+                throw err;
+            }
+        )
         .then((versionHistory) => {
             const entry = versionHistory[ctx.version];
-            if (!entry || typeof entry !== "object") {
+            if (
+                !entry ||
+                typeof entry !== "object" ||
+                typeof entry.firstSeen !== "number" ||
+                typeof entry.lastSeen !== "number"
+            ) {
                 versionHistory[ctx.version] = { firstSeen: Date.now(), lastSeen: Date.now() };
             } else {
                 entry.lastSeen = Date.now();
             }
             return writeFileAtomic(versionHistoryPath, JSON.stringify(versionHistory, null, 2));
         })
-        .catch(() => {});
+        .catch((err) => {
+            // Corrupt/unreadable history is left untouched for the
+            // user to inspect; a failed write is logged, not hidden.
+            log.warn(`Could not record version history: ${err instanceof Error ? err.message : String(err)}`);
+        });
 }
 
 export const NAVIGATION_RULES = JSON.stringify(["^*", "views://mainview/*"]);
@@ -904,8 +927,6 @@ function createWindow(ctx: BootContext, settings: BootSettings, deps: InitDeps):
         title: "eDEX-UI Community",
         url: "views://mainview/index.html",
         frame,
-        // Frameless unless windowed mode is allowed, matching the
-        // Electron frame: allowWindowed behavior.
         titleBarStyle: settings.allowWindowed ? "default" : "hidden",
         hidden: true,
         activate: true,
@@ -984,9 +1005,8 @@ function createWindow(ctx: BootContext, settings: BootSettings, deps: InitDeps):
     };
     setTimeout(settleWindowGeometry, settings.forceFullscreen && !settings.allowWindowed ? 1200 : 300).unref();
 
-    // Forward window events the renderer listens to. Electrobun
-    // has no leave-full-screen event; detect the transition on
-    // resize (fullscreen exit resizes the window).
+    // Electrobun has no leave-full-screen event; detect the
+    // transition on resize (fullscreen exit resizes the window).
     let wasFullscreen = wantFullscreen;
     window.on("resize", () => {
         if (destroyed) return;

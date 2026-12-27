@@ -101,9 +101,11 @@ async function startTerminal(ctx: BootContext, info: TerminalBootInfo): Promise<
     mainTerminal.ondisconnected = () => info.onFrontendDisconnected();
 
     // Extra terminals for tabs (max 4), ports mainPort+2..+5.
+    // Near 65535 the tail slots would be unbindable ports; omit
+    // them so spawn reports max-ttys instead of probing dead ports.
     extraTtys = {};
     const basePort = bound.port + 2;
-    for (let i = 0; i < 4; i++) extraTtys[basePort + i] = null;
+    for (let i = 0; i < 4 && basePort + i <= 65535; i++) extraTtys[basePort + i] = null;
     registerTerminalSpawn(ctx, {
         Terminal: TerminalServer as never,
         settings: { shell: info.shell, shellArgs: info.shellArgs, cwd: info.cwd },

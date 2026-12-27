@@ -17,6 +17,9 @@ export interface SysinfoServiceOptions {
     // Test seam: replaces worker dispatch entirely (cache, dedupe,
     // views and poller still run). Production leaves it unset.
     execute?: (type: string, args: readonly unknown[]) => Promise<unknown>;
+    // Injectable for tests; defaults to the running platform.
+    // Drives poll-schedule platform exclusions (win32 cpuTemperature).
+    platform?: string;
     // Boot's prefixed console logger (ctx.log); signale is gone.
     // Default keeps the same [level] format for tests/direct use.
     log?: SysinfoLogger;
@@ -66,6 +69,7 @@ type SiModule = Record<string, (...args: unknown[]) => Promise<unknown>>;
 export class SysinfoService {
     private readonly push: SysinfoPush;
     private readonly executeOverride: SysinfoServiceOptions["execute"];
+    private readonly platform: string;
     private readonly log: SysinfoLogger;
 
     // At most two workers, spawned lazily on the first
@@ -137,7 +141,6 @@ export class SysinfoService {
     private siFallback: Promise<SiModule> | null = null;
     private disposed = false;
 
-    // Aggregated poller state (see subscribe()).
     private poller = {
         subscribed: false,
         active: false,
@@ -152,6 +155,7 @@ export class SysinfoService {
     constructor(push: SysinfoPush, options: SysinfoServiceOptions = {}) {
         this.push = push;
         this.executeOverride = options.execute;
+        this.platform = options.platform ?? process.platform;
         this.log = options.log ?? defaultLog;
         if (process.env.EDEX_SI_STATS) {
             let last = 0;
@@ -235,7 +239,7 @@ export class SysinfoService {
         for (const entry of this.workers.values()) {
             entry.intentionalStop = true;
             entry.stopping = true;
-            entry.worker.terminate();
+            this.terminateWorker(entry);
         }
         for (const [id, pending] of this.queue) {
             clearTimeout(pending.timer);
@@ -384,10 +388,25 @@ export class SysinfoService {
         }
     }
 
+    // On win32 the worker holds a persistent powershell.exe (siWorker powerShellStart);
+    // Worker.terminate() alone orphans it (measured: child processes survive worker
+    // termination), so ask the worker to release it and give the exit command a beat
+    // to land before terminating. Non-win32 workers no-op the message. Crash/watchdog
+    // paths terminate immediately: a hung worker cannot process the release anyway.
+    private terminateWorker(entry: WorkerEntry): void {
+        try {
+            entry.worker.postMessage({ type: "__edexReleasePowerShell" });
+        } catch {
+            // Worker already gone; terminate below is still safe.
+        }
+        const timer = setTimeout(() => entry.worker.terminate(), 250);
+        timer.unref();
+    }
+
     private stopWorker(entry: WorkerEntry): void {
         entry.intentionalStop = true;
         entry.stopping = true;
-        entry.worker.terminate();
+        this.terminateWorker(entry);
         // Bun Workers emit no exit event on terminate(), so run
         // the exit bookkeeping here; intentionalStop keeps it
         // from counting as a crash.
@@ -425,9 +444,18 @@ export class SysinfoService {
         }
         if (!entry) {
             // Backoff/fallback: run si in the main process. Loaded
-            // lazily so the tree stays out of the startup path.
+            // lazily so the tree stays out of the startup path. A
+            // rejected import must not stay cached: every later
+            // fallback call would re-throw the same load error for
+            // the whole session instead of retrying the import.
             this.siFallback ??= import("systeminformation") as Promise<unknown> as Promise<SiModule>;
-            const si = await this.siFallback;
+            let si: SiModule;
+            try {
+                si = await this.siFallback;
+            } catch (err) {
+                this.siFallback = null;
+                throw err;
+            }
             const method = si[type] as (...args: unknown[]) => Promise<unknown>;
             return method(...args);
         }
@@ -560,7 +588,13 @@ export class SysinfoService {
     private async pollTick(): Promise<void> {
         const poller = this.poller;
         if (this.disposed || !poller.subscribed || !poller.active || poller.ticking) return;
-        const due = duePollEntries(SI_POLL_SCHEDULE, poller.lastRunAt, Date.now(), Boolean(poller.iface));
+        const due = duePollEntries(
+            SI_POLL_SCHEDULE,
+            poller.lastRunAt,
+            Date.now(),
+            Boolean(poller.iface),
+            this.platform
+        );
         if (!due.length) {
             this.schedulePollTimer();
             return;
@@ -613,6 +647,9 @@ export class SysinfoService {
                     for (let entry = queue.shift(); entry; entry = queue.shift()) await runEntry(entry);
                 })
             );
+            // Dispose during the tick's awaits: the results are
+            // stale by definition and the push target is tearing down.
+            if (this.disposed) return;
             const changed: Record<string, { value: unknown; intervalMs: number }> = {};
             for (const [key, update] of Object.entries(updates)) {
                 const diff = diffPushValue(poller.lastPushedValue.get(key), update.value);
@@ -649,6 +686,10 @@ export class SysinfoService {
         let delay = Infinity;
         for (const entry of SI_POLL_SCHEDULE) {
             if (entry.needsIface && !poller.iface) continue;
+            // Platform-excluded entries never run, so their
+            // lastRunAt stays unset and would pin the delay at the
+            // 100ms floor forever.
+            if (entry.excludePlatforms?.includes(this.platform)) continue;
             const last = poller.lastRunAt.get(entry.type);
             delay = Math.min(delay, last === undefined ? 0 : last + entry.intervalMs - now);
         }

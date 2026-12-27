@@ -28,9 +28,7 @@ export function registerSend(ns: string, method: string, handler: SendHandler): 
     sendHandlers.set(k, handler);
 }
 
-// Test seam: unit tests register bridge handlers against fake
-// contexts in one shared process; production registers once at
-// boot and never resets.
+// Test seam: production registers once at boot, never resets.
 export function resetRPCRegistry(): void {
     invokeHandlers.clear();
     sendHandlers.clear();
@@ -200,7 +198,13 @@ export function setPushHandler(handler: PushHandler | null): void {
 
 export function pushToRenderer(channel: string, ...args: unknown[]): boolean {
     if (!pushHandler) return false;
-    pushHandler(channel, args);
+    try {
+        pushHandler(channel, args);
+    } catch {
+        // Window/RPC died mid-push: callers already treat false as
+        // a no-op, and a throw here escapes into pollers/timers.
+        return false;
+    }
     return true;
 }
 
@@ -231,7 +235,10 @@ export function createMainRPC(defineRPC: typeof BrowserView.defineRPC) {
         },
     });
     setPushHandler((channel, args) => {
-        void rpc.send.edexPush({ channel, args });
+        // A rejected push (renderer gone) must not reach the
+        // unhandledRejection fatal path; the next push either
+        // lands or the window-close teardown is already running.
+        void Promise.resolve(rpc.send.edexPush({ channel, args })).catch(() => {});
     });
     return rpc;
 }
