@@ -7,6 +7,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { readFileCappedSync } from "./jsonFile.js";
 
 const MIGRATION_ITEMS: string[] = ["settings.json", "shortcuts.json", "themes", "keyboards", "fonts"];
 const MAX_FILES = 10000;
@@ -148,7 +149,19 @@ export function migrateUserData(
         if (path.resolve(newUserDataDir) === path.resolve(oldUserDataDir)) return [];
         const newSettings = path.join(newUserDataDir, "settings.json");
         const oldSettings = path.join(oldUserDataDir, "settings.json");
-        if (fs.existsSync(newSettings)) return [];
+        // A partial migration leaves a pending marker naming its source:
+        // settings.json alone used to read as "done", stranding the
+        // items that failed. Only that source resumes; other candidates
+        // still see settings present and stay out.
+        const pendingFile = path.join(newUserDataDir, ".edex-migration-pending");
+        let pendingSource: string | null = null;
+        try {
+            pendingSource = readFileCappedSync(pendingFile, 4096).toString("utf-8").trim();
+        } catch {
+            // No pending migration.
+        }
+        const resuming = pendingSource === path.resolve(oldUserDataDir);
+        if (fs.existsSync(newSettings) && !resuming) return [];
         let oldStat;
         try {
             oldStat = fs.lstatSync(oldSettings);
@@ -160,16 +173,24 @@ export function migrateUserData(
         const oldEntries = listTree(oldUserDataDir).filter((e) => MIGRATION_ITEMS.includes(e.rel.split("/")[0] ?? ""));
         const newEntries = listTree(newUserDataDir);
         const { copies, skipped } = planUserDataMigration(oldEntries, newEntries);
-        if (copies.length === 0) return [];
+        if (copies.length === 0) {
+            if (resuming) fs.unlinkSync(pendingFile);
+            return [];
+        }
 
         const copied = [];
-        for (const rel of copies.slice(0, MAX_FILES)) {
+        let failures = 0;
+        // settings.json last: an interruption before it simply retries
+        // whole next boot; failures after it are tracked by the marker.
+        const ordered = [...copies].sort((a, b) => (a === "settings.json" ? 1 : b === "settings.json" ? -1 : 0));
+        for (const rel of ordered.slice(0, MAX_FILES)) {
             const src = path.join(oldUserDataDir, ...rel.split("/"));
             const dest = path.join(newUserDataDir, ...rel.split("/"));
             try {
                 const stat = fs.lstatSync(src);
                 if (!stat.isFile() || stat.isSymbolicLink()) continue;
                 if (stat.size > MAX_FILE_BYTES) {
+                    failures++;
                     log(`userData migration: skipping oversized ${rel} (${stat.size} bytes)`);
                     continue;
                 }
@@ -190,12 +211,14 @@ export function migrateUserData(
                 }
                 if (!parentIsSymlink) fs.mkdirSync(path.dirname(dest), { recursive: true });
                 if (parentIsSymlink) {
+                    failures++;
                     log(`userData migration: skipping ${rel} (destination parent is a symlink)`);
                     continue;
                 }
                 fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
                 copied.push(rel);
             } catch (err) {
+                failures++;
                 log(`userData migration: could not copy ${rel}: ${err instanceof Error ? err.message : String(err)}`);
             }
         }
@@ -204,6 +227,16 @@ export function migrateUserData(
                 `userData migration: copied ${copied.length} file(s) from ${oldUserDataDir} ` +
                     `to ${newUserDataDir} (settings carry over once; old directory left untouched)`
             );
+        }
+        try {
+            if (failures > 0) {
+                fs.mkdirSync(newUserDataDir, { recursive: true });
+                fs.writeFileSync(pendingFile, path.resolve(oldUserDataDir));
+            } else if (resuming) {
+                fs.unlinkSync(pendingFile);
+            }
+        } catch {
+            // Marker is best-effort; copied files already landed.
         }
         if (skipped.length > 0) {
             log(`userData migration: skipped ${skipped.length} item(s) (existing, symlink, or not migrated)`);

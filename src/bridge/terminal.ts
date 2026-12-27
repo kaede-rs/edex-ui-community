@@ -1,6 +1,3 @@
-// Terminal namespace of the window.edex bridge: theme colors,
-// per-launch socket token lookup, renderer->terminal forwarding.
-
 import Color from "color";
 import { computeTerminalColors } from "../lib/terminalColors.js";
 import { reserveExtraTerminalSlot, releaseExtraTerminalSlot } from "../lib/terminalSlots.js";
@@ -60,7 +57,6 @@ export function parseTerminalResize(cols: unknown, rows: unknown): [string, stri
 
 export function registerTerminalBridge(ctx: BridgeContext): void {
     const { reject, log: signale } = ctx;
-    // terminal
     invoke("terminal", "computeColors", (colorFilter, themeColor) =>
         computeTerminalColors(Color, colorFilter, themeColor)
     );

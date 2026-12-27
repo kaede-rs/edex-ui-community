@@ -1,5 +1,3 @@
-// Window namespace of the window.edex bridge: fullscreen, size,
-// minimize/maximize, DevTools (dev builds only).
 import { invoke } from "./context.js";
 import type { BridgeContext } from "./context.js";
 
@@ -26,10 +24,7 @@ function displayMatching(ctx: BridgeContext, bounds: { x: number; y: number; wid
 export function registerWindowBridge(ctx: BridgeContext): void {
     const { getWin, reject, writeFileAtomicSync, log: signale, isPackaged } = ctx;
     const { lastWindowStateFile } = ctx.paths;
-    // window
     const persistFullscreen = (useFullscreen: boolean): void => {
-        // Persist via the same window-state file the renderer used to write
-        // itself — main owns the file now.
         try {
             writeFileAtomicSync(lastWindowStateFile, JSON.stringify({ useFullscreen }, null, 4));
         } catch (err) {

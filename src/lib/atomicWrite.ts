@@ -24,7 +24,6 @@ export interface AtomicWriteFsSync {
     closeSync: typeof fs.closeSync;
     renameSync: typeof fs.renameSync;
     unlinkSync: typeof fs.unlinkSync;
-    copyFileSync: typeof fs.copyFileSync;
 }
 
 export interface AtomicWriteFs {
@@ -40,7 +39,7 @@ function tmpPathFor(filePath: string): string {
 function fsyncDirSync(filePath: string, fsImpl: AtomicWriteFsSync): void {
     let fd: number | undefined;
     try {
-        fd = fsImpl.openSync(path.dirname(filePath), "r");
+        fd = fsImpl.openSync(path.dirname(filePath), fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
         fsImpl.fsyncSync(fd);
     } catch {
         // Best effort only; the rename already happened.
@@ -58,7 +57,10 @@ function fsyncDirSync(filePath: string, fsImpl: AtomicWriteFsSync): void {
 async function fsyncDir(filePath: string, fsImpl: AtomicWriteFs): Promise<void> {
     let handle: FileHandle | undefined;
     try {
-        handle = await fsImpl.promises.open(path.dirname(filePath), "r");
+        handle = await fsImpl.promises.open(
+            path.dirname(filePath),
+            fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)
+        );
         await handle.sync();
     } catch {
         // Best effort only; the rename already happened.
@@ -133,34 +135,6 @@ export async function writeFileAtomic(
 
 // Copy src over dest atomically (same temp+fdatasync+rename dance):
 // a crash mid-copy must not leave a truncated theme/keyboard file.
-export function copyFileAtomicSync(src: string, dest: string, fsImpl: AtomicWriteFsSync = fs): void {
-    const tmp = tmpPathFor(dest);
-    let fd: number | undefined;
-    try {
-        fsImpl.copyFileSync(src, tmp, fs.constants.COPYFILE_EXCL);
-        fd = fsImpl.openSync(tmp, "r+");
-        fsImpl.fdatasyncSync(fd);
-        fsImpl.closeSync(fd);
-        fd = undefined;
-        fsImpl.renameSync(tmp, dest);
-    } catch (err) {
-        if (fd !== undefined) {
-            try {
-                fsImpl.closeSync(fd);
-            } catch {
-                // Original error wins.
-            }
-        }
-        try {
-            fsImpl.unlinkSync(tmp);
-        } catch {
-            // Temp may never have been created; original error wins.
-        }
-        throw err;
-    }
-    fsyncDirSync(dest, fsImpl);
-}
-
 export async function copyFileAtomic(src: string, dest: string, fsImpl: AtomicWriteFs = fs): Promise<void> {
     const tmp = tmpPathFor(dest);
     let handle: FileHandle | undefined;

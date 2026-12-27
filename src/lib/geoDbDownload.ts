@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import * as zlib from "node:zlib";
 import { writeFileAtomic } from "./atomicWrite.js";
+import { readFileCapped } from "./jsonFile.js";
 
 const DB_NAME = "GeoLite2-City";
 // MaxMind documented permalink; basic auth accountId:licenseKey.
@@ -90,6 +91,23 @@ function metaPathFor(cacheDir: string): string {
     return path.join(cacheDir, `${DB_NAME}.meta.json`);
 }
 
+// Tarball sha256 of the downloaded copy, kept beside the meta: the
+// daily check compares it against MaxMind's checksum endpoint and
+// skips the ~30MB tarball when the release is unchanged.
+function checksumPathFor(cacheDir: string): string {
+    return path.join(cacheDir, `${DB_NAME}.sha256`);
+}
+
+async function readStoredChecksum(cacheDir: string): Promise<string | null> {
+    try {
+        const text = (await readFileCapped(checksumPathFor(cacheDir), MAX_CHECKSUM_BYTES)).toString("utf8");
+        const checksum = text.trim().toLowerCase();
+        return /^[0-9a-f]{64}$/.test(checksum) ? checksum : null;
+    } catch {
+        return null;
+    }
+}
+
 // Download bookkeeping: when the DB was fetched and when a refresh
 // was last checked. Missing/corrupt meta means "age unknown",
 // which the EULA lifecycle treats as expired.
@@ -100,7 +118,9 @@ interface GeoDbMeta {
 
 async function readMeta(cacheDir: string): Promise<GeoDbMeta | null> {
     try {
-        const parsed = JSON.parse(await fs.promises.readFile(metaPathFor(cacheDir), "utf8")) as {
+        const parsed = JSON.parse(
+            (await readFileCapped(metaPathFor(cacheDir), MAX_CHECKSUM_BYTES)).toString("utf8")
+        ) as {
             downloadedAt?: unknown;
             lastCheckedAt?: unknown;
         };
@@ -124,6 +144,7 @@ async function writeMeta(cacheDir: string, meta: GeoDbMeta): Promise<void> {
 export async function deleteGeoDb(cacheDir: string): Promise<void> {
     await fs.promises.rm(dbPathFor(cacheDir), { force: true });
     await fs.promises.rm(metaPathFor(cacheDir), { force: true });
+    await fs.promises.rm(checksumPathFor(cacheDir), { force: true });
 }
 
 // Read a body with a hard cap enforced while streaming: exceeding it cancels the transfer
@@ -156,6 +177,37 @@ export async function readBodyCapped(response: Response, maxBytes: number): Prom
 
 function basicAuth(accountId: string, licenseKey: string): string {
     return `Basic ${Buffer.from(`${accountId}:${licenseKey}`, "utf8").toString("base64")}`;
+}
+
+// Fetch with manual redirects: Authorization must not follow a
+// cross-origin redirect (MaxMind redirects to a signed CDN URL; the
+// credential belongs to download.maxmind.com only). Same-origin
+// redirects keep it. Redirect targets must stay https.
+async function fetchWithAuthRedirect(
+    fetchImpl: typeof fetch,
+    url: string,
+    headers: Record<string, string>
+): Promise<Response> {
+    let current = url;
+    let currentHeaders = headers;
+    for (let hop = 0; hop <= 5; hop++) {
+        const response = await fetchImpl(current, {
+            headers: currentHeaders,
+            redirect: "manual",
+            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        });
+        if (response.status < 300 || response.status >= 400) return response;
+        const location = response.headers?.get?.("location");
+        if (!location) return response;
+        const next = new URL(location, current);
+        if (next.protocol !== "https:") throw new Error("geo DB download redirected off https");
+        if (next.origin !== new URL(current).origin) {
+            const { Authorization: _dropped, ...rest } = currentHeaders;
+            currentHeaders = rest;
+        }
+        current = next.href;
+    }
+    throw new Error("geo DB download redirected too many times");
 }
 
 // Ensure a fresh-enough GeoLite2-City DB in cacheDir, downloading with the user's credentials
@@ -198,21 +250,21 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
 
     const headers = { Authorization: basicAuth(opts.accountId, opts.licenseKey) };
     try {
-        const checksumResponse = await fetchImpl(`${downloadUrl}?suffix=tar.gz.sha256`, {
-            headers,
-            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        });
+        const checksumResponse = await fetchWithAuthRedirect(fetchImpl, `${downloadUrl}?suffix=tar.gz.sha256`, headers);
         if (!checksumResponse.ok) {
             throw new Error(`geo DB checksum fetch failed: HTTP ${checksumResponse.status}`);
         }
         const checksumText = (await readBodyCapped(checksumResponse, MAX_CHECKSUM_BYTES)).toString("utf8");
         const remoteChecksum = (checksumText.trim().split(/\s+/)[0] || "").toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(remoteChecksum)) throw new Error("geo DB checksum from MaxMind is malformed");
+        if (hasDb && meta && (await readStoredChecksum(cacheDir)) === remoteChecksum) {
+            // Same release as the copy on disk: confirmed current, so
+            // the age clock restarts without re-downloading the tarball.
+            await writeMeta(cacheDir, { downloadedAt: now, lastCheckedAt: now });
+            return dbPath;
+        }
 
-        const response = await fetchImpl(`${downloadUrl}?suffix=tar.gz`, {
-            headers,
-            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        });
+        const response = await fetchWithAuthRedirect(fetchImpl, `${downloadUrl}?suffix=tar.gz`, headers);
         if (!response.ok) throw new Error(`geo DB download failed: HTTP ${response.status}`);
         const tarGz = await readBodyCapped(response, MAX_TARBALL_BYTES);
         if (sha256Hex(tarGz) !== remoteChecksum) {
@@ -223,6 +275,7 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
         // Temp + fdatasync + rename: a crash mid-write never leaves a
         // truncated database where the reader expects a valid one.
         await writeFileAtomic(dbPath, db);
+        await writeFileAtomic(checksumPathFor(cacheDir), Buffer.from(remoteChecksum));
         await writeMeta(cacheDir, { downloadedAt: now, lastCheckedAt: now });
         return dbPath;
     } catch (err) {

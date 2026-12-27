@@ -1,5 +1,3 @@
-// Settings namespace of the window.edex bridge: settings/shortcuts/
-// window-state reads and the validated, confirmation-gated save.
 import * as path from "node:path";
 import { safeParseSettings } from "../lib/settingsSchema.js";
 import { settingsChangeConfirmation } from "../lib/confirmPolicy.js";
@@ -22,8 +20,8 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
         log: signale,
     } = ctx;
     const { settingsFile, shortcutsFile, lastWindowStateFile, userDataDir } = ctx.paths;
-    // Strict validation is the valibot schema in lib/settingsSchema.ts (unit-tested vs the validator
-    // it replaced, same messages); here only wired to warn + reject. Raw settings saved as sent,
+    // Strict validation is the valibot schema in lib/settingsSchema.ts; here only wired to
+    // warn + reject. Raw settings saved as sent,
     // not schema output. Credentials redacted to a sentinel (editor shows ********); saveSettings
     // maps the sentinel back to the stored value.
     invoke("settings", "getSettings", () => {
@@ -34,10 +32,17 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
         return settings;
     });
     invoke("settings", "saveSettings", async (settings) => {
+        let baselineUnreadable = false;
         const readOnDisk = (): unknown => {
             try {
-                return readJsonFile(settingsFile);
-            } catch {
+                const value = readJsonFile(settingsFile);
+                baselineUnreadable = false;
+                return value;
+            } catch (err) {
+                // Missing file is a fresh config; any other failure
+                // means the stored values (MaxMind credentials) are
+                // unknown, not empty.
+                baselineUnreadable = (err as NodeJS.ErrnoException).code !== "ENOENT";
                 return null;
             }
         };
@@ -56,6 +61,12 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
         }
         const restoreSentinels = (baseline: unknown): void => {
             if (!sentinelKeys.length || !settings || typeof settings !== "object") return;
+            // Sentinel means "keep the stored credential": if the
+            // stored file cannot be read, restoring "" would silently
+            // wipe it. Refuse the save instead.
+            if (baselineUnreadable) {
+                reject("settings save denied: current settings could not be read, credentials left unchanged");
+            }
             const record = settings as Record<string, unknown>;
             const stored = (baseline ?? {}) as Record<string, unknown>;
             for (const key of sentinelKeys) record[key] = stored[key] ?? "";
@@ -189,8 +200,6 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
 // during its own boot; the values live here, not in _boot.
 export function registerSettingsOverrides(ctx: BridgeContext): void {
     const { requireName } = ctx;
-    // Backend support for theme and keyboard hotswitch (bridge: settings
-    // namespace; the old ipc.on/send channels are gone with the flip).
     let themeOverride: string | null = null;
     let kbOverride: string | null = null;
     invoke("settings", "getThemeOverride", () => themeOverride);

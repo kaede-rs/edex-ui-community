@@ -5,6 +5,15 @@ import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { writeFileAtomicSync } from "./atomicWrite.js";
+import { readFileCappedSync } from "./jsonFile.js";
+
+// Lock records are ~120 bytes; a planted huge/FIFO lockfile must not
+// wedge or balloon a launch reading it.
+const MAX_LOCK_BYTES = 64 * 1024;
+
+function readLockRaw(lockFile: string): string {
+    return readFileCappedSync(lockFile, MAX_LOCK_BYTES).toString("utf-8");
+}
 
 export interface InstanceLock {
     release: () => void;
@@ -38,7 +47,7 @@ function pidAlive(pid: number): boolean {
 // a recycled pid cannot impersonate a crashed holder forever.
 function procStartTime(pid: number): string | null {
     try {
-        const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf-8");
+        const stat = readFileCappedSync(`/proc/${pid}/stat`, MAX_LOCK_BYTES).toString("utf-8");
         // comm may contain spaces/parens; fields resume after ") ".
         const rest = stat.slice(stat.lastIndexOf(") ") + 2).split(" ");
         return rest[19] ?? null; // field 22 overall = index 19 here
@@ -57,7 +66,15 @@ interface LockRecord {
 function parseLockRecord(raw: string): LockRecord | null {
     try {
         const parsed = JSON.parse(raw) as Partial<LockRecord>;
-        if (typeof parsed.pid === "number" && typeof parsed.token === "string") {
+        // pid must be a plausible process id: kill(-1, 0) probes the
+        // whole process group and a fractional/huge pid is not a holder.
+        if (
+            typeof parsed.pid === "number" &&
+            Number.isInteger(parsed.pid) &&
+            parsed.pid > 0 &&
+            parsed.pid <= 0x7fffffff &&
+            typeof parsed.token === "string"
+        ) {
             return {
                 pid: parsed.pid,
                 token: parsed.token,
@@ -68,7 +85,8 @@ function parseLockRecord(raw: string): LockRecord | null {
     } catch {
         // Legacy plain-pid lockfile (pre-identity format).
         const pid = Number.parseInt(raw.trim(), 10);
-        if (Number.isInteger(pid) && pid > 0) return { pid, token: "", startTime: null, createdAt: 0 };
+        if (Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff)
+            return { pid, token: "", startTime: null, createdAt: 0 };
     }
     return null;
 }
@@ -104,7 +122,7 @@ async function readLockRecord(lockFile: string): Promise<LockRecord | null> {
     for (;;) {
         let raw: string;
         try {
-            raw = fs.readFileSync(lockFile, "utf-8");
+            raw = readLockRaw(lockFile);
         } catch {
             return null; // Gone/unreadable: caller retries creation.
         }
@@ -178,7 +196,7 @@ export async function acquireInstanceLock(
             // Heartbeat for platforms without /proc start times.
             const heartbeat = setInterval(() => {
                 try {
-                    const current = parseLockRecord(fs.readFileSync(lockFile, "utf-8"));
+                    const current = parseLockRecord(readLockRaw(lockFile));
                     if (current?.token === token) {
                         const now = new Date();
                         fs.utimesSync(lockFile, now, now);
@@ -196,7 +214,7 @@ export async function acquireInstanceLock(
                     clearInterval(heartbeat);
                     watcher?.close();
                     try {
-                        if (parseLockRecord(fs.readFileSync(lockFile, "utf-8"))?.token === token) {
+                        if (parseLockRecord(readLockRaw(lockFile))?.token === token) {
                             fs.unlinkSync(lockFile);
                         }
                     } catch {
@@ -204,6 +222,9 @@ export async function acquireInstanceLock(
                     }
                 },
                 onFocusRequest: (callback) => {
+                    // Re-registering replaces the watcher; the old one
+                    // must close or it leaks and keeps firing.
+                    watcher?.close();
                     // Watch the directory: the focus file may not exist yet and atomic rewrites replace it.
                     // filename is not guaranteed everywhere; null means "check anyway".
                     watcher = fs.watch(userDataDir, (_event, filename) => {
@@ -260,7 +281,7 @@ export async function acquireInstanceLock(
             let movedGone = false;
             let movedMtimeMs = 0;
             try {
-                movedRaw = fs.readFileSync(staleName, "utf-8");
+                movedRaw = readLockRaw(staleName);
                 moved = parseLockRecord(movedRaw);
                 movedMtimeMs = fs.statSync(staleName).mtimeMs;
             } catch {

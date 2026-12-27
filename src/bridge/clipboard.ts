@@ -1,4 +1,3 @@
-// Clipboard namespace of the window.edex bridge.
 import { Utils } from "electrobun/main";
 import { invoke } from "./context.js";
 import type { BridgeContext } from "./context.js";

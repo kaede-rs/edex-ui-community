@@ -1,6 +1,3 @@
-// valibot schema for systeminformation calls: only methods the UI calls; networkStats is the
-// one with an argument. validateSysinfoCall/NO_ARG_METHODS are the throwing compatibility
-// surface; output args normalized as it returns them ([] or [iface]).
 // Keep SYSINFO_NO_ARG_METHODS in sync with window.si.* call sites.
 import * as v from "valibot";
 
@@ -94,23 +91,6 @@ export function createSysinfoCallSchema(platform: string = process.platform) {
     return schema;
 }
 
-export const sysinfoCallSchema = createSysinfoCallSchema();
-
-export type SysinfoCall = v.InferOutput<typeof sysinfoCallSchema>;
-
 export function safeParseSysinfoCall(type: unknown, args: unknown, platform: string = process.platform) {
     return v.safeParse(createSysinfoCallSchema(platform), { type, args });
-}
-
-export const NO_ARG_METHODS = new Set<string>(SYSINFO_NO_ARG_METHODS);
-
-// Throwing compatibility surface for deleted sysinfoPolicy.js: type/args guards run before the
-// schema so a multi-fault call throws the hand-written validator's first message (it checked
-// argument shape before allowlisting; the variant schema reports method first).
-export function validateSysinfoCall(type: unknown, args: unknown, platform: string = process.platform): [] | [string] {
-    if (typeof type !== "string") throw new Error("sysinfo method must be a string");
-    if (!Array.isArray(args)) throw new Error("sysinfo arguments must be an array");
-    const result = safeParseSysinfoCall(type, args, platform);
-    if (!result.success) throw new Error(result.issues[0].message);
-    return result.output.args;
 }

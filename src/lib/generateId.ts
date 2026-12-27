@@ -1,4 +1,3 @@
-// Runtime-only 128-bit hex IDs via WebCrypto (renderer + Node).
 export function generateId(): string {
     const bytes = new Uint8Array(16);
     globalThis.crypto.getRandomValues(bytes);

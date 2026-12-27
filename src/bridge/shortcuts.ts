@@ -3,7 +3,12 @@
 // not in shortcuts.json need main confirmation first.
 import { appShortcutsConfirmationDetail, shellShortcutsConfirmationDetail } from "../lib/confirmPolicy.js";
 import { confirmRefusalMessage } from "../lib/confirmQueue.js";
-import { MAX_SHORTCUTS, createShortcutsCapper, darwinCmdTrigger } from "../lib/shortcutsPolicy.js";
+import {
+    APP_SHORTCUT_ACTIONS,
+    MAX_SHORTCUTS,
+    createShortcutsCapper,
+    darwinCmdTrigger,
+} from "../lib/shortcutsPolicy.js";
 import { invoke } from "./context.js";
 import type { BridgeContext } from "./context.js";
 
@@ -25,25 +30,6 @@ export function registerShortcutsBridge(ctx: BridgeContext): void {
     // is a string, type app|shell, app actions allowlisted (TAB_X -> TAB_1..TAB_5, first X in the
     // trigger, as the renderer did), shell commands main never executes. Failed registrations are
     // per-trigger, not fatal. Full descriptor forwarded: renderer needs type + linebreak.
-    const APP_SHORTCUT_ACTIONS = [
-        "COPY",
-        "PASTE",
-        "NEXT_TAB",
-        "PREVIOUS_TAB",
-        "TAB_1",
-        "TAB_2",
-        "TAB_3",
-        "TAB_4",
-        "TAB_5",
-        "SETTINGS",
-        "SHORTCUTS",
-        "FUZZY_SEARCH",
-        "FS_LIST_VIEW",
-        "FS_DOTFILES",
-        "KB_PASSMODE",
-        "DEV_DEBUG",
-        "DEV_RELOAD",
-    ];
     invoke("shortcuts", "registerAll", async (shortcuts) => {
         if (!Array.isArray(shortcuts)) {
             reject(`shortcuts must be an array of at most ${MAX_SHORTCUTS} entries`);
@@ -118,7 +104,7 @@ export function registerShortcutsBridge(ctx: BridgeContext): void {
         const registered: string[] = [];
         const failed: string[] = [];
         // One batch, one claim per trigger: a duplicate later in the list is reported failed instead of
-        // silently overwriting the earlier registration (Electron parity). Across batches, replace.
+        // silently overwriting the earlier registration. Across batches, replace.
         const claimed = new Set<string>();
         // On darwin a Cmd twin is added only for Ctrl app shortcuts whose Cmd form the user has not
         // claimed themselves (their entry, enabled or not, wins over the added twin).
@@ -155,7 +141,11 @@ export function registerShortcutsBridge(ctx: BridgeContext): void {
                 failed.push(s.trigger as string);
                 continue;
             }
-            if (s.type === "app" && s.action !== "TAB_X" && !APP_SHORTCUT_ACTIONS.includes(s.action as string)) {
+            if (
+                s.type === "app" &&
+                s.action !== "TAB_X" &&
+                !(APP_SHORTCUT_ACTIONS as readonly string[]).includes(s.action as string)
+            ) {
                 failed.push(s.trigger as string);
                 continue;
             }
@@ -163,8 +153,7 @@ export function registerShortcutsBridge(ctx: BridgeContext): void {
                 failed.push(s.trigger as string);
                 continue;
             }
-            // Expand TAB_X into five registrations (TAB_1..TAB_5), same as the
-            // renderer used to do in registerKeyboardShortcuts().
+            // Expand TAB_X into five registrations (TAB_1..TAB_5).
             const expansions =
                 s.type === "app" && s.action === "TAB_X"
                     ? [1, 2, 3, 4, 5].map((i) => ({

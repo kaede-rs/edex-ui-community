@@ -1,13 +1,12 @@
-// Assets namespace of the window.edex bridge: themes, keyboard
-// layouts, boot log, file icons. (grid.json is fetched by the
-// renderer from its own view staging, not over RPC.)
+// grid.json is fetched by the renderer from its own view
+// staging, not over RPC.
 import * as fs from "node:fs";
-import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { invoke } from "./context.js";
 import type { BridgeContext } from "./context.js";
-import { MAX_JSON_FILE_BYTES } from "../lib/jsonFile.js";
+import { MAX_JSON_FILE_BYTES, readFileCappedSync } from "../lib/jsonFile.js";
+import { loadMatchIconFrom } from "../lib/fileIconsLoader.js";
 
 export function registerAssetsBridge(ctx: BridgeContext): void {
     const { mirrorReady, requireName, reject, loadFileIcons } = ctx;
@@ -93,7 +92,9 @@ export function registerAssetsBridge(ctx: BridgeContext): void {
         return readAssetJson(kblayoutsDir, layoutName);
     });
     invoke("assets", "getBootLog", () =>
-        fs.readFileSync(path.join(assetsDir, "misc", "boot_log.txt"), "utf-8").split("\n")
+        readFileCappedSync(path.join(assetsDir, "misc", "boot_log.txt"), 1024 * 1024)
+            .toString("utf-8")
+            .split("\n")
     );
     // Display name: settings.username or OS account name (no display_name.txt). os.userInfo() reads
     // passwd directly, so a spoofed USER env var is ignored and the username package is unneeded.
@@ -127,11 +128,7 @@ export function registerAssetsBridge(ctx: BridgeContext): void {
             matchIconFn = ctx.matchIcon;
             return matchIconFn;
         }
-        const require = createRequire(import.meta.url);
-        const matcher: unknown = require(path.join(assetsDir, "misc", "file-icons-match.js"));
-        matchIconFn = (typeof matcher === "function" ? matcher : (matcher as { default: unknown }).default) as (
-            name: string
-        ) => unknown;
+        matchIconFn = loadMatchIconFrom(assetsDir);
         return matchIconFn;
     };
     // Bounded name->icon memo (pure function; re-listings re-match the same names). FIFO with

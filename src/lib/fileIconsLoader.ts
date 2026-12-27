@@ -8,10 +8,22 @@
 // (filesystemState attach). A warm-up failure is reported, not fatal — the
 // failed half stays unset, so the first listing retries that load exactly as before
 // warm-up existed.
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { createRequire } from "node:module";
 import { parseFileIcons } from "./fileIcons.js";
+import { readFileCappedSync } from "./jsonFile.js";
+
+// file-icons.json is ~3.2MB bundled; cap far above that so a replaced
+// local copy cannot balloon main on first listing.
+const MAX_FILE_ICONS_BYTES = 16 * 1024 * 1024;
+
+export function loadMatchIconFrom(assetsDir: string): (name: string) => unknown {
+    const require = createRequire(import.meta.url);
+    const matcher: unknown = require(path.join(assetsDir, "misc", "file-icons-match.js"));
+    return (typeof matcher === "function" ? matcher : (matcher as { default: unknown }).default) as (
+        name: string
+    ) => unknown;
+}
 
 export interface FileIconsLoader {
     loadFileIcons: () => Record<string, unknown>;
@@ -27,18 +39,16 @@ export function createFileIconsLoader(assetsDir: string): FileIconsLoader {
         if (!fileIcons) {
             // The raw text is a temporary: parseFileIcons keeps
             // only the object graph, not the ~3.2MB source.
-            fileIcons = parseFileIcons(fs.readFileSync(path.join(assetsDir, "icons", "file-icons.json"), "utf8"));
+            fileIcons = parseFileIcons(
+                readFileCappedSync(path.join(assetsDir, "icons", "file-icons.json"), MAX_FILE_ICONS_BYTES).toString(
+                    "utf8"
+                )
+            );
         }
         return fileIcons;
     };
     const loadMatchIcon = (): ((name: string) => unknown) => {
-        if (!matchIcon) {
-            const require = createRequire(import.meta.url);
-            const matcher: unknown = require(path.join(assetsDir, "misc", "file-icons-match.js"));
-            matchIcon = (typeof matcher === "function" ? matcher : (matcher as { default: unknown }).default) as (
-                name: string
-            ) => unknown;
-        }
+        if (!matchIcon) matchIcon = loadMatchIconFrom(assetsDir);
         return matchIcon;
     };
     return {

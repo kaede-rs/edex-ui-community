@@ -69,6 +69,7 @@ export function registerNetBridge(ctx: BridgeContext): void {
                         }
                         chunks.push(chunk);
                     });
+                    res.on("error", settleReject);
                     res.on("end", () => {
                         try {
                             const ip = JSON.parse(Buffer.concat(chunks).toString("utf-8")).ip;

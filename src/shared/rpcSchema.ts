@@ -6,7 +6,7 @@
 // this compiles in both bundles without pulling either runtime into the other.
 import type { RPCSchema } from "electrobun/main";
 import type { Settings, WindowState } from "../lib/settingsSchema.js";
-import type { ShortcutEntry } from "../lib/shortcutsSchema.js";
+import type { ShortcutEntry } from "../lib/shortcutsPolicy.js";
 
 // Settings as the renderer sees them: valibot Settings shape with keys main's defaults + argv
 // overrides guarantee present; everything else optional exactly as in the schema.
@@ -30,9 +30,9 @@ export type RendererSettings = Settings &
         >
     >;
 
-// Shortcut entries as forwarded to the renderer: the valibot
-// ShortcutEntry plus the two pass-through flags registerAll and
-// the help modal read (looseObject keeps them unvalidated).
+// Shortcut entries as forwarded to the renderer: ShortcutEntry
+// plus the two pass-through flags registerAll and the help modal
+// read (kept unvalidated).
 export type RendererShortcut = ShortcutEntry & { enabled?: boolean; linebreak?: boolean };
 
 // Theme shape: user-installed JSON, so _loadTheme treats interpolated values as untrusted and

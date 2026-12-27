@@ -1,6 +1,3 @@
-// Sensitive/credential path tables for FsCapabilities (split out of
-// fsCapabilities.ts: pure data + basename rule, no capability state).
-
 // Directory names that hold credentials. Any path containing one of
 // these segments (case-insensitive) is denied for list/read/write/
 // open via the bridge.
@@ -179,7 +176,7 @@ export const SENSITIVE_PAIRS = new Set([
 // System32 they are the SAM/SECURITY hives (account hashes, LSA secrets).
 export const SENSITIVE_TRIPLES = new Set(["system32/config/sam", "system32/config/security"]);
 // Credential files denied by basename wherever they appear.
-export const SENSITIVE_FILES = new Set([
+const SENSITIVE_FILES = new Set([
     ".netrc",
     ".git-credentials",
     "credentials",

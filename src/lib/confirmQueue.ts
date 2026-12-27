@@ -65,11 +65,9 @@ export class ConfirmQueue {
     private readonly maxPending: number;
     private readonly maxPerWindow: number;
     private readonly rateWindowMs: number;
-    // Dialog show times inside the rate window.
     private shownAt: number[] = [];
     private readonly pending = new Map<string, Promise<ConfirmResult>>();
     private pendingSeq = 0;
-    // Key -> cancel time.
     private readonly recentCancels = new Map<string, number>();
     private tail: Promise<unknown> = Promise.resolve();
 

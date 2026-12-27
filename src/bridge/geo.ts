@@ -23,7 +23,6 @@ export function registerGeoBridge(ctx: BridgeContext): void {
         pruneExpiredGeoDb(path.join(userDataDir, "geoIPcache")).catch(() => {});
     }
 
-    // Returns the settings when GeoIP may run, else null.
     function geoSettings() {
         const settings = readSettingsSync();
         if (settings.geoIpLookup !== true) {

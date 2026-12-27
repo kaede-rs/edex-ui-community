@@ -3,41 +3,49 @@
 // updated, copy; dest != mirrored -> user edit, preserve always; no entry (legacy) -> preserve
 // a differing dest and record the bundle hash so the decision sticks. (Old size+mtime heuristic
 // overwrote same-name themes.) Async is the boot path: sync hashing ~750KB cost ~98ms fresh /
-// ~6ms warm before the window existed; bridge handlers await the mirror. Sync stays for tests.
+// ~6ms warm before the window existed; bridge handlers await the mirror.
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import type { Stats } from "node:fs";
 import * as path from "node:path";
-import { copyFileAtomic, copyFileAtomicSync, writeFileAtomic, writeFileAtomicSync } from "./atomicWrite.js";
+import { copyFileAtomic, writeFileAtomic } from "./atomicWrite.js";
+import { readFileCapped } from "./jsonFile.js";
+
+// Bundled assets are <1MiB; a dest grown past this is a user file to
+// preserve, not something to buffer/hash whole at boot.
+const MAX_MIRROR_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_MANIFEST_BYTES = 1024 * 1024;
 
 const MANIFEST_NAME = ".edex-mirror-manifest";
 
-function hashBuffer(buf: Buffer): string {
-    return crypto.createHash("sha256").update(buf).digest("hex");
-}
-
-// Hash through one fd so the recorded fingerprint describes the
-// exact bytes that were hashed, even if the path is swapped
-// between the earlier stat and the read.
-function hashFileSync(file: string): { hash: string; stat: Stats } {
-    const fd = fs.openSync(file, "r");
-    try {
-        return { hash: hashBuffer(fs.readFileSync(fd)), stat: fs.fstatSync(fd) };
-    } finally {
-        fs.closeSync(fd);
-    }
-}
+// Hash through one fd, streamed and capped, so the fingerprint
+// describes the exact bytes hashed even if the path is swapped
+// between stat and read. Oversized/non-regular throws; callers
+// treat that file as preserve/skip, never buffer it whole.
 async function hashFile(file: string): Promise<{ hash: string; stat: Stats }> {
-    const handle = await fs.promises.open(file, "r");
+    const handle = await fs.promises.open(file, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
     try {
-        return { hash: hashBuffer(await handle.readFile()), stat: await handle.stat() };
+        const stat = await handle.stat();
+        if (!stat.isFile() || stat.size > MAX_MIRROR_FILE_BYTES) {
+            throw new Error(`mirror file not hashable: ${file}`);
+        }
+        const hash = crypto.createHash("sha256");
+        const buffer = Buffer.alloc(64 * 1024);
+        let total = 0;
+        for (;;) {
+            const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
+            if (bytesRead === 0) break;
+            total += bytesRead;
+            if (total > MAX_MIRROR_FILE_BYTES) throw new Error(`mirror file too large: ${file}`);
+            hash.update(buffer.subarray(0, bytesRead));
+        }
+        return { hash: hash.digest("hex"), stat };
     } finally {
         await handle.close();
     }
 }
 
-// Pure per-file decision shared by the sync and async mirrors.
-export interface MirrorDecision {
+interface MirrorDecision {
     action: "copy" | "preserve" | "skip";
     recordHash: string | null;
 }
@@ -102,82 +110,21 @@ function fingerprintMatches(recorded: StatFingerprint | null | undefined, stat: 
     return !!recorded && !!stat && recorded.size === stat.size && recorded.mtimeMs === stat.mtimeMs;
 }
 
-export function mirrorAssets(srcDir: string, destDir: string): void {
-    let manifest: Manifest = {};
-    try {
-        manifest = parseManifest(fs.readFileSync(path.join(destDir, MANIFEST_NAME), "utf-8"));
-    } catch {
-        // No manifest yet.
-    }
-    let manifestChanged = false;
-    for (const name of fs.readdirSync(srcDir)) {
-        const src = path.join(srcDir, name);
-        const dest = path.join(destDir, name);
-        let srcStat;
-        try {
-            srcStat = fs.statSync(src);
-        } catch {
-            continue;
-        }
-        if (!srcStat.isFile()) continue;
-        const entry = manifestEntry(manifest[name]);
-        let destStat = null;
-        try {
-            destStat = fs.statSync(dest);
-        } catch {
-            // Missing destination: copy below.
-        }
-        if (fingerprintMatches(entry.src, srcStat) && fingerprintMatches(entry.dest, destStat)) {
-            continue; // Unchanged since last mirror: no hashing.
-        }
-        const srcHashed = hashFileSync(src);
-        const srcHash = srcHashed.hash;
-        srcStat = srcHashed.stat;
-        let destHash = null;
-        if (destStat) {
-            try {
-                const destHashed = hashFileSync(dest);
-                destHash = destHashed.hash;
-                destStat = destHashed.stat;
-            } catch {
-                destStat = null;
-            }
-        }
-        const decision = mirrorDecision(srcHash, destHash, entry.hash);
-        if (decision.action === "copy") {
-            copyFileAtomicSync(src, dest);
-            try {
-                destStat = fs.statSync(dest);
-            } catch {
-                destStat = null;
-            }
-        }
-        const recordHash = decision.recordHash !== null ? decision.recordHash : entry.hash;
-        if (recordHash) {
-            manifest[name] = {
-                hash: recordHash,
-                src: statFingerprint(srcStat),
-                dest: statFingerprint(destStat),
-            };
-            manifestChanged = true;
-        }
-    }
-    if (manifestChanged) {
-        writeFileAtomicSync(path.join(destDir, MANIFEST_NAME), JSON.stringify(manifest, null, 2));
-    }
-}
-
 export async function mirrorAssetsAsync(srcDir: string, destDir: string): Promise<void> {
     await fs.promises.mkdir(destDir, { recursive: true });
     let manifest: Manifest = {};
     try {
-        manifest = parseManifest(await fs.promises.readFile(path.join(destDir, MANIFEST_NAME), "utf-8"));
+        manifest = parseManifest(
+            (await readFileCapped(path.join(destDir, MANIFEST_NAME), MAX_MANIFEST_BYTES)).toString("utf-8")
+        );
     } catch {
         // No manifest yet.
     }
     let manifestChanged = false;
     const names = await fs.promises.readdir(srcDir);
-    await Promise.all(
+    // allSettled: one failing file (blocked dest, unreadable src) must
+    // not reject the whole mirror or lose the manifest for the rest.
+    await Promise.allSettled(
         names.map(async (name) => {
             const src = path.join(srcDir, name);
             const dest = path.join(destDir, name);
@@ -208,7 +155,7 @@ export async function mirrorAssetsAsync(srcDir: string, destDir: string): Promis
                     destHash = destHashed.hash;
                     destStat = destHashed.stat;
                 } catch {
-                    destStat = null;
+                    destHash = "";
                 }
             }
             const decision = mirrorDecision(srcHash, destHash, entry.hash);

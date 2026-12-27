@@ -1,16 +1,14 @@
-// App namespace of the window.edex bridge: version/paths/uptime/
-// displays, focus/quit/relaunch, renderer boot-timing reports.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { invoke, send } from "./context.js";
 import type { BridgeContext } from "./context.js";
 import { fontsBaseUrl } from "../main/fileBytesServer.js";
+import { readFileCappedSync } from "../lib/jsonFile.js";
 
 export function registerAppBridge(ctx: BridgeContext): void {
     const { version, bootTiming } = ctx;
     const { userDataDir, themesDir, kblayoutsDir, fontsDir } = ctx.paths;
-    // app
     let cachedIsArch: boolean | null = null;
     invoke("app", "getAppInfo", () => {
         if (cachedIsArch === null) {
@@ -18,7 +16,9 @@ export function registerAppBridge(ctx: BridgeContext): void {
                 cachedIsArch =
                     process.platform === "linux" &&
                     fs.existsSync("/etc/os-release") &&
-                    fs.readFileSync("/etc/os-release", "utf-8").includes("arch");
+                    readFileCappedSync("/etc/os-release", 64 * 1024)
+                        .toString("utf-8")
+                        .includes("arch");
             } catch {
                 cachedIsArch = false;
             }

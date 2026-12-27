@@ -90,6 +90,7 @@ export function registerUpdateBridge(ctx: BridgeContext): void {
                     }
                     chunks.push(chunk);
                 });
+                res.on("error", fail);
                 res.on("end", () => {
                     try {
                         const release = JSON.parse(Buffer.concat(chunks).toString("utf-8"));

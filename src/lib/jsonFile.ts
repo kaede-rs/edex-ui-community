@@ -5,26 +5,18 @@ import * as fs from "node:fs";
 
 export const MAX_JSON_FILE_BYTES = 1024 * 1024;
 
-export function readJsonFile(filePath: string, maxBytes: number = MAX_JSON_FILE_BYTES): unknown {
-    // Open first, then fstat the handle: stat-then-readFileSync on a
-    // symlink to /dev/zero or a FIFO blocks or reads without bound,
-    // and the path could be swapped between the two calls anyway.
-    // O_NONBLOCK so opening a FIFO does not wait for a writer; the
-    // fstat regular-file check then refuses it (and devices) outright.
+// Bounded local-file read: O_NONBLOCK so a planted FIFO cannot hang the
+// open, fstat refuses non-regular files, cap enforced as bytes arrive
+// (growth after fstat included). Allocate for the fstat size, not the
+// cap: zero-filling 1MiB per settings/theme read cost ~0.1ms a call.
+export function readFileCappedSync(filePath: string, maxBytes: number): Buffer {
     const fd = fs.openSync(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
     try {
         const stat = fs.fstatSync(fd);
-        if (!stat.isFile()) {
-            throw new Error(`JSON file is not a regular file: ${filePath}`);
-        }
+        if (!stat.isFile()) throw new Error(`file is not a regular file: ${filePath}`);
         if (stat.size > maxBytes) {
-            throw new Error(`JSON file is too large (${stat.size} bytes, limit ${maxBytes}): ${filePath}`);
+            throw new Error(`file is too large (${stat.size} bytes, limit ${maxBytes}): ${filePath}`);
         }
-        // Allocate for the fstat size (+1 to spot growth), not the
-        // 1MiB cap: zero-filling 1MiB per settings/theme read cost
-        // ~0.1ms a call for a few hundred bytes of JSON. A file
-        // growing after fstat still cannot exceed the cap: growth
-        // past the first buffer re-reads into a cap-sized one.
         let buffer = Buffer.alloc(Math.min(stat.size + 1, maxBytes + 1));
         let total = 0;
         for (;;) {
@@ -38,12 +30,46 @@ export function readJsonFile(filePath: string, maxBytes: number = MAX_JSON_FILE_
             buffer.copy(grown, 0, 0, total);
             buffer = grown;
         }
-        if (total > maxBytes) {
-            throw new Error(`JSON file is too large (over ${maxBytes} bytes): ${filePath}`);
-        }
-        return JSON.parse(buffer.toString("utf-8", 0, total));
+        if (total > maxBytes) throw new Error(`file is too large (over ${maxBytes} bytes): ${filePath}`);
+        return buffer.subarray(0, total);
     } finally {
         fs.closeSync(fd);
+    }
+}
+
+export async function readFileCapped(filePath: string, maxBytes: number): Promise<Buffer> {
+    const handle = await fs.promises.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+    try {
+        const stat = await handle.stat();
+        if (!stat.isFile()) throw new Error(`file is not a regular file: ${filePath}`);
+        if (stat.size > maxBytes) {
+            throw new Error(`file is too large (${stat.size} bytes, limit ${maxBytes}): ${filePath}`);
+        }
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for (;;) {
+            const chunk = Buffer.alloc(Math.min(64 * 1024, maxBytes + 1 - total));
+            const { bytesRead } = await handle.read(chunk, 0, chunk.length, null);
+            if (bytesRead === 0) break;
+            total += bytesRead;
+            if (total > maxBytes) throw new Error(`file is too large (over ${maxBytes} bytes): ${filePath}`);
+            chunks.push(chunk.subarray(0, bytesRead));
+        }
+        return Buffer.concat(chunks, total);
+    } finally {
+        await handle.close();
+    }
+}
+
+export function readJsonFile(filePath: string, maxBytes: number = MAX_JSON_FILE_BYTES): unknown {
+    try {
+        return JSON.parse(readFileCappedSync(filePath, maxBytes).toString("utf-8"));
+    } catch (err) {
+        // Keep the JSON-specific wording callers/logs already show.
+        if (err instanceof Error && err.message.startsWith("file is")) {
+            throw new Error(`JSON ${err.message}`, { cause: err });
+        }
+        throw err;
     }
 }
 

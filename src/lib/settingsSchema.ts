@@ -1,6 +1,4 @@
-// valibot boundary schema for settings: known keys only, strict types/ranges, unknown rejected.
-// Throwing validateSettings/validateWindowState below are the compatibility surface. env/
-// shellArgs normalization lives in settingsNormalize.ts via rawTransform (messages verbatim);
+// env/shellArgs normalization lives in settingsNormalize.ts via rawTransform (messages verbatim);
 // parsing also normalizes env to a record, shellArgs to string[]. Every issue message is
 // explicit so none echoes a received value; maxmindLicenseKey redacts issue.input. Surface
 // issue.message only, never raw issues: valibot path items carry the parent, secret included.
@@ -189,7 +187,6 @@ export const settingsSchema = v.pipe(
 );
 
 export type Settings = v.InferOutput<typeof settingsSchema>;
-export type SettingsInput = v.InferInput<typeof settingsSchema>;
 
 export function safeParseSettings(input: unknown) {
     return v.safeParse(settingsSchema, input);
@@ -202,44 +199,8 @@ export function safeParseSetting<K extends SettingKey>(key: K, value: unknown) {
     return v.safeParse(settingSchemas[key], value);
 }
 
-// Window state: only
-// { useFullscreen: boolean }, unknown keys rejected.
-export const windowStateSchema = v.pipe(
-    v.unknown(),
-    v.check(
-        (input) => typeof input === "object" && input !== null && !Array.isArray(input),
-        "window state must be an object"
-    ),
-    v.strictObject({ useFullscreen: v.boolean("window state.useFullscreen must be a boolean") }, (issue) =>
-        // expected "never" = unknown key; otherwise useFullscreen
-        // is missing, reported as a type error.
-        issue.expected === "never"
-            ? `unknown window state key: ${String(issue.input)}`
-            : "window state.useFullscreen must be a boolean"
-    )
-);
-
-export type WindowState = v.InferOutput<typeof windowStateSchema>;
-
-export function safeParseWindowState(input: unknown) {
-    return v.safeParse(windowStateSchema, input);
-}
-
-// Throwing compatibility surface for deleted validateSettings.js: same verdicts/messages/first
-// fault — keys checked in entry order (whole-object schema reports in definition order), so a
-// multi-fault input throws what the hand-written validator threw. Normalization discarded.
-export function validateSettings(settings: unknown): void {
-    if (typeof settings !== "object" || settings === null || Array.isArray(settings)) {
-        throw new Error("settings must be an object");
-    }
-    for (const [key, value] of Object.entries(settings)) {
-        if (!Object.hasOwn(settingSchemas, key)) throw new Error(`unknown settings key: ${key}`);
-        const result = safeParseSetting(key as SettingKey, value);
-        if (!result.success) throw new Error(result.issues[0].message);
-    }
-}
-
-export function validateWindowState(state: unknown): void {
-    const result = safeParseWindowState(state);
-    if (!result.success) throw new Error(result.issues[0].message);
+// Window state as persisted/read back: bridge getWindowState
+// falls back to { useFullscreen: true } for anything else.
+export interface WindowState {
+    useFullscreen: boolean;
 }

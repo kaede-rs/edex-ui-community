@@ -41,6 +41,11 @@ export function isAuthorizedTerminalClient(
     if (!info || typeof expectedToken !== "string" || expectedToken.length === 0) return false;
     if (!isLoopbackAddress(info.remoteAddress)) return false;
     const presented = tokenFromProtocols(info.protocols);
-    if (typeof presented !== "string" || presented.length !== expectedToken.length) return false;
-    return crypto.timingSafeEqual(Buffer.from(presented), Buffer.from(expectedToken));
+    if (typeof presented !== "string") return false;
+    // Byte length, not char length: a multibyte token of equal char
+    // length made timingSafeEqual throw instead of rejecting.
+    const presentedBytes = Buffer.from(presented);
+    const expectedBytes = Buffer.from(expectedToken);
+    if (presentedBytes.length !== expectedBytes.length) return false;
+    return crypto.timingSafeEqual(presentedBytes, expectedBytes);
 }

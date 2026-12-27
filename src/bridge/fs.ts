@@ -1,6 +1,3 @@
-// Fs namespace of the window.edex bridge: capability-checked
-// directory listing/watching/read/write for the filesystem browser.
-
 import * as fs from "node:fs";
 import type { FSWatcher } from "node:fs";
 import type { FileHandle } from "node:fs/promises";
@@ -20,6 +17,13 @@ import { invoke } from "./context.js";
 import type { BridgeContext } from "./context.js";
 import { registerFileBytes, registerMediaFile } from "../main/fileBytesServer.js";
 import { FS_ENTRY_KIND } from "../shared/rpcSchema.js";
+import { readFileCappedSync } from "../lib/jsonFile.js";
+
+// O_NONBLOCK on every open of a renderer-named path: a FIFO swapped
+// in after listing must not hang main waiting for a writer; the
+// handle fstat/identity checks then refuse it. No effect on files.
+const OPEN_READ = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+const OPEN_READ_WRITE = fs.constants.O_RDWR | (fs.constants.O_NONBLOCK ?? 0);
 
 // Editor save: temp + fdatasync + rename in the same dir, so a crash leaves old or new, never a
 // truncated mix. Rename breaks hardlink aliases/symlinks/foreign ownership (and unwritable-dir
@@ -53,7 +57,7 @@ async function writeSaveTemp(targetPath: string, content: string, mode?: number)
 async function fsyncParentDir(filePath: string): Promise<void> {
     let handle: FileHandle | undefined;
     try {
-        handle = await fs.promises.open(path.dirname(filePath), "r");
+        handle = await fs.promises.open(path.dirname(filePath), OPEN_READ);
         await handle.sync();
     } catch {
         // Best effort (unsupported on Windows); rename already done.
@@ -247,7 +251,7 @@ async function probeMountRoots(): Promise<string[]> {
         );
     }
     try {
-        return parseLinuxMountRoots(fs.readFileSync("/proc/mounts", "utf-8"));
+        return parseLinuxMountRoots(readFileCappedSync("/proc/mounts", 4 * 1024 * 1024).toString("utf-8"));
     } catch {
         return ["/"];
     }
@@ -372,7 +376,7 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
         // Handle identity checked against the recorded inode right after open: swap before open fails,
         // swap after cannot redirect handle writes.
         // codeql[js/file-system-race]
-        const handle = await fs.promises.open(resolved, "r+");
+        const handle = await fs.promises.open(resolved, OPEN_READ_WRITE);
         // Close the handle before renaming over the target: on Windows an open handle without
         // FILE_SHARE_DELETE makes rename-over fail with a sharing violation. Close exactly once.
         let handleClosed = false;
@@ -719,23 +723,47 @@ async function listDir(deps: FsDeps, dirPath: unknown) {
 // One watched directory at a time; watch/unwatch share the watcher handle.
 function createFsWatcher(deps: FsDeps): { watchDir: (dirPath: unknown) => boolean; unwatch: () => boolean } {
     let fsWatcher: FSWatcher | null = null;
+    // Coalesce change pushes: a burst (build output, git checkout)
+    // is one renderer refresh, not one IPC message per file event.
+    let pushTimer: ReturnType<typeof setTimeout> | null = null;
+    let pendingPush: [string, string | null] | null = null;
+    const cancelPush = (): void => {
+        if (pushTimer) clearTimeout(pushTimer);
+        pushTimer = null;
+        pendingPush = null;
+    };
+    const queuePush = (eventType: string, filename: string | null): void => {
+        pendingPush = [eventType, filename];
+        if (pushTimer) return;
+        pushTimer = setTimeout(() => {
+            pushTimer = null;
+            if (pendingPush) deps.pushToRenderer("edex:fs:changed", pendingPush[0], pendingPush[1]);
+            pendingPush = null;
+        }, 100);
+        pushTimer.unref?.();
+    };
     return {
         watchDir: (dirPath: unknown): boolean => {
             const { fsCaps, requireAbsolutePath, reject } = deps;
             const resolved = requireAbsolutePath(dirPath, "watchDir dirPath");
             if (!fsCaps.canWatch(resolved)) reject("watchDir denied: directory was not opened in the file browser");
-            if (fsWatcher) {
+            // Create the new watcher first: if fs.watch throws, the
+            // existing watch must survive, not be closed already.
+            const watcher = fs.watch(resolved, (eventType, filename) => {
+                if (fsWatcher === watcher) {
+                    queuePush(eventType, filename ? String(filename).slice(0, 512) : null);
+                }
+            });
+            const previous = fsWatcher;
+            fsWatcher = watcher;
+            cancelPush();
+            if (previous) {
                 try {
-                    fsWatcher.close();
+                    previous.close();
                 } catch {
                     // Already closed.
                 }
-                fsWatcher = null;
             }
-            const watcher = fs.watch(resolved, (eventType, filename) => {
-                deps.pushToRenderer("edex:fs:changed", eventType, filename ? String(filename).slice(0, 512) : null);
-            });
-            fsWatcher = watcher;
             // A deleted/renamed watched dir emits 'error'; without a listener that crashes main. Notify the
             // renderer (re-lists next tick) and drop the watcher. Capture this instance: an error from a
             // just-replaced watcher must not close its replacement.
@@ -748,12 +776,14 @@ function createFsWatcher(deps: FsDeps): { watchDir: (dirPath: unknown) => boolea
                 }
                 if (fsWatcher === watcher) {
                     fsWatcher = null;
+                    cancelPush();
                     deps.pushToRenderer("edex:fs:changed", "rename", null);
                 }
             });
             return true;
         },
         unwatch: (): boolean => {
+            cancelPush();
             if (fsWatcher) {
                 try {
                     fsWatcher.close();
@@ -820,7 +850,7 @@ async function readCappedFile(
     // Stat and read through one handle: a swap between separate stat/readFile could serve a
     // different file than size-checked. Identity also checked against the listed entry, so a swap
     // between canRead and open cannot serve a different inode under the listed name.
-    const handle = await fs.promises.open(resolved, "r");
+    const handle = await fs.promises.open(resolved, OPEN_READ);
     try {
         const stat = await handle.stat();
         if (!stat.isFile()) reject("readFile denied: not a regular file");
@@ -878,7 +908,7 @@ async function readFileBytes(deps: FsDeps, targetPath: unknown) {
     const { fsCaps, requireAbsolutePath, reject } = deps;
     const resolved = requireAbsolutePath(targetPath, "readFileBytes path");
     if (!fsCaps.canRead(resolved)) reject("readFileBytes denied: file was not listed in the file browser");
-    const handle = await fs.promises.open(resolved, "r");
+    const handle = await fs.promises.open(resolved, OPEN_READ);
     try {
         const stat = await handle.stat();
         if (!stat.isFile()) reject("readFile denied: not a regular file");
@@ -917,7 +947,7 @@ async function mediaUrl(deps: FsDeps, targetPath: unknown) {
     }
     // Open + handle stat, not path stat: identity registered for serving is checked against the
     // listed entry, so a swap after canRead cannot register a different file.
-    const handle = await fs.promises.open(resolved, "r").catch(() => null);
+    const handle = await fs.promises.open(resolved, OPEN_READ).catch(() => null);
     if (!handle) reject("mediaUrl denied: not a regular file");
     try {
         const stat = await handle!.stat();

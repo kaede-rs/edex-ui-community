@@ -7,7 +7,6 @@ export interface CwdSettings {
     cwd?: unknown;
 }
 
-// Returns true when settings.cwd was rewritten.
 export function migrateSettingsCwd(
     settings: CwdSettings | null | undefined,
     userDataDir: string,

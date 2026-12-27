@@ -9,6 +9,9 @@ export interface SiPollEntry {
     type: string;
     intervalMs: number;
     needsIface?: boolean;
+    // Platforms where the value is discarded/unavailable: polling
+    // there is pure spawn cost (cpuTemperature on win32).
+    excludePlatforms?: string[];
 }
 
 export const SI_POLL_SCHEDULE: SiPollEntry[] = [
@@ -19,7 +22,7 @@ export const SI_POLL_SCHEDULE: SiPollEntry[] = [
     // one and the value moves slowly, so 10s loses no freshness
     // a reader can see. networkConnections stays 5s: the netstat
     // list is watched live, and its exec runs in the worker.
-    { type: "cpuTemperature", intervalMs: 10000 },
+    { type: "cpuTemperature", intervalMs: 10000, excludePlatforms: ["win32"] },
     { type: "mem", intervalMs: 2000 },
     { type: "processesViews", intervalMs: 2000 },
     // Interface list/IPs change rarely; 60s not 10s. Cost: Netstat may show the old iface/IP ~60s
@@ -42,9 +45,11 @@ export function duePollEntries(
     schedule: readonly SiPollEntry[],
     lastRunAt: Map<string, number>,
     now: number,
-    hasIface: boolean
+    hasIface: boolean,
+    platform: string = process.platform
 ): SiPollEntry[] {
     return schedule.filter((entry) => {
+        if (entry.excludePlatforms?.includes(platform)) return false;
         if (entry.needsIface && !hasIface) return false;
         const last = lastRunAt.get(entry.type);
         return last === undefined || now - last >= entry.intervalMs;

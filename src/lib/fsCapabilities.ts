@@ -32,7 +32,7 @@ export interface FsCapabilitiesFs {
         (path: string): string;
         native?: (path: string) => string;
     };
-    statSync(path: string): { dev: number; ino: number };
+    statSync(path: string): { dev: number; ino: number; mode?: number };
 }
 
 // Sync realpath in the same canonical form async fs.realpath
@@ -1109,6 +1109,14 @@ export class FsCapabilities {
         // platform: on macOS/Windows userData has no .config
         // segment, so the segment rules below never fired there.
         if (this.isInProtectedDir(file)) return true;
+        // An executable file is a program the user runs: overwriting
+        // it is persistence whatever its name. (Windows has no exec
+        // bit; script extensions below cover that side.)
+        try {
+            if (((this.fs.statSync(file).mode ?? 0) & 0o111) !== 0) return true;
+        } catch {
+            // Missing (save-after-delete): judged by name below.
+        }
         for (const candidate of [this._normalize(file), this._realOrParent(file)]) {
             const segments = candidate
                 .split(this.path.sep)
@@ -1132,6 +1140,12 @@ export class FsCapabilities {
                 base === "cmakelists.txt" ||
                 WRITE_CONFIRM_FILES.has(base) ||
                 WRITE_CONFIRM_SUFFIXES.some((suffix) => base.endsWith(suffix)) ||
+                // Shell scripts and *.config.* (vite/webpack/eslint
+                // configs execute at build/tool start) confirm like
+                // build files; ordinary source (.ts/.py/.js) does not.
+                /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|vbs|desktop)$/.test(base) ||
+                base.includes(".config.") ||
+                (base.startsWith("tsconfig") && base.endsWith(".json")) ||
                 // Container build recipes run commands at build.
                 base === "dockerfile" ||
                 base === "containerfile" ||

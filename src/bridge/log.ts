@@ -1,11 +1,8 @@
-// Log namespace of the window.edex bridge: renderer log lines,
-// type-allowlisted and truncated.
 import { send } from "./context.js";
 import type { BridgeContext, LogType } from "./context.js";
 
 export function registerLogBridge(ctx: BridgeContext): void {
     const { log: signale } = ctx;
-    // log
     // Unknown type → signale.warn + drop; content truncated to 4096 chars.
     const LOG_TYPES: readonly LogType[] = [
         "fatal",

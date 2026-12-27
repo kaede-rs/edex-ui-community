@@ -5,8 +5,6 @@ import type { BootContext, BootLogger, BootSettings, LogType, WindowAdapter } fr
 
 export type { BootContext, BootLogger, BootSettings, LogType, WindowAdapter };
 export type BridgeContext = BootContext;
-export type BridgeLogger = BootLogger;
-export type BridgeSettings = BootSettings;
 
 // Registration helpers: payload caps/unknown-method rejection live in main/rpcRegistry.ts;
 // sender identity is the RPC transport's per-view token, replacing ipcGuard's sender check.
@@ -18,7 +16,6 @@ export function send(namespace: string, method: string, handler: (...args: unkno
     registerSend(namespace, method, handler);
 }
 
-// Sysinfo service surface (src/main/sysinfo.ts SysinfoService).
 export interface SysinfoLike {
     call(type: unknown, ...args: unknown[]): Promise<unknown>;
     subscribe(): void;

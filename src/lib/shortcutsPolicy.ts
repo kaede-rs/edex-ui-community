@@ -3,6 +3,28 @@
 // payload and registration work.
 export const MAX_SHORTCUTS = 1024;
 
+// App actions registerAll accepts; TAB_X expands to TAB_1..TAB_5 in
+// the caller, so it is valid input but never a registered action.
+export const APP_SHORTCUT_ACTIONS = [
+    "COPY",
+    "PASTE",
+    "NEXT_TAB",
+    "PREVIOUS_TAB",
+    "TAB_1",
+    "TAB_2",
+    "TAB_3",
+    "TAB_4",
+    "TAB_5",
+    "SETTINGS",
+    "SHORTCUTS",
+    "FUZZY_SEARCH",
+    "FS_LIST_VIEW",
+    "FS_DOTFILES",
+    "KB_PASSMODE",
+    "DEV_DEBUG",
+    "DEV_RELOAD",
+] as const;
+
 // Over-cap lists truncate to MAX_SHORTCUTS, never reject: excess must not block boot or
 // registration. Warning latches because registration repeats on every window focus.
 export function createShortcutsCapper(warn: (message: string) => void): <T>(shortcuts: readonly T[]) => T[] {
@@ -43,6 +65,13 @@ export function darwinCmdTrigger(trigger: string, platform: string): string | nu
     if (isSystemReservedCmdTwin(rest)) return null;
     return `Cmd+${rest}`;
 }
+
+// Shortcut entry as forwarded to the renderer. Extra keys pass
+// through unvalidated (full descriptor forwarded on trigger);
+// registerAll's per-entry guards are the runtime check.
+export type ShortcutEntry =
+    | { type: "app"; trigger: string; action: (typeof APP_SHORTCUT_ACTIONS)[number] | "TAB_X"; [key: string]: unknown }
+    | { type: "shell"; trigger: string; action: string; [key: string]: unknown };
 
 export interface Shortcut {
     type: "app" | "shell";
