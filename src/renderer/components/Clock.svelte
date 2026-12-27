@@ -55,4 +55,4 @@
     });
 </script>
 
-<div id="mod_clock" class={twelveHours ? "mod_clock_twelve" : ""}><h1 id="mod_clock_text">{@html clockHtml}</h1></div>
+<div id="mod_clock" role="region" aria-label="Clock" class={twelveHours ? "mod_clock_twelve" : ""}><h1 id="mod_clock_text" role="presentation">{@html clockHtml}</h1></div>

@@ -47,7 +47,7 @@
     let connsUpdater: PollHandle | undefined;
     let buildTimer: ReturnType<typeof setTimeout> | undefined;
     let updaterTimer: ReturnType<typeof setTimeout> | undefined;
-    let rafId = 0;
+    let tickTimer: ReturnType<typeof setTimeout> | undefined;
     // Set by startAnimate (globe init): visibility resumes only
     // a loop that was started, never ticks before init.
     let animateWanted = false;
@@ -68,24 +68,26 @@
     }
 
     function animate(): void {
-        rafId = 0;
+        tickTimer = undefined;
         // Hidden/off-screen: stop outright, no timer. The
         // visibilitychange listener and IntersectionObserver
         // below restart the loop when the globe is seen again.
         if (destroyed || document.hidden || !globeVisible) return;
-        // One RAF loop gated to ~30fps; reduced motion drops to
-        // 1fps (pins still land, the globe barely rotates).
+        // 33ms timer tick, not a RAF loop waking at vsync only
+        // to be gated: same ~30fps rotation (next tick is
+        // scheduled against lastTickAt, so tick cost does not
+        // slow the spin); reduced motion drops to 1fps (pins
+        // still land, the globe barely rotates).
+        const intervalMs = reducedMotion?.matches ? 1000 : 33;
         const now = performance.now();
-        if (globe && now - lastTickAt >= (reducedMotion?.matches ? 1000 : 1000 / 30)) {
-            lastTickAt = now;
-            globe.tick();
-        }
-        rafId = requestAnimationFrame(animate);
+        lastTickAt = now;
+        globe?.tick();
+        tickTimer = setTimeout(animate, Math.max(0, lastTickAt + intervalMs - performance.now()));
     }
     function startAnimate(): void {
         animateWanted = true;
-        if (destroyed || rafId) return;
-        rafId = requestAnimationFrame(animate);
+        if (destroyed || tickTimer !== undefined) return;
+        tickTimer = setTimeout(animate, 0);
     }
     function resumeAnimate(): void {
         if (animateWanted) startAnimate();
@@ -368,8 +370,8 @@
                 const partial = globe;
                 globe = undefined;
                 animateWanted = false;
-                cancelAnimationFrame(rafId);
-                rafId = 0;
+                clearTimeout(tickTimer);
+                tickTimer = undefined;
                 observer?.disconnect();
                 observer = undefined;
                 if (resizeHandler) window.removeEventListener("resize", resizeHandler);
@@ -403,7 +405,7 @@
         clearTimeout(buildTimer);
         clearTimeout(updaterTimer);
         document.removeEventListener("visibilitychange", onVisibilityChange);
-        cancelAnimationFrame(rafId);
+        clearTimeout(tickTimer);
         locUpdater?.clear();
         connsUpdater?.clear();
         if (observer) observer.disconnect();
@@ -413,4 +415,4 @@
 </script>
 
 <!-- svelte-ignore a11y_hidden -->
-<div id="mod_globe" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h1>WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1><h2>ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>0.0000, 0.0000</i></h2><div id="mod_globe_canvas_placeholder" bind:this={placeholder}></div><h3 aria-hidden="true" bind:this={offlineEl}>OFFLINE</h3></div></div>
+<div id="mod_globe" role="region" aria-label="World view" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h1 role="presentation">WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1><h2 role="presentation">ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>0.0000, 0.0000</i></h2><div id="mod_globe_canvas_placeholder" bind:this={placeholder}></div><h3 aria-hidden="true" bind:this={offlineEl}>OFFLINE</h3></div></div>

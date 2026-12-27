@@ -156,15 +156,16 @@
                         const fragment = document.createDocumentFragment();
                         list.forEach((proc) => {
                             const el = document.createElement("tr");
+                            el.setAttribute("role", "row");
                             // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                            el.innerHTML = `<td class="pid">${proc.pid}</td>
-                            <td class="name" title="${w._escapeHtml(proc.name)}">${w._escapeHtml(proc.name)}</td>
-                            <td class="user">${w._escapeHtml(proc.user)}</td>
-                            <td class="cpu">${Math.round(proc.cpu * 10) / 10}%</td>
-                            <td class="mem">${Math.round(proc.mem * 10) / 10}%</td>
-                            <td class="state">${w._escapeHtml(proc.state)}</td>
-                            <td class="started">${w._escapeHtml(proc.started)}</td>
-                            <td class="runtime">${formatRuntime(proc.runtime.getTime())}</td>`;
+                            el.innerHTML = `<td role="cell" class="pid">${proc.pid}</td>
+                            <td role="cell" class="name" title="${w._escapeHtml(proc.name)}">${w._escapeHtml(proc.name)}</td>
+                            <td role="cell" class="user">${w._escapeHtml(proc.user)}</td>
+                            <td role="cell" class="cpu">${Math.round(proc.cpu * 10) / 10}%</td>
+                            <td role="cell" class="mem">${Math.round(proc.mem * 10) / 10}%</td>
+                            <td role="cell" class="state">${w._escapeHtml(proc.state)}</td>
+                            <td role="cell" class="started">${w._escapeHtml(proc.started)}</td>
+                            <td role="cell" class="runtime">${formatRuntime(proc.runtime.getTime())}</td>`;
                             fragment.append(el);
                         });
                         document.getElementById("processList")?.replaceChildren(fragment);
@@ -186,21 +187,21 @@
                 focus: false,
                 title: "Active Processes",
                 html: `
-<table id="processContainer">
-    <thead>
-        <tr>
-            <td class="pid header">PID</td>
-            <td class="name header">Name</td>
-            <td class="user header">User</td>
-            <td class="cpu header">CPU</td>
-            <td class="mem header">Memory</td>
-            <td class="state header">State</td>
-            <td class="started header">Started</td>
-            <td class="runtime header">Runtime</td>
+<table id="processContainer" role="table" aria-label="Active processes">
+    <thead role="rowgroup">
+        <tr role="row">
+            <th scope="col" role="columnheader" aria-sort="none" class="pid header">PID</th>
+            <th scope="col" role="columnheader" aria-sort="none" class="name header">Name</th>
+            <th scope="col" role="columnheader" aria-sort="none" class="user header">User</th>
+            <th scope="col" role="columnheader" aria-sort="none" class="cpu header">CPU</th>
+            <th scope="col" role="columnheader" aria-sort="none" class="mem header">Memory</th>
+            <th scope="col" role="columnheader" aria-sort="none" class="state header">State</th>
+            <th scope="col" role="columnheader" aria-sort="none" class="started header">Started</th>
+            <th scope="col" role="columnheader" aria-sort="none" class="runtime header">Runtime</th>
         </tr>
     </thead>
-    <tbody id="processList">
-        <tr><td colspan="8">--</td></tr>
+    <tbody id="processList" role="rowgroup">
+        <tr role="row"><td role="cell" colspan="8">--</td></tr>
     </tbody>
   </table>`,
             },
@@ -229,10 +230,12 @@
             header.addEventListener("click", () => {
                 for (const header of headers) {
                     header.textContent = (header.textContent as string).replace("\u25B2", "").replace("\u25BC", "");
+                    header.setAttribute("aria-sort", "none");
                 }
                 setSortKey(title);
                 if (sortKey) {
                     header.textContent = `${title}${ascending ? "\u25B2" : "\u25BC"}`;
+                    header.setAttribute("aria-sort", ascending ? "ascending" : "descending");
                 }
             });
         }
@@ -260,4 +263,6 @@
     });
 </script>
 
-<div id="mod_toplist" role="button" tabindex="0" aria-label="Open active processes" onclick={processList} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); processList(); } }}><h1>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table; no SSR --><table id="mod_toplist_table">{#if rows.length === 0}<tr><td>--</td><td><strong>--</strong></td><td>--</td><td>--</td></tr>{/if}{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td title={proc.name}><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>
+<!-- svelte-ignore a11y_click_events_have_key_events -->
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+<div id="mod_toplist" role="region" aria-label="Top processes" tabindex="-1" onclick={processList}><h1 role="presentation"><button type="button" class="mod_toplist_open" aria-label="Open active processes" onclick={(e) => { e.stopPropagation(); processList(); }}>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></button></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table; no SSR --><table id="mod_toplist_table">{#if rows.length === 0}<tr><td>--</td><td><strong>--</strong></td><td>--</td><td>--</td></tr>{/if}{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td title={proc.name}><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>

@@ -31,6 +31,10 @@
     ]);
     let input: HTMLInputElement;
     const activeDescendant = $derived(rows.find((row) => row.selected && row.id)?.id);
+    const resultCount = $derived(rows.filter((row) => row.id).length);
+    const statusText = $derived(
+        resultCount === 0 ? "No results" : `${resultCount} result${resultCount === 1 ? "" : "s"}`
+    );
 
     // Lowercased names cached per listing (cwd array identity:
     // readFS replaces it wholesale), not re-lowered per keystroke.
@@ -183,4 +187,4 @@
             w.term[w.currentTerm]!.term.focus();
         }}
         handle={disp}
-    ><input type="search" id="fuzzyFinder" role="combobox" aria-expanded="true" aria-controls="fuzzyFinder-results" aria-activedescendant={activeDescendant} aria-autocomplete="list" aria-label="Search file in cwd" placeholder="Search file in cwd..." use:setupInput oninput={onInput} onchange={onChange} onkeydown={onKeydown} /><ul id="fuzzyFinder-results" role="listbox" aria-label="Matching files" use:setupResults>{#each rows as row}{#if row.id}<li id={row.id} role="option" aria-selected={row.selected} title={row.label} class={row.selected ? "fuzzyFinderMatchSelected" : undefined}>{row.label}</li>{:else}<li aria-hidden={row.label === "" ? "true" : undefined}>{row.label}</li>{/if}{/each}</ul></Modal>{/if}
+    ><input type="search" id="fuzzyFinder" role="combobox" aria-expanded="true" aria-controls="fuzzyFinder-results" aria-activedescendant={activeDescendant} aria-autocomplete="list" aria-label="Search file in cwd" placeholder="Search file in cwd..." use:setupInput oninput={onInput} onchange={onChange} onkeydown={onKeydown} /><ul id="fuzzyFinder-results" role="listbox" aria-label="Matching files" use:setupResults>{#each rows as row}{#if row.id}<li id={row.id} role="option" aria-selected={row.selected} title={row.label} class={row.selected ? "fuzzyFinderMatchSelected" : undefined}>{row.label}</li>{:else}<li role="presentation" aria-hidden={row.label === "" ? "true" : undefined}>{row.label}</li>{/if}{/each}</ul><span class="fuzzyFinderStatus" role="status" aria-live="polite">{statusText}</span></Modal>{/if}

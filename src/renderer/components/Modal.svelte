@@ -143,9 +143,19 @@
         "select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex='-1'])";
 
     function focusableControls(): HTMLElement[] {
-        return [...(modalElement()?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter(
-            (el) => !el.hidden && !el.closest("[hidden]")
-        );
+        // Skip controls AT/keyboard cannot reach: hidden attr,
+        // display:none on self/ancestor, visibility hidden
+        // (computed on the element resolves inheritance and
+        // explicit visible overrides).
+        return [...(modalElement()?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter((el) => {
+            if (el.hidden || el.closest("[hidden]")) return false;
+            const visibility = getComputedStyle(el).visibility;
+            if (visibility === "hidden" || visibility === "collapse") return false;
+            for (let node: HTMLElement | null = el; node && node !== modalElement(); node = node.parentElement) {
+                if (getComputedStyle(node).display === "none") return false;
+            }
+            return true;
+        });
     }
 
     function close(): void {

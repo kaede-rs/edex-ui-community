@@ -24,7 +24,7 @@ export type { EdexAppInfo, EdexPaths, RendererSettings, RendererShortcut, Theme,
 
 // Shared renderer state; mirrored settings/theme/mods carry
 // the same types as their window publications.
-export interface EdexState {
+interface EdexState {
     skipAnimation: boolean;
     settings?: RendererSettings;
     theme?: Theme;
@@ -51,7 +51,7 @@ export interface Mods {
 
 // The window.edex contract lives in src/shared/rpcSchema.ts
 // (EdexBridgeContract); edexAdapter is checked against it.
-export type EdexBridge = EdexBridgeContract;
+type EdexBridge = EdexBridgeContract;
 
 // Named sounds on AudioManager (its index signature alone cannot
 // express that these always exist as playable stubs).

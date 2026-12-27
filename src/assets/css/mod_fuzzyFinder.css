@@ -43,3 +43,13 @@ ul#fuzzyFinder-results li.fuzzyFinderMatchSelected {
     background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.75);
     color: var(--color_light_black);
 }
+
+/* Live-region result count: announced, never painted. */
+.fuzzyFinderStatus {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}

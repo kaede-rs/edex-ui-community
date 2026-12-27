@@ -77,6 +77,10 @@
     width: 100%;
     background-color: rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);
     height: 5px;
+    /* Taller pointer hit area, same painted bar/layout. */
+    padding: 1vh 0;
+    margin: -1vh 0;
+    background-clip: content-box;
 }
 
 .media_controls .progress_bar {

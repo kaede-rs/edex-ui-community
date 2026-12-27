@@ -28,9 +28,9 @@ export function prepareEarlyTerminal(): Promise<void> | null {
     if (document.getElementById("main_shell")) return mainTerminalReady;
     document.body.insertAdjacentHTML(
         "beforeend",
-        `<section id="main_shell" style="height:0%;width:0%;opacity:0;margin-bottom:30vh;" data-augmented-ui="bl-clip tr-clip border">
-        <h3 class="title" style="opacity:0;"><p>TERMINAL</p><p>MAIN SHELL</p></h3>
-        <h1 id="main_shell_greeting"></h1>
+        `<section id="main_shell" aria-label="Terminal" style="height:0%;width:0%;opacity:0;margin-bottom:30vh;" data-augmented-ui="bl-clip tr-clip border">
+        <h3 class="title" role="presentation" style="opacity:0;"><p>TERMINAL</p><p>MAIN SHELL</p></h3>
+        <h1 id="main_shell_greeting" role="presentation"></h1>
     </section>`
     );
     mainTerminalReady = xtermReady.then(() => createMainTerminal());
@@ -142,14 +142,14 @@ export function buildShell(): void {
     const shell = document.getElementById("main_shell") as HTMLElement;
     shell.insertAdjacentHTML(
         "beforebegin",
-        `<section class="mod_column" id="mod_column_left">
-        <h3 class="title"><p>PANEL</p><p>SYSTEM</p></h3>
+        `<section class="mod_column" id="mod_column_left" aria-label="System panel">
+        <h3 class="title" role="presentation"><p>PANEL</p><p>SYSTEM</p></h3>
     </section>`
     );
     shell.insertAdjacentHTML(
         "afterend",
-        `<section class="mod_column" id="mod_column_right">
-        <h3 class="title"><p>PANEL</p><p>NETWORK</p></h3>
+        `<section class="mod_column" id="mod_column_right" aria-label="Network panel">
+        <h3 class="title" role="presentation"><p>PANEL</p><p>NETWORK</p></h3>
     </section>`
     );
     // Filesystem/keyboard start hidden zero-width: body is a wrapping flex row, so a full-width
@@ -161,7 +161,7 @@ export function buildShell(): void {
     document.body.insertAdjacentHTML(
         "beforeend",
         `
-    <section id="keyboard" style="opacity:0; width: 0px; overflow: hidden;">
+    <section id="keyboard" aria-hidden="true" style="opacity:0; width: 0px; overflow: hidden;">
     </section>`
     );
 }

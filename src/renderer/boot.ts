@@ -94,6 +94,7 @@ export function reportBootFailure(err: unknown): void {
         bootScreen.id = "boot_screen";
         document.body.appendChild(bootScreen);
     }
+    bootScreen.setAttribute("role", "alert");
     bootScreen.append(
         document.createTextNode(
             `eDEX-UI failed to start: ${err && (err as Error).message ? (err as Error).message : err}`
@@ -111,10 +112,14 @@ publish("_loadTheme", async (theme: ThemeInput): Promise<void> => {
     // Theme files are user-installed, but every value interpolated into CSS/DOM is schema-validated:
     // rgb integers 0-255, font/color strict patterns, injectCSS cannot break out of <style> or
     // load remote resources (_purifyCSS).
-    const colors: Record<string, unknown> = theme.colors || {};
-    const cssvars: Record<string, unknown> = theme.cssvars || {};
-    const terminal: Record<string, unknown> = theme.terminal || {};
-    const globe: Record<string, unknown> = theme.globe || {};
+    // Containers must be plain objects: an array/string colors
+    // would keep attacker-shaped entries alive past validation.
+    const asRecord = (value: unknown): Record<string, unknown> =>
+        value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+    const colors = asRecord(theme.colors);
+    const cssvars = asRecord(theme.cssvars);
+    const terminal = asRecord(theme.terminal);
+    const globe = asRecord(theme.globe);
     theme.colors = colors;
     theme.cssvars = cssvars;
     theme.terminal = terminal;
@@ -135,15 +140,20 @@ publish("_loadTheme", async (theme: ThemeInput): Promise<void> => {
         red: "red",
         yellow: "yellow",
     };
+    // Validate regardless of type: a non-string (e.g. an array
+    // whose toString is markup) survived the old typeof guard
+    // and was coerced into innerHTML by the icon builders.
+    // _safeCssColor maps non-strings to the fallback; keys with
+    // no fallback are deleted, never left raw.
     for (const key of Object.keys(colors)) {
-        if (typeof colors[key] === "string") {
-            colors[key] = window._safeCssColor(colors[key], colorFallbacks[key]);
-        }
+        const safe = window._safeCssColor(colors[key], colorFallbacks[key]);
+        if (safe === undefined) delete colors[key];
+        else colors[key] = safe;
     }
     for (const key of Object.keys(globe)) {
-        if (typeof globe[key] === "string") {
-            globe[key] = window._safeCssColor(globe[key], undefined);
-        }
+        const safe = window._safeCssColor(globe[key], undefined);
+        if (safe === undefined) delete globe[key];
+        else globe[key] = safe;
     }
     cssvars.font_main = fontMain;
     cssvars.font_main_light = fontMainLight;
@@ -302,6 +312,7 @@ publish("openShortcutsHelp", (): void => {
             'Toggle the on-screen keyboard\'s "Password Mode", which allows you to safely<br>type sensitive information even if your screen might be recorded (disable visual input feedback).',
         DEV_DEBUG: "Open Chromium Dev Tools, for debugging purposes.",
         DEV_RELOAD: "Trigger front-end hot reload.",
+        FOCUS_REGION: "Move keyboard focus between the terminal, shell tabs, file browser and top processes.",
     };
 
     let appList = "";
@@ -316,6 +327,17 @@ publish("openShortcutsHelp", (): void => {
                         <td>${shortcutsDefinition[action] || window._escapeHtml(action)}</td>
                     </tr>`;
         });
+
+    // F6 is renderer-local (not a registered global shortcut),
+    // so it has no shortcuts.json entry to list; show it anyway
+    // unless the user defined the action themselves.
+    if (!window.shortcuts.some((e) => e.type === "app" && (e.action as string) === "FOCUS_REGION")) {
+        appList += `<tr>
+                        <td>YES</td>
+                        <td><input disabled type="text" maxlength=25 aria-label="Trigger for FOCUS_REGION" value="F6"></td>
+                        <td>${shortcutsDefinition.FOCUS_REGION}</td>
+                    </tr>`;
+    }
 
     let customList = "";
     window.shortcuts
@@ -509,6 +531,23 @@ window.addEventListener("blur", () => {
     _shortcutFocusGeneration++;
     window.edex.shortcuts.unregisterAll();
 });
+
+// F6 focus-region cycle: plain F6 only, never while a modal
+// owns focus (cycleFocusRegion also guards). Capture phase:
+// xterm's textarea handler would otherwise send F6 to the PTY
+// before a bubble listener saw it. This is the only shell key
+// the renderer takes for focus escape.
+document.addEventListener(
+    "keydown",
+    (e) => {
+        if (e.key === "F6" && !e.ctrlKey && !e.altKey && !e.metaKey && !document.querySelector(".modal_popup")) {
+            e.preventDefault();
+            e.stopPropagation();
+            window.useAppShortcut("FOCUS_REGION").catch((err: unknown) => console.warn(err));
+        }
+    },
+    true
+);
 
 document.addEventListener("keydown", (e) => {
     if (e.key === "Alt") {

@@ -48,3 +48,8 @@ div#mod_sysinfo h2 {
     margin: 0vh;
     white-space: nowrap;
 }
+
+/* Readout values stay copyable. */
+div#mod_sysinfo h2 {
+    user-select: text !important;
+}

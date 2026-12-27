@@ -198,7 +198,7 @@ test("FuzzyFinder can submit a file literally named 'No results'", async () => {
             "placeholder rendered"
         );
         const rows = [...document.querySelectorAll("#fuzzyFinder-results li")];
-        assert.equal(rows[0].getAttribute("role"), null);
+        assert.equal(rows[0].getAttribute("role"), "presentation");
         assert.equal(rows[0].classList.contains("fuzzyFinderMatchSelected"), false);
         assert.equal(document.getElementById("fuzzyFinder").getAttribute("aria-activedescendant"), null);
     } finally {

@@ -51,6 +51,55 @@ export function createOpenFuzzyFinder<C>(deps: {
     };
 }
 
+// F6 focus-region cycle (terminal -> tab strip -> filesystem
+// roving row -> top processes -> terminal): the one key taken
+// from the shell, so keyboard users can escape the terminal
+// without tabbing through every panel. Missing regions (empty
+// filesystem, toplist not mounted yet) are skipped; an open
+// modal keeps focus, so the cycle is a no-op there.
+export function cycleFocusRegion(): boolean {
+    if (document.querySelector(".modal_popup")) return false;
+    const w: ShortcutWindow = window;
+    const regions: { name: string; focus: () => boolean }[] = [
+        {
+            name: "terminal",
+            focus: () => {
+                const term = w.term?.[w.currentTerm] as { term?: { focus?: () => void } } | undefined;
+                if (typeof term?.term?.focus !== "function") return false;
+                term.term.focus();
+                return true;
+            },
+        },
+        {
+            name: "tabs",
+            focus: () =>
+                focusFirst("#main_shell_tabs [tabindex='0']") || focusFirst("#main_shell_tabs [data-shell-tab]"),
+        },
+        { name: "filesystem", focus: () => focusFirst("#fs_disp_container [tabindex='0']") },
+        { name: "toplist", focus: () => focusFirst("#mod_toplist button") },
+    ];
+    const active = document.activeElement;
+    const current = active?.closest("#main_shell_tabs")
+        ? "tabs"
+        : active?.closest("#fs_disp_container")
+          ? "filesystem"
+          : active?.closest("#mod_toplist")
+            ? "toplist"
+            : "terminal";
+    const start = regions.findIndex((region) => region.name === current);
+    for (let step = 1; step <= regions.length; step++) {
+        if (regions[(start + step) % regions.length]!.focus()) return true;
+    }
+    return false;
+}
+
+function focusFirst(selector: string): boolean {
+    const el = document.querySelector<HTMLElement>(selector);
+    if (!el) return false;
+    el.focus();
+    return document.activeElement === el;
+}
+
 export function createUseAppShortcut(deps: { openFuzzyFinder: () => Promise<void> }) {
     return async (action: string): Promise<boolean> => {
         const w: ShortcutWindow = window;
@@ -74,6 +123,7 @@ export function createUseAppShortcut(deps: { openFuzzyFinder: () => Promise<void
             FS_LIST_VIEW: fsReady,
             FS_DOTFILES: fsReady,
             KB_PASSMODE: Boolean(w.keyboard?.container),
+            FOCUS_REGION: termReady,
             DEV_DEBUG: typeof w.edex?.window?.toggleDevTools === "function",
             DEV_RELOAD: typeof w.location?.reload === "function",
         };
@@ -144,6 +194,8 @@ export function createUseAppShortcut(deps: { openFuzzyFinder: () => Promise<void
             case "KB_PASSMODE":
                 w.keyboard?.togglePasswordMode();
                 return true;
+            case "FOCUS_REGION":
+                return cycleFocusRegion();
             case "DEV_DEBUG":
                 await w.edex?.window?.toggleDevTools?.();
                 return true;

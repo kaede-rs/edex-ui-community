@@ -72,7 +72,7 @@ publish("remakeKeyboard", async (layout?: string): Promise<void> => {
     // filesystem) after unmount removes the section.
     document.body.insertAdjacentHTML(
         "beforeend",
-        `<section id="keyboard" style="opacity:0; width: 0px; overflow: hidden;"></section>`
+        `<section id="keyboard" aria-hidden="true" style="opacity:0; width: 0px; overflow: hidden;"></section>`
     );
     mountKeyboard(loaded);
     await window.edex.settings.setKbOverride(layout);

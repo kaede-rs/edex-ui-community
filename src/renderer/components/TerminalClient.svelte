@@ -436,6 +436,43 @@
     parent.addEventListener("touchend", onTouchEnd);
     parent.addEventListener("touchcancel", onTouchEnd);
 
+    // Native paste (Ctrl+V, Shift+Insert, context menu) reaches
+    // xterm's own handler unsanitized: intercept in capture
+    // phase on the container and route through the same
+    // sanitization/confirm as the app-shortcut paste below.
+    // Cross-source dedupe: a platform that fires both the
+    // global shortcut and a paste event for one keypress must
+    // not paste twice (same text, other source, <500ms).
+    let lastPaste: { text: string; at: number; source: string } | null = null;
+    function pasteText(raw: string, source: "shortcut" | "native"): void {
+        if (destroyed) return;
+        // Strip bracketed-paste escapes/control chars before
+        // typing into the shell: a pasted ESC[201~ must not end
+        // bracketed paste early and execute the rest.
+        const text = sanitizePasteText(raw);
+        if (!text) return;
+        const now = Date.now();
+        if (lastPaste && lastPaste.source !== source && lastPaste.text === text && now - lastPaste.at < 500) {
+            return;
+        }
+        lastPaste = { text, at: now, source };
+        const multiline = /[\r\n]/.test(text);
+        const bracketed = term.modes && term.modes.bracketedPasteMode;
+        if (multiline && bracketed) {
+            write("\x1b[200~" + text + "\x1b[201~");
+        } else if (multiline && !window.confirm("Paste multiple lines into the terminal?")) {
+            return;
+        } else {
+            write(text);
+        }
+    }
+    const onNativePaste = (e: ClipboardEvent): void => {
+        e.preventDefault();
+        e.stopPropagation();
+        pasteText(e.clipboardData?.getData("text/plain") ?? "", "native");
+    };
+    parent.addEventListener("paste", onNativePaste, true);
+
     const helperTextarea = parent.querySelector(".xterm-helper-textarea") as HTMLElement;
     const onHelperKeydown = (e: KeyboardEvent): void => {
         if (e.key === "F11" && w.settings.allowWindowed) {
@@ -464,6 +501,7 @@
         if (unsubscribeMessages) unsubscribeMessages();
         unsubscribeMessages = null;
         parent.removeEventListener("wheel", onWheel);
+        parent.removeEventListener("paste", onNativePaste, true);
         parent.removeEventListener("touchstart", onTouchStart);
         parent.removeEventListener("touchmove", onTouchMove);
         parent.removeEventListener("touchend", onTouchEnd);
@@ -559,23 +597,7 @@
             handle.clipboard.didCopy = true;
         },
         paste: async () => {
-            // Strip bracketed-paste escapes/control chars
-            // before typing into the shell: a
-            // pasted ESC[201~ must not end bracketed paste
-            // early and execute the rest as keystrokes.
-            const text = sanitizePasteText(await w.edex.clipboard.readText());
-            if (text) {
-                const multiline = /[\r\n]/.test(text);
-                const bracketed = term.modes && term.modes.bracketedPasteMode;
-                if (multiline && bracketed) {
-                    write("\x1b[200~" + text + "\x1b[201~");
-                } else if (multiline && !window.confirm("Paste multiple lines into the terminal?")) {
-                    handle.clipboard.didCopy = false;
-                    return;
-                } else {
-                    write(text);
-                }
-            }
+            pasteText(await w.edex.clipboard.readText(), "shortcut");
             handle.clipboard.didCopy = false;
         },
         didCopy: false,

@@ -29,24 +29,51 @@
         }
     };
 
-    // Inverse of main's splitShellArgs (settingsNormalize):
-    // quote only args that need it, with a quote form that
-    // parser round-trips. Plain join(" ") split args containing
-    // spaces on an unchanged save. POSIX: double quotes with
-    // backslash escapes. Windows: backslash is a path separator
-    // there, not an escape, so pick whichever quote character
-    // the arg does not contain.
-    export const joinShellArgs = (args: string[], platform?: string): string =>
-        args
+    // Inverse of main's splitShellArgs (settingsNormalize),
+    // shell-kind aware like its shellArgKind: platform alone
+    // mis-quotes cmd (single quotes are literal there, not
+    // grouping) and Git-Bash on Windows (backslash escapes).
+    // Quote only args that need it. PowerShell/cmd: backslash
+    // is a path separator, so quote with whichever character
+    // the arg lacks; an arg with both quotes concatenates
+    // single-quoted runs around double-quoted single quotes
+    // (the splitter joins adjacent quoted runs into one arg).
+    // cmd has no literal-double-quote form in that splitter:
+    // the escaped form fails loudly on save instead of
+    // silently dropping the quotes.
+    const POSIX_ARG_SHELLS = new Set([
+        "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "pdksh", "oksh", "yash", "fish",
+    ]);
+    const shellArgKind = (platform?: string, shell?: string): "posix" | "powershell" | "cmd" => {
+        const base = (typeof shell === "string" ? shell.split(/[\\/]/).pop() || "" : "")
+            .toLowerCase()
+            .replace(/^-/, "")
+            .replace(/\.exe$/, "");
+        if (base === "cmd") return "cmd";
+        if (base === "powershell" || base === "pwsh" || base === "powershell-preview") return "powershell";
+        if (POSIX_ARG_SHELLS.has(base)) return "posix";
+        return platform === "win32" ? "powershell" : "posix";
+    };
+    export const joinShellArgs = (args: string[], platform?: string, shell?: string): string => {
+        const kind = shellArgKind(platform, shell);
+        return args
             .map((arg) => {
                 if (arg !== "" && !/[\s"'\\]/.test(arg)) return arg;
-                if (platform === "win32") {
-                    if (!arg.includes('"')) return `"${arg}"`;
+                if (kind === "posix") {
+                    return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+                }
+                if (!arg.includes('"')) return `"${arg}"`;
+                if (kind === "powershell") {
                     if (!arg.includes("'")) return `'${arg}'`;
+                    return arg
+                        .split("'")
+                        .map((run) => (run === "" ? "" : `'${run}'`))
+                        .join(`"'"`);
                 }
                 return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
             })
             .join(" ");
+    };
 
     export const writeSettingsFile = async (): Promise<void> => {
         const w = window as EditorWindow;
@@ -172,7 +199,7 @@
             desc: "Arguments to pass to the shell",
             kind: "text",
             value: Array.isArray(s.shellArgs)
-                ? joinShellArgs(s.shellArgs, w.edexAppInfo?.platform)
+                ? joinShellArgs(s.shellArgs, w.edexAppInfo?.platform, s.shell)
                 : s.shellArgs || "",
         },
         { key: "cwd", desc: "Working Directory to start in", kind: "text", value: s.cwd || "" },
@@ -332,4 +359,5 @@
     ];
 </script>
 
-<table id="settingsEditor"><tbody><tr><th>Key</th><th>Description</th><th>Value</th></tr>{#each rows as row (row.key)}<tr><td><label for="settingsEditor-{row.key}">{row.key}</label></td><td id="settingsEditor-{row.key}-desc">{row.desc}</td><td>{#if row.kind === "select"}<select id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc">{#each row.options as option}<option>{option}</option>{/each}</select>{:else}<input type={row.kind} id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" value={row.value} />{/if}</td></tr>{/each}</tbody></table><h6 id="settingsEditorStatus" aria-live="polite">Loaded values from memory</h6><br />
+<!-- svelte-ignore a11y_no_redundant_roles -- tbody is display:block; explicit roles restore table semantics -->
+<table id="settingsEditor" role="table" aria-label="Settings"><tbody role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Key</th><th scope="col" role="columnheader">Description</th><th scope="col" role="columnheader">Value</th></tr>{#each rows as row (row.key)}<tr role="row"><td role="cell"><label for="settingsEditor-{row.key}">{row.key}</label></td><td role="cell" id="settingsEditor-{row.key}-desc">{row.desc}</td><td role="cell">{#if row.kind === "select"}<select id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc">{#each row.options as option}<option>{option}</option>{/each}</select>{:else}<input type={row.kind} id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" value={row.value} />{/if}</td></tr>{/each}</tbody></table><h6 id="settingsEditorStatus" aria-live="polite">Loaded values from memory</h6><br />

@@ -91,3 +91,8 @@ div#mod_globe.offline canvas {
 div#mod_globe.offline h3 {
     opacity: 1;
 }
+
+/* Endpoint readout stays copyable. */
+.mod_globe_headerInfo {
+    user-select: text !important;
+}

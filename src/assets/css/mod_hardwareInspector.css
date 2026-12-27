@@ -47,3 +47,8 @@ div#mod_hardwareInspector_inner > div > * {
 div#mod_hardwareInspector_inner > div > h2 {
     opacity: 0.5;
 }
+
+/* Readout values stay copyable. */
+div#mod_hardwareInspector_inner > div > h2 {
+    user-select: text !important;
+}

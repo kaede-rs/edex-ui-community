@@ -153,4 +153,4 @@
     });
 </script>
 
-<div id="mod_sysinfo"><div><h1>{year}</h1><h2>{monthDay}</h2></div><div><h1>UPTIME</h1><h2>{@html uptimeHtml}</h2></div><div><h1>TYPE</h1><h2>{os}</h2></div><div><h1>POWER</h1><h2>{power}</h2></div></div>
+<div id="mod_sysinfo" role="region" aria-label="System information"><div><h1 role="presentation">{year}</h1><h2 role="presentation">{monthDay}</h2></div><div><h1 role="presentation">UPTIME</h1><h2 role="presentation">{@html uptimeHtml}</h2></div><div><h1 role="presentation">TYPE</h1><h2 role="presentation">{os}</h2></div><div><h1 role="presentation">POWER</h1><h2 role="presentation">{power}</h2></div></div>

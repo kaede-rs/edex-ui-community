@@ -160,8 +160,16 @@
                         runsBeforeGeoIPUpdate = 10;
                     } catch (e) {
                         if (!isCurrent()) return;
-                        const attempts = (failedAttempts[String(e)] || 0) + 1;
-                        failedAttempts[String(e)] = attempts;
+                        // Cap distinct error keys (messages embed
+                        // varying detail): oldest evicted first,
+                        // so the map cannot grow for the session.
+                        const errorKey = String(e);
+                        if (!(errorKey in failedAttempts)) {
+                            const keys = Object.keys(failedAttempts);
+                            while (keys.length >= 32) delete failedAttempts[keys.shift() as string];
+                        }
+                        const attempts = (failedAttempts[errorKey] || 0) + 1;
+                        failedAttempts[errorKey] = attempts;
                         // Log the first failures only, but never
                         // return here: that skipped the ping
                         // below, and with runsBeforeGeoIPUpdate
@@ -247,4 +255,4 @@
     });
 </script>
 
-<div id="mod_netstat"><div id="mod_netstat_inner"><h1>NETWORK STATUS<i id="mod_netstat_iname">{iname}</i></h1><div id="mod_netstat_innercontainer"><div><h1>STATE</h1><h2>{stateText}</h2></div><div><h1>IPv4</h1><h2>{ipv4Text}</h2></div><div><h1>PING</h1><h2>{pingText}</h2></div></div></div></div>
+<div id="mod_netstat" role="region" aria-label="Network status"><div id="mod_netstat_inner"><h1 role="presentation">NETWORK STATUS<i id="mod_netstat_iname">{iname}</i></h1><div id="mod_netstat_innercontainer"><div><h1 role="presentation">STATE</h1><h2 role="presentation">{stateText}</h2></div><div><h1 role="presentation">IPv4</h1><h2 role="presentation">{ipv4Text}</h2></div><div><h1 role="presentation">PING</h1><h2 role="presentation">{pingText}</h2></div></div></div></div>

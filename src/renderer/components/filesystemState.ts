@@ -17,8 +17,8 @@ import { FS_ENTRY_KIND, type Theme } from "../../shared/rpcSchema.js";
 // DocReader/MediaPlayer are dynamic-imported at open time
 // (modal-only surfaces; keeps pdf/media UI out of the boot bundle).
 
-export type Icon = { width: number; height: number; svg: string };
-export type FsEntry = {
+type Icon = { width: number; height: number; svg: string };
+type FsEntry = {
     name: string;
     path?: string;
     type: string;
@@ -62,10 +62,10 @@ const DATE_FORMAT = new Intl.DateTimeFormat();
 
 function buildRowInnerHTML(
     row: FsRow,
-    iconcolor: string,
+    iconColor: string,
     formatBytes: (bytes: number, decimals?: number) => string
 ): string {
-    return `<svg viewBox="0 0 ${row.icon.width} ${row.icon.height}" fill="${iconcolor}">
+    return `<svg viewBox="0 0 ${row.icon.width} ${row.icon.height}" fill="${iconColor}" aria-hidden="true" focusable="false">
                                 ${row.icon.svg}
                             </svg>
                             <h3>${window._escapeHtml(row.name)}</h3>
@@ -175,7 +175,7 @@ function setStaticHtml(el: HTMLElement, html: string): void {
 // Fixed eDEX icons (theme/kb/settings entries): built from the
 // loaded theme only for the folder-badge fill, so this stays a
 // pure module function instead of attach() inline state.
-export function buildEdexIcons(theme: Theme): Record<string, Icon> {
+function buildEdexIcons(theme: Theme): Record<string, Icon> {
     return {
         theme: {
             width: 24,
@@ -209,13 +209,13 @@ export class FilesystemState {
     container!: HTMLElement;
     spaceBarEl!: HTMLElement;
     cwd: FsEntry[] = [];
-    cwd_path: string | null = null;
-    iconcolor!: string;
+    cwdPath: string | null = null;
+    iconColor!: string;
     private _formatBytes: (bytes: number, decimals?: number) => string = formatDiskSize;
     icons: Record<string, Icon> | null = null;
     edexIcons!: Record<string, Icon>;
     filesContainer!: HTMLElement;
-    space_bar!: { text: HTMLElement; bar: HTMLProgressElement };
+    spaceBar!: { text: HTMLElement; bar: HTMLProgressElement };
     fsBlock: FsBlock | null = null;
     dirpath = "";
     failed = false;
@@ -266,13 +266,13 @@ export class FilesystemState {
         this.container = refs.container;
         this.filesContainer = refs.filesContainer;
         this.spaceBarEl = refs.spaceBarEl;
-        this.space_bar = { text: refs.spaceBarText, bar: refs.spaceBarProgress };
+        this.spaceBar = { text: refs.spaceBarText, bar: refs.spaceBarProgress };
         this._deferred = deferred;
         this._started = !deferred;
         this._unsubscribeFsChanged = null;
         this.cwd = [];
-        this.cwd_path = null;
-        this.iconcolor = `rgb(${window.theme.r}, ${window.theme.g}, ${window.theme.b})`;
+        this.cwdPath = null;
+        this.iconColor = `rgb(${window.theme.r}, ${window.theme.g}, ${window.theme.b})`;
         // File icons (file-icons.json) and the icon matcher live in main
         // now (edex.assets); loaded lazily and cached — render() is
         // async, so the first render awaits them deterministically.
@@ -529,7 +529,7 @@ export class FilesystemState {
         this._syncSpaceBarA11y();
         setStaticHtml(
             this.filesContainer,
-            `<h2 id="fs_disp_error" style="display:block;width:auto;height:auto;overflow:visible;` +
+            `<h2 id="fs_disp_error" role="alert" style="display:block;width:auto;height:auto;overflow:visible;` +
                 `position:relative;top:-1.5vh;left:-0.35vw;cursor:default;animation-name:none;">` +
                 `CANNOT ACCESS CURRENT WORKING DIRECTORY</h2>`
         );
@@ -548,8 +548,8 @@ export class FilesystemState {
         term.oncwdchange = (cwd: string | null) => {
             if (this._noTracking) return;
 
-            if (!this._destroyed && cwd && cwd !== this.cwd_path && window.currentTerm === num) {
-                this.cwd_path = cwd;
+            if (!this._destroyed && cwd && cwd !== this.cwdPath && window.currentTerm === num) {
+                this.cwdPath = cwd;
                 if (cwd.startsWith("FALLBACK |-- ")) {
                     this.readFS(cwd.slice(13));
                     this._noTracking = true;
@@ -1224,7 +1224,7 @@ export class FilesystemState {
                 // Identity across renders: action + path (name for path-less showDisks/up). Signature is the
                 // raw field tuple, not built HTML (which embeds the whole icon SVG).
                 key: dupCount === 0 ? baseKey : `${baseKey}#${dupCount}`,
-                html: `${className}\0${action}\0${e.name}\0${type}\0${e.size ?? ""}\0${e.lastAccessed ?? ""}\0${iconNames[blockIndex] || ""}\0${this.iconcolor}`,
+                html: `${className}\0${action}\0${e.name}\0${type}\0${e.size ?? ""}\0${e.lastAccessed ?? ""}\0${iconNames[blockIndex] || ""}\0${this.iconColor}`,
                 className,
                 action,
                 icon,
@@ -1337,7 +1337,7 @@ export class FilesystemState {
             if (animateKeys.has(row.key) || el.classList.contains("animationWait")) {
                 el.className = `${row.className} animationWait`;
                 this._pendingReveal = true;
-                setStaticHtml(el, buildRowInnerHTML(row, this.iconcolor, this._formatBytes));
+                setStaticHtml(el, buildRowInnerHTML(row, this.iconColor, this._formatBytes));
                 toReveal.push(el);
             }
             if (el.title !== row.name) el.title = row.name;
@@ -1405,8 +1405,8 @@ export class FilesystemState {
         // result (or failure) may paint the space bar.
         const token = ++this._diskUsageToken;
         this.fsBlock = null;
-        setStaticHtml(this.space_bar.text, "Calculating available space...");
-        this.space_bar.bar.removeAttribute("value");
+        setStaticHtml(this.spaceBar.text, "Calculating available space...");
+        this.spaceBar.bar.removeAttribute("value");
 
         window.si
             .fsSize()
@@ -1420,8 +1420,8 @@ export class FilesystemState {
             })
             .catch(() => {
                 if (token !== this._diskUsageToken) return;
-                setStaticHtml(this.space_bar.text, "Could not calculate mountpoint usage.");
-                this.space_bar.bar.value = 100;
+                setStaticHtml(this.spaceBar.text, "Could not calculate mountpoint usage.");
+                this.spaceBar.bar.value = 100;
             });
     }
 
@@ -1431,8 +1431,8 @@ export class FilesystemState {
         // fsSize fallback [] on a sysinfo failure — is the
         // failure display, not a stuck "Calculating...".
         if (fsBlock === null) {
-            setStaticHtml(this.space_bar.text, "Could not calculate mountpoint usage.");
-            this.space_bar.bar.value = 100;
+            setStaticHtml(this.spaceBar.text, "Could not calculate mountpoint usage.");
+            this.spaceBar.bar.value = 100;
             return;
         }
 
@@ -1446,21 +1446,21 @@ export class FilesystemState {
 
         if (!isNaN(fsBlock.use)) {
             setStaticHtml(
-                this.space_bar.text,
+                this.spaceBar.text,
                 `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${Math.round(fsBlock.use)}%</strong>`
             );
-            this.space_bar.bar.value = Math.round(fsBlock.use);
+            this.spaceBar.bar.value = Math.round(fsBlock.use);
         } else if (fsBlock.size > 0 && !isNaN((fsBlock.used / fsBlock.size) * 100)) {
             const usage = Math.round((fsBlock.used / fsBlock.size) * 100);
 
             setStaticHtml(
-                this.space_bar.text,
+                this.spaceBar.text,
                 `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${usage}%</strong>`
             );
-            this.space_bar.bar.value = usage;
+            this.spaceBar.bar.value = usage;
         } else {
-            setStaticHtml(this.space_bar.text, "Could not calculate mountpoint usage.");
-            this.space_bar.bar.value = 100;
+            setStaticHtml(this.spaceBar.text, "Could not calculate mountpoint usage.");
+            this.spaceBar.bar.value = 100;
         }
     }
 
@@ -1507,7 +1507,7 @@ export class FilesystemState {
                         props: {
                             path: block.path as string,
                             icons: this.icons as Record<string, Icon>,
-                            iconcolor: this.iconcolor,
+                            iconcolor: this.iconColor,
                         },
                     })
                 );

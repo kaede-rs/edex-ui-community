@@ -125,3 +125,9 @@ h3#mod_ramwatcher_swaptext {
     align-self: center;
     text-align: right;
 }
+
+/* Memory/swap readouts stay copyable. */
+#mod_ramwatcher_info,
+#mod_ramwatcher_swaptext {
+    user-select: text !important;
+}

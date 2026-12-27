@@ -75,3 +75,8 @@ div#mod_netstat_innercontainer h1 {
 div#mod_netstat_innercontainer h2 {
     margin: 0vh;
 }
+
+/* Readout values (IPv4/ping/state) stay copyable. */
+div#mod_netstat_innercontainer h2 {
+    user-select: text !important;
+}

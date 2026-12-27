@@ -3,7 +3,7 @@
 // limitFPS 15 inside render(): four charts = 240 wakeups/s for
 // 60 renders. One 15Hz interval renders every registered chart;
 // appearance and effective frame rate are unchanged.
-export interface SmoothieChartLike {
+interface SmoothieChartLike {
     streamTo: (canvas: HTMLElement | null, delay: number) => void;
     stop: () => void;
     render?: () => void;

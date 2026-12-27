@@ -15,17 +15,26 @@
     }
 
     export function updateInfo(): void {
-        window.si.system().then((d: { manufacturer: string; model: string }) => {
-            window.si.chassis().then((e: { type: string }) => {
+        // A failed si call must not leave the panel stuck on
+        // NONE forever with an unhandled rejection: show the
+        // failure in place of the values it could not read.
+        window.si
+            .system()
+            .then(async (d: { manufacturer: string; model: string }) => {
+                const e = (await window.si.chassis()) as { type: string };
                 manufacturer = trimDataString(d.manufacturer);
                 model = trimDataString(d.model, d.manufacturer, e.type);
                 chassis = e.type;
+            })
+            .catch(() => {
+                manufacturer = "ERROR";
+                model = "ERROR";
+                chassis = "ERROR";
             });
-        });
     }
 
     // Manufacturer/model/chassis are static: fetch once, no re-poll.
     onMount(updateInfo);
 </script>
 
-<div id="mod_hardwareInspector"><div id="mod_hardwareInspector_inner"><div><h1>MANUFACTURER</h1><h2 id="mod_hardwareInspector_manufacturer">{manufacturer}</h2></div><div><h1>MODEL</h1><h2 id="mod_hardwareInspector_model">{model}</h2></div><div><h1>CHASSIS</h1><h2 id="mod_hardwareInspector_chassis">{chassis}</h2></div></div></div>
+<div id="mod_hardwareInspector" role="region" aria-label="Hardware"><div id="mod_hardwareInspector_inner"><div><h1 role="presentation">MANUFACTURER</h1><h2 role="presentation" id="mod_hardwareInspector_manufacturer">{manufacturer}</h2></div><div><h1 role="presentation">MODEL</h1><h2 role="presentation" id="mod_hardwareInspector_model">{model}</h2></div><div><h1 role="presentation">CHASSIS</h1><h2 role="presentation" id="mod_hardwareInspector_chassis">{chassis}</h2></div></div></div>
