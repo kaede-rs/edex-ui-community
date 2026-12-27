@@ -58,6 +58,55 @@ export function confirmRefusalMessage(action: string, result: ConfirmResult): st
     }
 }
 
+// One judged confirmation: dialog text plus a key identifying
+// the exact diff shown, so a baseline that moved during the
+// dialog (fresh key) re-confirms instead of riding the approval.
+export interface BaselineConfirmation {
+    title: string;
+    detail: string;
+    // Action named in the refusal message ("settings save", ...).
+    refusalAction: string;
+    key: string;
+}
+
+export interface ConfirmBaselineChangeOptions {
+    // Read the current baseline and judge it: null = nothing to
+    // confirm. May throw via reject (detail too large, ...).
+    // Called again after every dialog; side effects that must
+    // track the freshest baseline belong here.
+    judge: () => BaselineConfirmation | null;
+    confirm: (title: string, detail: string, contentKey?: string) => Promise<ConfirmResult>;
+    reject: (message: string) => never;
+    changedMessage: string;
+    contentKey?: string;
+    // Superseded while the dialog was open (e.g. shortcut
+    // unregister on blur): discard quietly instead of acting on
+    // the answer. Checked after every dialog await.
+    isStale?: () => boolean;
+}
+
+// Baseline TOCTOU loop shared by saveSettings/registerAll: the
+// dialog is an await window where the on-disk baseline can
+// change under the diff the user approved, so re-read and
+// re-judge after every dialog; a changed diff re-confirms, and
+// the final check runs with no await before the caller acts.
+// Bounded: a baseline that keeps moving fails closed. Returns
+// false only when isStale discarded the request.
+export async function confirmBaselineChange(options: ConfirmBaselineChangeOptions): Promise<boolean> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+        const confirmation = options.judge();
+        if (!confirmation) return true;
+        const verdict = await options.confirm(confirmation.title, confirmation.detail, options.contentKey);
+        if (options.isStale?.()) return false;
+        if (!verdict.allowed) {
+            options.reject(confirmRefusalMessage(confirmation.refusalAction, verdict));
+        }
+        const fresh = options.judge();
+        if (!fresh || fresh.key === confirmation.key) return true;
+    }
+    return options.reject(options.changedMessage);
+}
+
 export class ConfirmQueue {
     private readonly showDialog: (title: string, detail: string) => Promise<boolean>;
     private readonly now: () => number;

@@ -49,6 +49,15 @@ const ENV_DENYLIST = new Set([
     "SSL_CERT_DIR",
     "REQUESTS_CA_BUNDLE",
     "OPENSSL_CONF",
+    // TLS verification off / CA redirection for children: a
+    // persisted NODE_TLS_REJECT_UNAUTHORIZED=0 (or the Python/git
+    // spellings) silently MITMs every later fetch; CURL_CA_BUNDLE
+    // and GIT_SSL_CAINFO are the CA-file class above.
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "PYTHONHTTPSVERIFY",
+    "GIT_SSL_NO_VERIFY",
+    "CURL_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
     // Runtime/agent injection: JVM agents, .NET startup hooks, git exec/template dirs.
     // GNUPGHOME/XDG_CONFIG_HOME move config/key lookup; SHELL/SSH_AUTH_SOCK redirect spawned shell
     // and signing agent.
@@ -140,6 +149,13 @@ const ENV_DENYLIST = new Set([
     "GST_PLUGIN_SYSTEM_PATH",
     "GST_PLUGIN_SYSTEM_PATH_1_0",
     "GST_PLUGIN_SCANNER",
+    // Vulkan loader: ICD/layer manifests name shared libraries
+    // every Vulkan child loads (VK_DRIVER_FILES/VK_ADD_LAYER_PATH
+    // are the current spellings of the same lookup).
+    "VK_ICD_FILENAMES",
+    "VK_DRIVER_FILES",
+    "VK_LAYER_PATH",
+    "VK_ADD_LAYER_PATH",
     "KUBECONFIG",
     "DOCKER_CONFIG",
     "DOCKER_HOST",

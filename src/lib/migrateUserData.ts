@@ -5,6 +5,7 @@
 // items once. Never overwrite existing files, never follow symlinks (source or dest parent),
 // log-and-ignore failures: migration must never block startup.
 
+import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readFileCappedSync } from "./jsonFile.js";
@@ -97,8 +98,11 @@ export function planUserDataMigration(
     const copies = [];
     const skipped = [];
     for (const entry of oldEntries) {
-        const top = entry.rel.split("/")[0] ?? "";
-        if (!MIGRATION_ITEMS.includes(top) || entry.rel.includes("..")) {
+        const segments = entry.rel.split("/");
+        const top = segments[0] ?? "";
+        // Segment check, not substring: themes/my..theme.json is a
+        // legal name, only a whole ".." segment escapes.
+        if (!MIGRATION_ITEMS.includes(top) || segments.includes("..")) {
             skipped.push(entry.rel);
             continue;
         }
@@ -171,6 +175,53 @@ function listTree(root: string): { entries: TreeEntry[]; incomplete: boolean } {
     };
     walk(root, "", 0);
     return { entries, incomplete };
+}
+
+// Copy src onto dest exclusively and atomically: copy to a temp
+// in the dest dir, fdatasync, then hard-link into place (link
+// fails EEXIST rather than overwriting). A crash mid-copy leaves
+// only the temp, never a truncated dest that later boots treat
+// as migrated settings. Filesystems without hard links fall
+// back to rename after re-checking dest is still absent.
+function copyFileExclusiveAtomic(src: string, dest: string): void {
+    const tmp = `${dest}.edex-migrate-tmp-${process.pid}-${randomBytes(6).toString("hex")}`;
+    try {
+        fs.copyFileSync(src, tmp, fs.constants.COPYFILE_EXCL);
+        // Best-effort durability: a read-only source copies to a
+        // read-only temp that cannot open r+ for fdatasync; the
+        // link below still gives atomicity without it.
+        try {
+            const fd = fs.openSync(tmp, "r+");
+            try {
+                fs.fdatasyncSync(fd);
+            } finally {
+                fs.closeSync(fd);
+            }
+        } catch {
+            // Sync is a bonus; never block the copy on it.
+        }
+        try {
+            fs.linkSync(tmp, dest);
+        } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            if (code !== "EPERM" && code !== "EINVAL" && code !== "ENOTSUP" && code !== "EXDEV") throw err;
+            try {
+                fs.lstatSync(dest);
+            } catch {
+                fs.renameSync(tmp, dest);
+                return;
+            }
+            const exists = new Error(`destination already exists: ${dest}`) as NodeJS.ErrnoException;
+            exists.code = "EEXIST";
+            throw exists;
+        }
+    } finally {
+        try {
+            fs.unlinkSync(tmp);
+        } catch {
+            // Temp renamed away or never created; outcome stands.
+        }
+    }
 }
 
 // Run the migration. Returns the list of copied relative paths
@@ -251,7 +302,7 @@ export function migrateUserData(
         // Retryable failures hold the pending marker unbounded;
         // permanent ones (oversized source, symlinked dest parent)
         // only up to MAX_PERMANENT_ATTEMPTS boots. Existing dests
-        // are never re-copied (plan + COPYFILE_EXCL). The copy-cap
+        // are never re-copied (plan + exclusive link). The copy-cap
         // tail and any unenumerated part of the source tree count
         // as failures too: silently truncating either would strand
         // the remainder once settings.json lands and migration
@@ -308,7 +359,7 @@ export function migrateUserData(
                     log(`userData migration: skipping ${rel} (destination parent is a symlink)`);
                     continue;
                 }
-                fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
+                copyFileExclusiveAtomic(src, dest);
                 copied.push(rel);
             } catch (err) {
                 // EEXIST: dest appeared since planning; it exists,

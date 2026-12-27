@@ -1,7 +1,8 @@
 // Shell-command shortcuts not in shortcuts.json need main
 // confirmation first.
+import { createHash } from "node:crypto";
 import { appShortcutsConfirmationDetail, shellShortcutsConfirmationDetail } from "../lib/confirmPolicy.js";
-import { confirmRefusalMessage } from "../lib/confirmQueue.js";
+import { confirmBaselineChange } from "../lib/confirmQueue.js";
 import {
     APP_SHORTCUT_ACTIONS,
     MAX_SHORTCUTS,
@@ -25,6 +26,14 @@ export function registerShortcutsBridge(ctx: BootContext): void {
     const { readJsonFile, confirmInMain, reject, log } = ctx;
     const { shortcutsFile } = ctx.paths;
     const capShortcuts = createShortcutsCapper((message) => log.warn(message));
+    // Registration generation: focus registers, blur unregisters,
+    // and a confirm dialog can outlive both. Every registerAll /
+    // unregisterAll bumps the generation; a registerAll whose
+    // generation was superseded while its dialog was open
+    // discards the answer instead of resurrecting global
+    // shortcuts for an unfocused window (or double-registering
+    // after focus spam).
+    let generation = 0;
     // Global shortcuts: main registers, forwards the descriptor; renderer owns the action. Trigger
     // is a string, type app|shell, app actions allowlisted (TAB_X -> TAB_1..TAB_5, first X in the
     // trigger, as the renderer did), shell commands main never executes. Failed registrations are
@@ -36,6 +45,7 @@ export function registerShortcutsBridge(ctx: BootContext): void {
         // Over-cap truncates (warn once) instead of rejecting, so
         // an oversized shortcuts.json cannot block registration.
         const capped = capShortcuts(shortcuts as ShortcutDescriptor[]);
+        const myGeneration = ++generation;
         const readOnDisk = (): unknown[] => {
             try {
                 const parsed = readJsonFile(shortcutsFile);
@@ -44,61 +54,52 @@ export function registerShortcutsBridge(ctx: BootContext): void {
                 return [];
             }
         };
-        // Baseline TOCTOU (same shape as saveSettings): the dialog
-        // is an await window where shortcuts.json can change under
-        // the diff the user approved. Re-read and re-judge after
-        // every dialog; a changed diff re-confirms, and the final
-        // check runs with no await before registration. Bounded:
-        // a baseline that keeps moving fails closed.
-        const confirmationFor = (baseline: unknown[]): { shellDetail: string | null; appDetail: string | null } => {
-            try {
+        // Baseline TOCTOU loop in confirmBaselineChange (shared
+        // with saveSettings). contentKey hashes the exact capped
+        // list, so focus spam coalesces into one dialog instead
+        // of stacking duplicates.
+        const proceed = await confirmBaselineChange({
+            judge: () => {
+                let shellDetail: string | null;
+                let appDetail: string | null;
+                try {
+                    const baseline = readOnDisk();
+                    shellDetail = shellShortcutsConfirmationDetail(baseline, capped);
+                    appDetail = appShortcutsConfirmationDetail(baseline, capped, ctx.platform ?? process.platform);
+                } catch (err) {
+                    // Detail too large to show in full: refuse rather
+                    // than let Allow cover hidden content.
+                    return reject((err as Error).message);
+                }
+                if (!shellDetail && !appDetail) return null;
+                const sections: string[] = [];
+                if (shellDetail) {
+                    sections.push(
+                        `The UI requested registering shell-command shortcut(s) not in shortcuts.json:\n\n${shellDetail}`
+                    );
+                }
+                if (appDetail) {
+                    sections.push(
+                        `The UI requested registering global shortcut(s) not in shortcuts.json. ` +
+                            `These keys will be captured system-wide:\n\n${appDetail}`
+                    );
+                }
                 return {
-                    shellDetail: shellShortcutsConfirmationDetail(baseline, capped),
-                    appDetail: appShortcutsConfirmationDetail(baseline, capped, ctx.platform ?? process.platform),
+                    title: shellDetail ? "Allow new shell shortcut?" : "Allow new global shortcut?",
+                    detail: sections.join("\n\n"),
+                    refusalAction: shellDetail ? "shell shortcut registration" : "global shortcut registration",
+                    key: JSON.stringify([shellDetail, appDetail]),
                 };
-            } catch (err) {
-                // Detail too large to show in full: refuse rather
-                // than let Allow cover hidden content.
-                return reject((err as Error).message);
-            }
-        };
-        let settled = false;
-        for (let attempt = 0; attempt < 3 && !settled; attempt++) {
-            const { shellDetail, appDetail } = confirmationFor(readOnDisk());
-            if (!shellDetail && !appDetail) {
-                settled = true;
-                break;
-            }
-            const sections: string[] = [];
-            if (shellDetail) {
-                sections.push(
-                    `The UI requested registering shell-command shortcut(s) not in shortcuts.json:\n\n${shellDetail}`
-                );
-            }
-            if (appDetail) {
-                sections.push(
-                    `The UI requested registering global shortcut(s) not in shortcuts.json. ` +
-                        `These keys will be captured system-wide:\n\n${appDetail}`
-                );
-            }
-            const confirmation = await confirmInMain(
-                shellDetail ? "Allow new shell shortcut?" : "Allow new global shortcut?",
-                sections.join("\n\n")
-            );
-            if (!confirmation.allowed) {
-                reject(
-                    confirmRefusalMessage(
-                        shellDetail ? "shell shortcut registration" : "global shortcut registration",
-                        confirmation
-                    )
-                );
-            }
-            const fresh = confirmationFor(readOnDisk());
-            settled =
-                (!fresh.shellDetail && !fresh.appDetail) ||
-                (fresh.shellDetail === shellDetail && fresh.appDetail === appDetail);
-        }
-        if (!settled) reject("shortcut registration denied: shortcuts changed while confirming, try again");
+            },
+            confirm: confirmInMain,
+            reject,
+            changedMessage: "shortcut registration denied: shortcuts changed while confirming, try again",
+            contentKey: createHash("sha256").update(JSON.stringify(capped)).digest("hex"),
+            isStale: () => myGeneration !== generation,
+        });
+        // Superseded by blur/newer focus while confirming: the
+        // newer call (or the unregister) owns the state now.
+        if (!proceed || myGeneration !== generation) return { registered: [], failed: [] };
         ctx.unregisterAllGlobalShortcuts();
         const registered: string[] = [];
         const failed: string[] = [];
@@ -196,6 +197,7 @@ export function registerShortcutsBridge(ctx: BootContext): void {
         return { registered, failed };
     });
     registerInvoke("shortcuts", "unregisterAll", () => {
+        generation++;
         ctx.unregisterAllGlobalShortcuts();
         return true;
     });

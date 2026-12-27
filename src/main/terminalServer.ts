@@ -2,6 +2,7 @@
 // contract: loopback, subprotocol token, single client, text frames.
 import { execFile } from "node:child_process";
 import { existsSync, readlink } from "node:fs";
+import { readFile as readFileAsync, readdir as readdirAsync } from "node:fs/promises";
 import { constants, homedir } from "node:os";
 import { normalizeWsMessage } from "../lib/normalizeWsMessage.js";
 import { sanitizeTerminalEnv } from "../lib/terminalEnv.js";
@@ -281,8 +282,8 @@ export function lsofPath(exists: (path: string) => boolean = existsSync): string
     return exists("/usr/sbin/lsof") ? "/usr/sbin/lsof" : "lsof";
 }
 
-// Same reasoning for ps: stock locations first (/usr/bin on Linux,
-// /bin on macOS), PATH lookup only when neither exists.
+// Same reasoning for ps (macOS probe only; Linux reads /proc):
+// stock locations first, PATH lookup only when neither exists.
 export function psPath(exists: (path: string) => boolean = existsSync): string {
     if (exists("/usr/bin/ps")) return "/usr/bin/ps";
     if (exists("/bin/ps")) return "/bin/ps";
@@ -292,6 +293,74 @@ export function psPath(exists: (path: string) => boolean = existsSync): string {
 // lsof/ps normally answer in milliseconds; a hung probe must die
 // instead of stacking behind the 2s tick gate.
 const PROBE_TIMEOUT_MS = 5000;
+
+export interface ProcStat {
+    pid: number;
+    comm: string;
+    pgrp: number;
+    session: number;
+    tpgid: number;
+}
+
+// /proc/<pid>/stat: comm is parenthesized and may itself contain
+// spaces/parens, so fields resume after the last ") " (state is
+// field 3; pgrp 5, session 6, tpgid 8).
+export function parseProcStat(text: string): ProcStat | null {
+    const open = text.indexOf("(");
+    const close = text.lastIndexOf(") ");
+    if (open <= 0 || close <= open) return null;
+    const pid = Number.parseInt(text.slice(0, open).trim(), 10);
+    const fields = text.slice(close + 2).split(" ");
+    const pgrp = Number.parseInt(fields[2] ?? "", 10);
+    const session = Number.parseInt(fields[3] ?? "", 10);
+    const tpgid = Number.parseInt(fields[5] ?? "", 10);
+    if (![pid, pgrp, session, tpgid].every(Number.isInteger)) return null;
+    return { pid, comm: text.slice(open + 1, close), pgrp, session, tpgid };
+}
+
+export interface ProcIo {
+    readdir: (dir: string) => Promise<string[]>;
+    readFile: (file: string) => Promise<string>;
+}
+
+const defaultProcIo: ProcIo = {
+    readdir: (dir) => readdirAsync(dir),
+    readFile: (file) => readFileAsync(file, "utf-8"),
+};
+
+// Linux foreground-process name without spawning ps: the shell's
+// tpgid names the foreground process group; the display name is
+// its highest-pid member's comm (a pipeline's last command,
+// matching what ps last-line showed, but a later-started
+// background job no longer wins). comm is the same 15-char
+// truncated name ps prints. No controlling terminal (tpgid -1)
+// or an empty group falls back to the shell's own comm, like
+// the old ps -p fallback. A dead shell rejects.
+export async function foregroundProcessName(shellPid: number, io: ProcIo = defaultProcIo): Promise<string> {
+    const shell = parseProcStat(await io.readFile(`/proc/${shellPid}/stat`));
+    if (!shell) throw new Error(`unparseable /proc/${shellPid}/stat`);
+    if (shell.tpgid <= 0) return shell.comm;
+    const names = (await io.readdir("/proc")).filter((name) => /^\d+$/.test(name));
+    let best: ProcStat | null = null;
+    // Chunked: one readFile per process on a busy desktop is
+    // thousands of promises; 128 in flight bounds fd pressure
+    // while staying far under the probe interval.
+    for (let from = 0; from < names.length; from += 128) {
+        const stats = await Promise.all(
+            names.slice(from, from + 128).map(async (name) => {
+                try {
+                    return parseProcStat(await io.readFile(`/proc/${name}/stat`));
+                } catch {
+                    return null; // Exited mid-scan.
+                }
+            })
+        );
+        for (const stat of stats) {
+            if (stat && stat.pgrp === shell.tpgid && (!best || stat.pid > best.pid)) best = stat;
+        }
+    }
+    return best?.comm ?? shell.comm;
+}
 
 // Login flag per shell: dash/sh/ash/mksh reject --login (exit 2) and take -l; bash/zsh/fish/ksh/
 // yash/xonsh accept --login; tcsh/csh/PowerShell/cmd/elvish/unknown get none (non-login works,
@@ -915,15 +984,16 @@ export class TerminalServer {
         return new Promise((resolve, reject) => {
             switch (this._platform) {
                 case "linux":
+                    // /proc foreground pgrp, no ps spawn per probe
+                    // (see foregroundProcessName).
+                    foregroundProcessName(this.pid).then(resolve, reject);
+                    break;
                 case "darwin": {
-                    // -g selects the shell's process group (last
-                    // line = foreground job) on procps; BSD/macOS
-                    // ps takes -g as process-group selection too,
-                    // but that is unverified on real macOS here, so
-                    // an error or empty result falls back to -p
-                    // (the shell itself, supported by both) rather
-                    // than blanking the process display. Only a
-                    // fallback failure rejects.
+                    // BSD/macOS ps -g as process-group selection is
+                    // unverified on real macOS here, so an error or
+                    // empty result falls back to -p (the shell
+                    // itself) rather than blanking the process
+                    // display. Only a fallback failure rejects.
                     const run = (args: string[], fallback: boolean): void => {
                         execFile(psPath(), args, { timeout: PROBE_TIMEOUT_MS }, (e: Error | null, stdout: string) => {
                             const lines =

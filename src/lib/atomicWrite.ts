@@ -13,6 +13,9 @@ export interface AtomicWriteOptions {
     // Permission bits for the written file (0o600 for settings.json, which can hold a MaxMind key),
     // applied to the temp before rename so the target never exists looser. POSIX only.
     mode?: number;
+    // Rename retry delays (test seam); defaults to a short
+    // exponential ladder, see renameWithRetrySync.
+    renameRetryDelaysMs?: number[];
 }
 
 export interface AtomicWriteFsSync {
@@ -28,6 +31,60 @@ export interface AtomicWriteFsSync {
 
 export interface AtomicWriteFs {
     promises: Pick<typeof fs.promises, "open" | "rename" | "unlink" | "copyFile">;
+}
+
+// Windows: renaming over a file an external editor/AV scanner
+// momentarily holds open fails EPERM/EBUSY; the holder releases
+// within milliseconds, so a short exponential retry (310ms worst
+// case) saves the save instead of surfacing a spurious error.
+// All platforms: the codes are transient wherever they occur,
+// and a permanent failure only pays the ladder once.
+const RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80, 160];
+
+function isTransientRenameError(err: unknown): boolean {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    return code === "EPERM" || code === "EBUSY";
+}
+
+function sleepSync(ms: number): void {
+    if (ms <= 0) return;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function renameWithRetrySync(
+    fsImpl: AtomicWriteFsSync,
+    from: string,
+    to: string,
+    delays: number[] = RENAME_RETRY_DELAYS_MS
+): void {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            fsImpl.renameSync(from, to);
+            return;
+        } catch (err) {
+            const delay = delays[attempt];
+            if (delay === undefined || !isTransientRenameError(err)) throw err;
+            sleepSync(delay);
+        }
+    }
+}
+
+async function renameWithRetry(
+    fsImpl: AtomicWriteFs,
+    from: string,
+    to: string,
+    delays: number[] = RENAME_RETRY_DELAYS_MS
+): Promise<void> {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            await fsImpl.promises.rename(from, to);
+            return;
+        } catch (err) {
+            const delay = delays[attempt];
+            if (delay === undefined || !isTransientRenameError(err)) throw err;
+            await new Promise<void>((resolve) => setTimeout(resolve, delay));
+        }
+    }
 }
 
 function tmpPathFor(filePath: string): string {
@@ -86,7 +143,7 @@ export function writeFileAtomicSync(
         fsImpl.fdatasyncSync(fd);
         fsImpl.closeSync(fd);
         fd = undefined;
-        fsImpl.renameSync(tmp, filePath);
+        renameWithRetrySync(fsImpl, tmp, filePath, options.renameRetryDelaysMs);
     } catch (err) {
         if (fd !== undefined) {
             try {
@@ -120,7 +177,7 @@ export async function writeFileAtomic(
         await handle.datasync();
         await handle.close();
         handle = undefined;
-        await fsImpl.promises.rename(tmp, filePath);
+        await renameWithRetry(fsImpl, tmp, filePath, options.renameRetryDelaysMs);
     } catch (err) {
         if (handle) await handle.close().catch(() => {});
         try {
@@ -144,7 +201,7 @@ export async function copyFileAtomic(src: string, dest: string, fsImpl: AtomicWr
         await handle.datasync();
         await handle.close();
         handle = undefined;
-        await fsImpl.promises.rename(tmp, dest);
+        await renameWithRetry(fsImpl, tmp, dest);
     } catch (err) {
         if (handle) await handle.close().catch(() => {});
         try {

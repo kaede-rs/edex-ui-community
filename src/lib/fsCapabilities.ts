@@ -85,7 +85,7 @@ export interface ListedEntryInput {
     isDirectory?: unknown;
     targetIsDirectory?: unknown;
     isFile?: unknown;
-    // Explicit false (from listDir's Dirent) lets recordListing
+    // Explicit false (from listDir's lstat) lets recordListing
     // skip the per-entry realpath for direct children; undefined
     // keeps the realpath path.
     isSymbolicLink?: unknown;
@@ -625,6 +625,11 @@ export class FsCapabilities {
             return { ok: true, grant: true };
         }
         if (this._isWithinAny(real, roots)) return { ok: true, grant: true };
+        // A UNC server root (\\server, no share) is an ancestor of
+        // a granted share by prefix, but listing it enumerates
+        // every share on that server: never display-only.
+        const canonical = this._uncCanonical(dir);
+        if (canonical !== null && /^\\\\[^\\]+$/.test(canonical)) return { ok: false, grant: false };
         // Ancestor of a root: display-only.
         const realKey = this.caseInsensitivePaths ? real.toLowerCase() : real;
         const realPrefix = realKey.endsWith(this.path.sep) ? realKey : realKey + this.path.sep;

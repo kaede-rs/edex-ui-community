@@ -9,7 +9,8 @@ import type { Settings, WindowState } from "../lib/settingsSchema.js";
 import type { ShortcutEntry } from "../lib/shortcutsPolicy.js";
 
 // Settings as the renderer sees them: valibot Settings shape with keys main's defaults + argv
-// overrides guarantee present; everything else optional exactly as in the schema.
+// overrides guarantee present; everything else optional exactly as in the schema. keepGeometry
+// has no default (absent means keep), so it stays optional.
 export type RendererSettings = Settings &
     Required<
         Pick<
@@ -24,7 +25,6 @@ export type RendererSettings = Settings &
             | "hideDotfiles"
             | "fsListView"
             | "allowWindowed"
-            | "keepGeometry"
             | "nointroOverride"
             | "nocursorOverride"
         >
@@ -73,7 +73,9 @@ export interface EdexAppInfo {
     runtimeVersion: string;
     platform: string;
     isArch: boolean;
-    terminalPort: number;
+    // Null until the terminal server has bound (boot reads it
+    // before spawn; the client re-reads on retry).
+    terminalPort: number | null;
     resolvedShell: string | null;
     argv: { nointro: boolean; nocursor: boolean };
     [key: string]: unknown;
@@ -140,7 +142,8 @@ export interface EdexBridgeContract {
         getBootLog: () => Promise<string[]>;
         getDisplayName: () => Promise<string | null>;
         getIcons: (names: string[]) => Promise<Record<string, { width: number; height: number; svg: string }>>;
-        matchIcons: (names: string[]) => Promise<string[]>;
+        // Undefined element = no icon matched that name.
+        matchIcons: (names: string[]) => Promise<Array<string | undefined>>;
     };
     log: {
         log: (level: string, message: string) => void;

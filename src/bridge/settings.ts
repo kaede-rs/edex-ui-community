@@ -1,7 +1,7 @@
 import * as path from "node:path";
 import { safeParseSettings } from "../lib/settingsSchema.js";
 import { settingsChangeConfirmation } from "../lib/confirmPolicy.js";
-import { confirmRefusalMessage } from "../lib/confirmQueue.js";
+import { confirmBaselineChange } from "../lib/confirmQueue.js";
 import { isDeniedSettingsEnvKey } from "../lib/settingsNormalize.js";
 import { deleteGeoDb } from "../lib/geoDbDownload.js";
 import { createShortcutsCapper } from "../lib/shortcutsPolicy.js";
@@ -116,63 +116,58 @@ export function registerSettingsBridge(ctx: BootContext): void {
         } catch (err) {
             reject((err as Error).message);
         }
-        // Baseline TOCTOU: validation and the dialog are await
-        // windows where settings.json can change under the diff
-        // the user approved. Re-read and re-judge after every
-        // dialog; a changed diff re-confirms, and the final
-        // check runs with no await before the write. Bounded:
-        // a baseline that keeps moving fails closed.
-        const confirmationFor = (baseline: unknown): ReturnType<typeof settingsChangeConfirmation> => {
-            try {
-                const confirmation = settingsChangeConfirmation(baseline, settings);
-                // Unreadable baseline (not ENOENT) is not "no change":
-                // the write overwrites whatever is stored, credentials
-                // included, even when the payload itself looks like a
-                // no-op against an empty baseline. Confirm the overwrite
-                // itself; sentinel saves already refuse above.
-                if (!baselineUnreadable) return confirmation;
-                const overwrite = {
-                    reason: "unreadable current settings file",
-                    detail:
-                        "settings.json exists but could not be read; saving overwrites it, " +
-                        "including any stored credentials.",
-                };
-                if (!confirmation) return overwrite;
+        // Baseline TOCTOU loop in confirmBaselineChange (shared
+        // with registerAll): judge re-reads settings.json and
+        // re-restores sentinels against the freshest baseline
+        // every time, including the post-dialog check, and
+        // onDisk ends as that freshest baseline for the
+        // credential-removal check below.
+        await confirmBaselineChange({
+            judge: () => {
+                onDisk = readOnDisk();
+                restoreSentinels(onDisk);
+                if (JSON.stringify(settings).length > 256 * 1024) reject("settings payload too large");
+                let confirmation: ReturnType<typeof settingsChangeConfirmation>;
+                try {
+                    confirmation = settingsChangeConfirmation(onDisk, settings);
+                    // Unreadable baseline (not ENOENT) is not "no change":
+                    // the write overwrites whatever is stored, credentials
+                    // included, even when the payload itself looks like a
+                    // no-op against an empty baseline. Confirm the overwrite
+                    // itself; sentinel saves already refuse above.
+                    if (baselineUnreadable) {
+                        const overwrite = {
+                            reason: "unreadable current settings file",
+                            detail:
+                                "settings.json exists but could not be read; saving overwrites it, " +
+                                "including any stored credentials.",
+                        };
+                        confirmation = !confirmation
+                            ? overwrite
+                            : {
+                                  reason: `${overwrite.reason}; ${confirmation.reason}`,
+                                  detail: `${overwrite.detail}\n\n${confirmation.detail}`,
+                              };
+                    }
+                } catch (err) {
+                    // Detail too large to show in full: refuse rather
+                    // than let Allow cover hidden content.
+                    return reject((err as Error).message);
+                }
+                if (!confirmation) return null;
                 return {
-                    reason: `${overwrite.reason}; ${confirmation.reason}`,
-                    detail: `${overwrite.detail}\n\n${confirmation.detail}`,
+                    title: "Allow shell settings change?",
+                    detail:
+                        `The UI requested a change to: ${confirmation.reason}. ` +
+                        `This takes effect at the next launch.\n\n${confirmation.detail}`,
+                    refusalAction: "settings save",
+                    key: JSON.stringify([confirmation.reason, confirmation.detail]),
                 };
-            } catch (err) {
-                // Detail too large to show in full: refuse rather
-                // than let Allow cover hidden content.
-                return reject((err as Error).message);
-            }
-        };
-        let settled = false;
-        for (let attempt = 0; attempt < 3 && !settled; attempt++) {
-            onDisk = readOnDisk();
-            restoreSentinels(onDisk);
-            if (JSON.stringify(settings).length > 256 * 1024) reject("settings payload too large");
-            const confirmation = confirmationFor(onDisk);
-            if (!confirmation) {
-                settled = true;
-                break;
-            }
-            const verdict = await confirmInMain(
-                "Allow shell settings change?",
-                `The UI requested a change to: ${confirmation.reason}. This takes effect at the next launch.\n\n${confirmation.detail}`
-            );
-            if (!verdict.allowed) reject(confirmRefusalMessage("settings save", verdict));
-            const fresh = readOnDisk();
-            restoreSentinels(fresh);
-            if (JSON.stringify(settings).length > 256 * 1024) reject("settings payload too large");
-            const freshConfirmation = confirmationFor(fresh);
-            onDisk = fresh;
-            settled =
-                !freshConfirmation ||
-                (freshConfirmation.reason === confirmation.reason && freshConfirmation.detail === confirmation.detail);
-        }
-        if (!settled) reject("settings save denied: settings changed while confirming, try again");
+            },
+            confirm: confirmInMain,
+            reject,
+            changedMessage: "settings save denied: settings changed while confirming, try again",
+        });
         // settings.json can hold the MaxMind license key: owner-only.
         writeFileAtomicSync(settingsFile, JSON.stringify(settings, null, 4), { mode: 0o600 });
         // Removing MaxMind credentials deletes the downloaded DB with them (GeoLite EULA lifecycle):

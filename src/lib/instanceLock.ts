@@ -24,6 +24,12 @@ export interface AcquireInstanceLockOptions {
     // Relaunch handoff: parent spawns child while holding the lock, then releases; child waits up
     // to waitMs for the holder to go away instead of focusing it and exiting. Normal launches: 0.
     waitMs?: number;
+    // How long an ambiguous holder (pid alive, heartbeat stale:
+    // sleep/wake pauses the heartbeat timer, or the pid was
+    // recycled after a crash) gets to answer a focus probe by
+    // refreshing its heartbeat before the lock is judged stale.
+    // Test seam; production default 2000.
+    heartbeatWaitMs?: number;
     // Test seam for the stale-clear race: swap a live lock between stale read and rename, make the
     // restore link fail, without timing a real race. Production gets node:fs.
     fileOps?: {
@@ -91,6 +97,14 @@ function parseLockRecord(raw: string): LockRecord | null {
     return null;
 }
 
+function heartbeatFresh(lockFile: string): boolean {
+    try {
+        return Date.now() - fs.statSync(lockFile).mtimeMs < 120_000;
+    } catch {
+        return false;
+    }
+}
+
 function lockHolderAlive(record: LockRecord, lockFile: string): boolean {
     if (record.pid === process.pid || !pidAlive(record.pid)) return false;
     if (record.startTime !== null) {
@@ -99,11 +113,19 @@ function lockHolderAlive(record: LockRecord, lockFile: string): boolean {
     }
     // No start time (non-Linux/legacy): fall back to heartbeat freshness. Holder touches the
     // lockfile every 30s; a crashed holder goes stale within 2min even if its pid was recycled.
-    try {
-        return Date.now() - fs.statSync(lockFile).mtimeMs < 120_000;
-    } catch {
-        return false;
-    }
+    return heartbeatFresh(lockFile);
+}
+
+// Pid alive but heartbeat stale and no start-time identity:
+// either the holder slept (heartbeat timer paused across
+// sleep/wake, so a live holder reads stale for up to a full
+// interval after wake) or it crashed and the pid was recycled
+// (pidAlive alone would then block launches until that
+// unrelated process exits). Ambiguous until probed: the caller
+// requests focus and a live holder's watcher refreshes the
+// heartbeat in answer; silence means recycled/crashed.
+function lockHolderAmbiguous(record: LockRecord, lockFile: string): boolean {
+    return record.pid !== process.pid && record.startTime === null && pidAlive(record.pid) && !heartbeatFresh(lockFile);
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -178,6 +200,37 @@ export async function acquireInstanceLock(
             // Focus is best-effort; exiting is not.
         }
     };
+    // Ambiguous holder (see lockHolderAmbiguous): request focus
+    // and give the holder a bounded window to answer by
+    // refreshing its heartbeat. A changed token means a new
+    // holder took over meanwhile, which also counts as alive.
+    // One probe per holder token: contention retries must not
+    // stack 2s probes against the same unanswered holder.
+    const probedTokens = new Set<string>();
+    const probeAmbiguousHolder = async (record: LockRecord): Promise<boolean> => {
+        if (probedTokens.has(record.token)) return false;
+        probedTokens.add(record.token);
+        let beforeMtime: number;
+        try {
+            beforeMtime = fs.statSync(lockFile).mtimeMs;
+        } catch {
+            return false;
+        }
+        requestFocus();
+        const deadline = Date.now() + (options.heartbeatWaitMs ?? 2000);
+        for (;;) {
+            await sleep(50);
+            try {
+                const current = parseLockRecord(readLockRaw(lockFile));
+                if (!current) return false;
+                if (current.token !== record.token) return true;
+                if (fs.statSync(lockFile).mtimeMs > beforeMtime) return true;
+            } catch {
+                return false; // Lock gone; caller retries creation.
+            }
+            if (Date.now() >= deadline) return false;
+        }
+    };
     for (let attempt = 0; ; attempt++) {
         try {
             createLockFile(lockFile, {
@@ -194,7 +247,10 @@ export async function acquireInstanceLock(
                 // No focus request yet.
             }
             // Heartbeat for platforms without /proc start times.
-            const heartbeat = setInterval(() => {
+            // Also refreshed when a focus request lands: that is
+            // the answer an ambiguous-holder probe (sleep/wake
+            // stale heartbeat) waits for.
+            const touchHeartbeat = (): void => {
                 try {
                     const current = parseLockRecord(readLockRaw(lockFile));
                     if (current?.token === token) {
@@ -204,7 +260,8 @@ export async function acquireInstanceLock(
                 } catch {
                     // Lock gone/replaced; release() handles cleanup.
                 }
-            }, 30_000);
+            };
+            const heartbeat = setInterval(touchHeartbeat, 30_000);
             heartbeat.unref();
             let released = false;
             return {
@@ -233,6 +290,7 @@ export async function acquireInstanceLock(
                             const mtime = fs.statSync(focusFile).mtimeMs;
                             if (mtime !== lastFocusMtime) {
                                 lastFocusMtime = mtime;
+                                touchHeartbeat();
                                 callback();
                             }
                         } catch {
@@ -245,17 +303,27 @@ export async function acquireInstanceLock(
         } catch (err) {
             if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
             const record = await readLockRecord(lockFile);
-            if (record && lockHolderAlive(record, lockFile)) {
+            const ambiguous = record !== null && lockHolderAmbiguous(record, lockFile);
+            if (record && (lockHolderAlive(record, lockFile) || ambiguous)) {
                 if (Date.now() < waitDeadline) {
                     // Relaunch handoff: parent still holds the
                     // lock and is about to release it; wait
-                    // instead of focusing/exiting.
+                    // instead of focusing/exiting. An ambiguous
+                    // parent is waited on, not probed: it is
+                    // shutting down either way.
                     await sleep(100);
                     continue;
                 }
-                // Live holder: ask it to focus, then bow out.
-                requestFocus();
-                return null;
+                if (ambiguous && !(await probeAmbiguousHolder(record))) {
+                    // No answer: crashed holder, recycled pid.
+                    // Fall through to stale clearing below.
+                } else {
+                    // Live holder: ask it to focus, then bow out.
+                    // (The probe already requested focus once; a
+                    // second request is a fresh mtime, harmless.)
+                    requestFocus();
+                    return null;
+                }
             }
             if (attempt >= 10 && Date.now() >= waitDeadline) {
                 // Giving up after repeated contention: still ask the

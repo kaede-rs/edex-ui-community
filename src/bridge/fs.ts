@@ -624,7 +624,11 @@ async function listDir(deps: FsDeps, dirPath: unknown) {
                 let realPath: string | undefined;
                 let targetMissing = false;
                 let targetUntouched = false;
-                if (entry.isSymbolicLink()) {
+                // Kind from the lstat just fetched, not the
+                // Dirent type bits: DT_UNKNOWN filesystems report
+                // every Dirent predicate false, which classified
+                // the whole listing as "other".
+                if (lstat.isSymbolicLink()) {
                     // Judge the link spelling before touching the
                     // target: stat/realpath through a link planted
                     // in a browsed (or display-only ancestor) dir
@@ -664,9 +668,9 @@ async function listDir(deps: FsDeps, dirPath: unknown) {
                 out[i] = {
                     name: entry.name,
                     path: full,
-                    isDirectory: entry.isDirectory(),
-                    isFile: entry.isFile() || targetIsFile,
-                    isSymbolicLink: entry.isSymbolicLink(),
+                    isDirectory: lstat.isDirectory(),
+                    isFile: lstat.isFile() || targetIsFile,
+                    isSymbolicLink: lstat.isSymbolicLink(),
                     targetIsDirectory,
                     size: lstat.size,
                     mtimeMs: lstat.mtimeMs,
