@@ -121,20 +121,81 @@ const REFUSED_EXTENSIONS = new Set([
 // Bridge writes to a refused type confirm like config files
 // (fsCapabilities.requiresWriteConfirmation): overwriting an
 // .exe/.lnk/.reg/.service is persistence, whatever the editor
-// buffer holds. Source/document types the editor exists to edit
-// stay prompt-free — openPath refuses them only because their OS
-// association may be an interpreter/browser, not because writing
-// them is unusual.
-const WRITE_CONFIRM_EXEMPT_EXTENSIONS = new Set([
+// buffer holds. Ordinary source files confirm too: the editor
+// save path only proves the file was read once, so a silent
+// overwrite of a .ts/.py/.rs the user is not looking at is the
+// same persistence shape (the next build/run executes it), and
+// the confirm dialog already shows path, sizes, preview and hash.
+// Plain documents (.txt/.md) stay prompt-free.
+const SOURCE_EXTENSIONS = new Set([
     ".js",
     ".mjs",
     ".cjs",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".mts",
+    ".cts",
+    ".py",
+    ".pyw",
+    ".rb",
+    ".php",
+    ".pl",
+    ".pm",
+    ".lua",
+    ".r",
+    ".jl",
+    ".swift",
+    ".kt",
+    ".kts",
+    ".scala",
+    ".hs",
+    ".ml",
+    ".clj",
+    ".cljs",
+    ".ex",
+    ".exs",
+    ".erl",
+    ".go",
+    ".rs",
+    ".java",
+    ".c",
+    ".h",
+    ".cc",
+    ".cpp",
+    ".cxx",
+    ".hpp",
+    ".cs",
+    ".fs",
+    ".fsx",
+    ".vb",
+    ".dart",
+    ".groovy",
+    ".gradle",
+    ".zig",
+    ".nim",
+    ".elm",
+    ".sql",
+    ".ipynb",
     ".html",
     ".htm",
     ".xhtml",
-    ".mht",
-    ".mhtml",
     ".svg",
+    ".css",
+    ".scss",
+    ".sass",
+    ".less",
+    ".vue",
+    ".svelte",
+    ".astro",
+    // Build-adjacent config: package/tool settings the next
+    // build or tool run consumes (package.json already confirms
+    // by name; these are its generic spellings).
+    ".json",
+    ".jsonc",
+    ".toml",
+    ".yaml",
+    ".yml",
 ]);
 // Types opening stays a confirmation (unknown-type path) but
 // writing confirms like the refused set: kernel drivers / EFI
@@ -142,9 +203,10 @@ const WRITE_CONFIRM_EXEMPT_EXTENSIONS = new Set([
 // or install payloads, and .theme/.searchconnector-ms apply
 // system configuration when the written file is later opened.
 const WRITE_CONFIRM_ONLY_EXTENSIONS = new Set([".sys", ".efi", ".apk", ".ocx", ".theme", ".searchconnector-ms"]);
-export const WRITE_CONFIRM_EXTENSIONS: ReadonlySet<string> = new Set([
-    ...[...REFUSED_EXTENSIONS].filter((ext) => !WRITE_CONFIRM_EXEMPT_EXTENSIONS.has(ext)),
+const WRITE_CONFIRM_EXTENSIONS: ReadonlySet<string> = new Set([
+    ...REFUSED_EXTENSIONS,
     ...WRITE_CONFIRM_ONLY_EXTENSIONS,
+    ...SOURCE_EXTENSIONS,
 ]);
 
 // Package dirs whose association does more than show a folder (sparsebundle mounts,

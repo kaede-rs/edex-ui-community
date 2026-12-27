@@ -179,10 +179,11 @@ test("write confirmation: scripts, *.config.* and executable files prompt", () =
         assert.equal(caps.requiresWriteConfirmation(`/home/u/project/${name}`), true, name);
     }
     // Inert lookalikes: backups/notes a tool never executes.
-    for (const name of ["my.config.backup.txt", "vite.config.ts.bak", "tsconfigfoo.json", "notes.config.md"]) {
+    // (tsconfigfoo.json prompts as generic .json config now.)
+    for (const name of ["my.config.backup.txt", "vite.config.ts.bak", "notes.config.md"]) {
         assert.equal(caps.requiresWriteConfirmation(`/home/u/project/${name}`), false, name);
     }
-    assert.equal(caps.requiresWriteConfirmation("/home/u/project/index.ts"), false);
+    assert.equal(caps.requiresWriteConfirmation("/home/u/project/index.ts"), true, "ordinary source prompts");
     assert.equal(caps.requiresWriteConfirmation("/home/u/project/notes.md"), false);
     assert.equal(caps.requiresWriteConfirmation("/home/u/project/note.txt"), true, "exec bit prompts");
     modes.set("/home/u/project/note.txt", 0o644);

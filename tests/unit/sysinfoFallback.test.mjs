@@ -62,8 +62,10 @@ test("sysinfo: fallback powershell release waits for in-flight calls; dispose aw
     svc.releaseFallbackPowerShell();
     assert.equal(released, 0, "release deferred while a fallback call is in flight");
     const disposed = svc.dispose();
+    // Dispose rejects the pending caller instead of leaving it
+    // hanging; the underlying call still drains before release.
+    await assert.rejects(call, /disposed/);
     releaseGate();
-    assert.equal((await call).manufacturer, "fake");
     await disposed;
     assert.equal(released, 1, "released once the last fallback call drained");
 });

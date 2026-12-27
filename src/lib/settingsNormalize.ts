@@ -295,6 +295,27 @@ const ENV_DENYLIST = new Set([
     "PASSWORD_STORE_DIR",
     "CONTAINER_HOST",
     "DENO_DIR",
+    // Prompt spellings PS1/PS4/PROMPT/RPROMPT above miss: PS0/PS2
+    // expand like PS1, RPS1/SPROMPT are zsh's right/secondary
+    // prompts. LESSKEY is the less key-binding file (bindings run
+    // shell commands, the LESSOPEN class), MAILCAPS picks the
+    // mailcap that decides viewer commands, PHPRC moves php.ini
+    // (auto_prepend_file), OCL_ICD_FILENAMES/LIBGL_DRIVERS_PATH
+    // name GPU driver libraries every GL/CL child loads (the
+    // VK_ICD_FILENAMES class), ELECTRON_NO_ASAR makes Electron
+    // children load unpacked code, DENO_CERT redirects Deno's CA
+    // store (the SSL_CERT_FILE class).
+    "PS0",
+    "PS2",
+    "RPS1",
+    "SPROMPT",
+    "LESSKEY",
+    "MAILCAPS",
+    "PHPRC",
+    "OCL_ICD_FILENAMES",
+    "LIBGL_DRIVERS_PATH",
+    "ELECTRON_NO_ASAR",
+    "DENO_CERT",
 ]);
 
 export function isDeniedSettingsEnvKey(key: string): boolean {
@@ -406,10 +427,30 @@ export function normalizeEnv(
     throw new Error("settings.env must be a string or an object of string→string");
 }
 
+// Shell kind for arg splitting, by basename like shellQuote:
+// platform alone mis-splits Git-Bash on Windows (backslash is an
+// escape there, not a path separator) and cmd (single quotes are
+// ordinary characters, not grouping). Unknown/absent shell keeps
+// the platform default below.
+const POSIX_ARG_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "pdksh", "oksh", "yash", "fish"]);
+
+function shellArgKind(shell: string | undefined, platform: string): "posix" | "powershell" | "cmd" {
+    const base = (typeof shell === "string" ? shell.split(/[\\/]/).pop() || "" : "")
+        .toLowerCase()
+        .replace(/^-/, "")
+        .replace(/\.exe$/, "");
+    if (base === "cmd") return "cmd";
+    if (base === "powershell" || base === "pwsh" || base === "powershell-preview") return "powershell";
+    if (POSIX_ARG_SHELLS.has(base)) return "posix";
+    return platform === "win32" ? "powershell" : "posix";
+}
+
 // Split shellArgs into argv honouring quotes/backslash escapes; not a full shell parser, only
-// flag lists like --login -c "echo hi". On Windows backslash is a path separator, not an
-// escape ("-c C:\tools\run.bat" keeps backslashes), so that branch is disabled there.
-function splitShellArgs(text: string, platform: string): string[] {
+// flag lists like --login -c "echo hi". POSIX shells: backslash escapes outside single quotes.
+// PowerShell/cmd: backslash is a path separator ("-c C:\tools\run.bat" keeps backslashes);
+// cmd additionally has no single-quote grouping, so ' stays literal there.
+function splitShellArgs(text: string, platform: string, shell?: string): string[] {
+    const kind = shellArgKind(shell, platform);
     const args: string[] = [];
     let current = "";
     let quote: string | null = null;
@@ -420,14 +461,14 @@ function splitShellArgs(text: string, platform: string): string[] {
             current += ch;
             escaped = false;
             hasCurrent = true;
-        } else if (ch === "\\" && quote !== "'" && platform !== "win32") {
+        } else if (ch === "\\" && quote !== "'" && kind === "posix") {
             escaped = true;
             hasCurrent = true;
         } else if (quote !== null) {
             if (ch === quote) quote = null;
             else current += ch;
             hasCurrent = true;
-        } else if (ch === "'" || ch === '"') {
+        } else if (ch === '"' || (ch === "'" && kind !== "cmd")) {
             quote = ch;
             hasCurrent = true;
         } else if (/\s/.test(ch)) {
@@ -449,13 +490,14 @@ function splitShellArgs(text: string, platform: string): string[] {
 
 export function normalizeShellArgs(
     shellArgs: unknown,
-    platform: string = typeof process === "undefined" ? "" : process.platform
+    platform: string = typeof process === "undefined" ? "" : process.platform,
+    shell?: string
 ): string[] {
     if (shellArgs === undefined || shellArgs === null) return [];
     let args: unknown[];
     if (typeof shellArgs === "string") {
         if (shellArgs.length > 4096) throw new Error("settings.shellArgs is too long");
-        args = splitShellArgs(shellArgs, platform);
+        args = splitShellArgs(shellArgs, platform, shell);
     } else if (Array.isArray(shellArgs)) {
         args = shellArgs;
     } else {

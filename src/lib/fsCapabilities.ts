@@ -1123,8 +1123,8 @@ export class FsCapabilities {
     // Dotfiles/config paths are persistence targets (.bashrc, ~/.config, .git/config): confirm
     // before bridge writes, even after an editor read. Judged on spelled path + realpath so an
     // innocent-named symlink cannot launder one. Also LaunchAgents/Daemons, Windows Startup, VS Code
-    // task/launch configs, package.json scripts, XDG launchers. Ordinary non-executable files
-    // never prompt; executable ones do (below).
+    // task/launch configs, package.json scripts, XDG launchers, and ordinary source files
+    // (hasWriteConfirmExtension). Plain documents never prompt; executable ones do (below).
     requiresWriteConfirmation(file: string): boolean {
         // Protected dirs (themes/keyboards/fonts) prompt on every
         // platform: on macOS/Windows userData has no .config
@@ -1178,7 +1178,8 @@ export class FsCapabilities {
                 hasWriteConfirmExtension(base) ||
                 // Shell scripts and *.config.* (vite/webpack/eslint
                 // configs execute at build/tool start) confirm like
-                // build files; ordinary source (.ts/.py/.js) does not.
+                // build files; ordinary source confirms via
+                // hasWriteConfirmExtension above.
                 /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|vbs|desktop)$/.test(base) ||
                 // Tool configs only, anchored at the end:
                 // my.config.backup.txt / vite.config.ts.bak are

@@ -79,6 +79,24 @@ export function registerAppBridge(ctx: BootContext): void {
         }
         bootTiming(label);
     });
-    registerSend("app", "quit", () => ctx.quit());
-    registerSend("app", "relaunch", () => ctx.relaunch());
+    // Lifecycle cooldown, mirroring openPath's 1s gate: quit is
+    // terminal and relaunch spawns a replacement process, so a
+    // renderer loop must not be able to fire either repeatedly
+    // (double relaunch spawns two replacements racing the lock).
+    // Shared across both: relaunch already quits internally, a
+    // trailing quit() right after it is the same action. A single
+    // legitimate quit/restart always passes (first call).
+    let lastLifecycleAt = 0;
+    const lifecycleGate = (): boolean => {
+        const now = Date.now();
+        if (now - lastLifecycleAt < 1000) return false;
+        lastLifecycleAt = now;
+        return true;
+    };
+    registerSend("app", "quit", () => {
+        if (lifecycleGate()) ctx.quit();
+    });
+    registerSend("app", "relaunch", () => {
+        if (lifecycleGate()) ctx.relaunch();
+    });
 }

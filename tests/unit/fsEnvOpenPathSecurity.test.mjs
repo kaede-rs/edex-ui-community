@@ -45,12 +45,11 @@ test("write confirmation: non-dot persistence targets prompt, ordinary files do 
     ]) {
         assert.equal(caps.requiresWriteConfirmation(target), true, target);
     }
-    for (const target of [
-        "/home/x/project/src/index.ts",
-        "/home/x/project/README.md",
-        "/home/x/project/startup/notes.txt",
-        "/home/x/project/tasks.json",
-    ]) {
+    // Ordinary source/config prompt too; plain documents do not.
+    for (const target of ["/home/x/project/src/index.ts", "/home/x/project/tasks.json"]) {
+        assert.equal(caps.requiresWriteConfirmation(target), true, target);
+    }
+    for (const target of ["/home/x/project/README.md", "/home/x/project/startup/notes.txt"]) {
         assert.equal(caps.requiresWriteConfirmation(target), false, target);
     }
 });

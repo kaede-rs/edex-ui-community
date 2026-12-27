@@ -11,14 +11,36 @@ export interface ResolveExecutableDeps {
     which?: (name: string) => string | null;
     accessSync?: typeof fs.accessSync;
     statSync?: typeof fs.statSync;
+    platform?: string;
 }
 
 export function resolveExecutable(name: string, deps: ResolveExecutableDeps = {}): string | null {
     const which = deps.which ?? ((candidate: string) => Bun.which(candidate));
     const accessSync = deps.accessSync ?? fs.accessSync;
     const statSync = deps.statSync ?? fs.statSync;
+    const platform = deps.platform ?? process.platform;
+    if (platform === "win32") {
+        // Drive-relative "C:foo" resolves against that drive's
+        // remembered cwd, not boot's: path.resolve would silently
+        // absolutize it to a place the user never named.
+        if (/^[A-Za-z]:[^\\/]/.test(name)) return null;
+    }
     const candidate = name.includes("/") || name.includes(path.sep) ? path.resolve(name) : which(name);
     if (!candidate) return null;
+    if (platform === "win32") {
+        // A shell on a UNC share: the sync access/stat below has
+        // no timeout, so a dead share hangs boot; and the shell
+        // binary would be fetched over SMB at every launch.
+        // Reject so boot falls back to the stock local shell.
+        if (/^[\\/]{2}/.test(candidate)) return null;
+        // PATHEXT lookup can land on .bat/.cmd (Bun.which honours
+        // it): batch files are not spawnable as a terminal shell
+        // (CreateProcess needs a real executable; cmd.exe would
+        // have to interpret it), so reject and let boot fall back.
+        // Trailing dots/spaces are stripped by Windows first.
+        if (/\.(bat|cmd)[. ]*$/i.test(candidate)) return null;
+        if (/^[A-Za-z]:[^\\/]/.test(candidate)) return null;
+    }
     try {
         // X_OK alone passes for a directory (search permission),
         // so require a regular file: a directory "shell" otherwise

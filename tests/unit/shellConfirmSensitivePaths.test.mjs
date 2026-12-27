@@ -225,9 +225,11 @@ test("write confirmation: any dot segment and build files prompt, ordinary files
     ]) {
         assert.equal(caps.requiresWriteConfirmation(target), true, target);
     }
-    for (const target of ["/home/x/project/src/index.ts", "/home/x/project/README.md", "/home/x/project/tasks.json"]) {
-        assert.equal(caps.requiresWriteConfirmation(target), false, target);
+    // Ordinary source/config prompt too; plain documents do not.
+    for (const target of ["/home/x/project/src/index.ts", "/home/x/project/tasks.json"]) {
+        assert.equal(caps.requiresWriteConfirmation(target), true, target);
     }
+    assert.equal(caps.requiresWriteConfirmation("/home/x/project/README.md"), false);
 });
 
 test("sensitive paths: wallets and credential profiles denied, neighbours allowed", () => {

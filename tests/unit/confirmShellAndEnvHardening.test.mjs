@@ -702,7 +702,7 @@ test("write confirmation covers build-executing files, sensitive covers agent ho
     ]) {
         assert.equal(caps.requiresWriteConfirmation(`/home/u/project/${name}`), true, name);
     }
-    assert.equal(caps.requiresWriteConfirmation("/home/u/project/main.rs"), false);
+    assert.equal(caps.requiresWriteConfirmation("/home/u/project/main.rs"), true, "ordinary source prompts");
     assert.equal(caps.requiresWriteConfirmation("/home/u/project/notes.md"), false);
 
     for (const p of [

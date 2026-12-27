@@ -251,7 +251,7 @@ const WRITE_PREVIEW_MAX_CHARS = 1200;
 const SECRET_ASSIGNMENT =
     /^([^=:\n]*(?:key|token|secret|pass|credential|auth|private|cookie|session)[^=:\n]*[=:]\s*)\S.*$/i;
 
-export function writeContentPreview(content: string): string {
+function writeContentPreview(content: string): string {
     const lines = content.split("\n");
     const shown: string[] = [];
     let chars = 0;

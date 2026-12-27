@@ -71,11 +71,13 @@ test("write confirmation: openPath-refused executable/config types and build-con
     ]) {
         assert.equal(caps.requiresWriteConfirmation(`/home/u/project/${name}`), true, name);
     }
-    // Ordinary source/documents stay prompt-free even though openPath refuses some of them
-    // (their OS association may be an interpreter; editing them is the editor's normal job).
-    for (const name of ["index.js", "index.ts", "page.html", "icon.svg", "notes.md", "data.json", "config.toml"]) {
-        assert.equal(caps.requiresWriteConfirmation(`/home/u/project/${name}`), false, name);
+    // Ordinary source and build-adjacent config prompt like the
+    // refused set (a silent overwrite executes at the next
+    // build/run); plain documents stay prompt-free.
+    for (const name of ["index.js", "index.ts", "page.html", "icon.svg", "data.json", "config.toml"]) {
+        assert.equal(caps.requiresWriteConfirmation(`/home/u/project/${name}`), true, name);
     }
+    assert.equal(caps.requiresWriteConfirmation("/home/u/project/notes.md"), false);
     // The shared set also refuses .dll/.jnlp at open time.
     assert.equal(openPathVerdict({ name: "x.dll", isDirectory: false, platform: "win32" }).action, "deny");
     assert.equal(openPathVerdict({ name: "x.jnlp", isDirectory: false }).action, "deny");

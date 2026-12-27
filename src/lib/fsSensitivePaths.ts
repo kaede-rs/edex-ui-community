@@ -35,6 +35,10 @@ export const SENSITIVE_SEGMENTS = new Set([
     ".claude",
     // NSS certificate/key database (~/.pki/nssdb, Chrome's store).
     ".pki",
+    // Gemini CLI home holds OAuth/API credentials, same class as
+    // .codex/.claude. NEAR CLI key store (~/.near-credentials).
+    ".gemini",
+    ".near-credentials",
 ]);
 // Credential locations identified by a parent/child segment pair.
 export const SENSITIVE_PAIRS = new Set([
@@ -207,6 +211,17 @@ export const SENSITIVE_PAIRS = new Set([
     "github-copilot/hosts.json",
     "composer/auth.json",
     "pip/pip.conf",
+    // KeePassXC config (recent DB paths, key-file locations); the
+    // Flatpak spelling is a pair above, this is the native one.
+    ".config/keepassxc",
+    // Chrome/Edge beta profiles: same cookie/session store as the
+    // stable pairs above, under their own profile dirs (Linux
+    // .config spellings; macOS/Windows share google/chrome beta
+    // and microsoft/edge beta parent/child spellings).
+    ".config/google-chrome-beta",
+    ".config/microsoft-edge-beta",
+    "google/chrome beta",
+    "microsoft/edge beta",
 ]);
 // Three-segment anchor: config/sam|security alone are plausible project paths, but under
 // System32 they are the SAM/SECURITY hives (account hashes, LSA secrets).
@@ -237,6 +252,11 @@ const SENSITIVE_FILES = new Set([
     // profile, which embeds the target account.
     "wallet.dat",
     "login.rdp",
+    // Shell histories routinely contain pasted tokens/commands
+    // with credentials; denied by basename wherever they appear.
+    ".bash_history",
+    ".zsh_history",
+    "fish_history",
 ]);
 
 // Build/package files whose contents run commands at the next

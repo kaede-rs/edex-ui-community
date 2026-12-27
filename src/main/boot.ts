@@ -200,12 +200,18 @@ function loadSettings(settingsFile: string): BootSettings {
     // defaults carry shellArgs as a string and no env record, and
     // returning them unnormalized crashed shell resolution later.
     const settings = { ...defaults } as unknown as BootSettings;
+    // Raw shellArgs as written: the per-key schema splits by
+    // platform alone, but the split depends on the configured
+    // shell kind (Git-Bash vs cmd on Windows), known only after
+    // the whole file is read. Re-split from raw below.
+    let rawShellArgs: unknown = defaults.shellArgs;
     for (const [key, value] of Object.entries((parsed as Record<string, unknown> | null) ?? {})) {
         if (!Object.hasOwn(settingSchemas, key)) {
             log.warn(`Ignoring invalid setting ${sanitizeForLog(key)}: unknown settings key`);
             continue;
         }
         const result = safeParseSetting(key as SettingKey, value);
+        if (key === "shellArgs" && result.success) rawShellArgs = value;
         if (result.success) {
             settings[key] = result.output;
         } else {
@@ -219,12 +225,31 @@ function loadSettings(settingsFile: string): BootSettings {
         settings.env = {};
     }
     try {
-        settings.shellArgs = normalizeShellArgs(settings.shellArgs);
+        settings.shellArgs = normalizeShellArgs(rawShellArgs, process.platform, settings.shell);
     } catch (err) {
         log.warn(`Ignoring invalid settings.shellArgs: ${err instanceof Error ? err.message : String(err)}`);
         settings.shellArgs = [];
     }
     return settings;
+}
+
+// Bounded stat for settings paths: a cwd on a dead UNC share /
+// hung mount otherwise stalls boot (and the settings save that
+// validates it) for the OS network timeout. Timeout reads as
+// "not there", same as a stat error at every call site.
+async function statBounded(target: string): Promise<fs.Stats | null> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            fs.promises.stat(target).catch(() => null),
+            new Promise<null>((resolve) => {
+                timer = setTimeout(() => resolve(null), 2500);
+                timer.unref?.();
+            }),
+        ]);
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 // Semantic settings checks that need the filesystem: shell must
@@ -239,7 +264,7 @@ async function validateSettingsSemantics(settings: unknown): Promise<void> {
         }
         const resolved = resolveExecutable(shellValue);
         if (!resolved) throw new Error(`settings.shell is not an existing executable: ${shellValue}`);
-        const stat = await fs.promises.stat(resolved).catch(() => null);
+        const stat = await statBounded(resolved);
         if (!stat || !stat.isFile()) throw new Error(`settings.shell is not a file: ${shellValue}`);
         if (process.platform !== "win32" && (stat.mode & 0o111) === 0) {
             throw new Error(`settings.shell is not executable: ${shellValue}`);
@@ -250,7 +275,7 @@ async function validateSettingsSemantics(settings: unknown): Promise<void> {
         if (typeof cwdValue !== "string" || !path.isAbsolute(cwdValue)) {
             throw new Error("settings.cwd must be an absolute path");
         }
-        const stat = await fs.promises.stat(cwdValue).catch(() => null);
+        const stat = await statBounded(cwdValue);
         if (!stat || !stat.isDirectory()) {
             throw new Error(`settings.cwd is not an existing directory: ${cwdValue}`);
         }
@@ -785,7 +810,7 @@ async function loadAndResolveSettings(ctx: BootContext, deps: InitDeps): Promise
     ctx.setResolvedShell(effectiveShellForQuoting(settings.shell, settings.shellArgs, realShell));
     log.success("Settings loaded!");
 
-    const cwdStat = await fs.promises.stat(settings.cwd).catch(() => null);
+    const cwdStat = await statBounded(settings.cwd);
     if (!cwdStat || !cwdStat.isDirectory()) {
         log.warn(`Configured cwd ${settings.cwd} is not an existing directory; starting in home directory.`);
         settings.cwd = os.homedir();

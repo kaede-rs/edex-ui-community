@@ -220,8 +220,17 @@ export function settingsChangeConfirmation(current: unknown, next: unknown): { r
     }
 
     {
-        const nextArgs = normalizedOrRaw(normalizeShellArgs, nextSettings.shellArgs);
-        const currentArgs = baseline ? normalizedOrRaw(normalizeShellArgs, baseline.shellArgs) : [];
+        // Split by each side's own shell kind: the same string is
+        // different argv under Git-Bash vs cmd on Windows.
+        const nextShell = typeof nextSettings.shell === "string" ? nextSettings.shell : undefined;
+        const currentShell = baseline && typeof baseline.shell === "string" ? baseline.shell : nextShell;
+        const nextArgs = normalizedOrRaw(
+            (value) => normalizeShellArgs(value, undefined, nextShell),
+            nextSettings.shellArgs
+        );
+        const currentArgs = baseline
+            ? normalizedOrRaw((value) => normalizeShellArgs(value, undefined, currentShell), baseline.shellArgs)
+            : [];
         if (stableJson(nextArgs) !== stableJson(currentArgs)) {
             changes.push("shellArgs");
             const fmt = (args: unknown): string => {

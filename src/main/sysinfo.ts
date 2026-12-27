@@ -147,6 +147,10 @@ export class SysinfoService {
     // reach zero: releasing mid-call kills the shell under a
     // running si command.
     private fallbackInFlight = 0;
+    // Rejecters for fallback calls awaiting their result, so
+    // dispose settles them instead of leaving callers (and the
+    // dedupe entry) hanging on a hung si call.
+    private readonly fallbackPending = new Set<(err: Error) => void>();
     private fallbackReleasePending = false;
     private fallbackDrainWaiters: Array<() => void> = [];
     private disposePromise: Promise<void> | null = null;
@@ -284,6 +288,10 @@ export class SysinfoService {
             pending.reject(new Error("systeminformation service disposed"));
             this.queue.delete(id);
         }
+        for (const rejectPending of this.fallbackPending) {
+            rejectPending(new Error("systeminformation service disposed"));
+        }
+        this.fallbackPending.clear();
         await Promise.all([...terminations, this.awaitFallbackRelease()]);
     }
 
@@ -582,14 +590,43 @@ export class SysinfoService {
             }
             const method = si[type] as (...args: unknown[]) => Promise<unknown>;
             this.fallbackInFlight++;
-            try {
-                return await method(...args);
-            } finally {
+            // Same bound as the worker path: a hung si call must
+            // reject its caller (clearing the dedupe entry) instead
+            // of wedging every later poll on the same key. The
+            // in-flight count still tracks the underlying call, so
+            // the powershell release waits for it to really settle.
+            const call = (async () => method(...args))();
+            const drained = (): void => {
                 this.fallbackInFlight--;
                 if (this.fallbackInFlight === 0) {
                     for (const resolve of this.fallbackDrainWaiters.splice(0)) resolve();
                     if (this.fallbackReleasePending) this.releaseFallbackPowerShell();
                 }
+            };
+            call.then(drained, drained);
+            let timer: NodeJS.Timeout | undefined;
+            let rejectPending: ((err: Error) => void) | undefined;
+            try {
+                return await Promise.race([
+                    call,
+                    new Promise<never>((_resolve, reject) => {
+                        rejectPending = reject;
+                        this.fallbackPending.add(reject);
+                        timer = setTimeout(
+                            () =>
+                                reject(
+                                    new Error(
+                                        `systeminformation.${type} timed out after ${SysinfoService.REQUEST_TIMEOUT_MS}ms`
+                                    )
+                                ),
+                            SysinfoService.REQUEST_TIMEOUT_MS
+                        );
+                        timer.unref();
+                    }),
+                ]);
+            } finally {
+                clearTimeout(timer);
+                if (rejectPending) this.fallbackPending.delete(rejectPending);
             }
         }
         const dispatchEntry = entry;
@@ -618,7 +655,17 @@ export class SysinfoService {
             this.queue.set(id, { resolve, reject, timer, workerId: dispatchEntry.id });
             dispatchEntry.pending.add(id);
             dispatchEntry.lastPendingAt = Date.now();
-            dispatchEntry.worker.postMessage({ id, type, args: [...args] });
+            try {
+                dispatchEntry.worker.postMessage({ id, type, args: [...args] });
+            } catch (err) {
+                // A throwing postMessage (dead worker, uncloneable
+                // args) must not leak the queue/pending/timer entry:
+                // nothing will ever answer this id.
+                clearTimeout(timer);
+                this.queue.delete(id);
+                dispatchEntry.pending.delete(id);
+                reject(err instanceof Error ? err : new Error(String(err)));
+            }
         });
     }
 
@@ -630,7 +677,8 @@ export class SysinfoService {
             (type === "processes" ||
                 type === "processesTop" ||
                 type === "processesAggTop" ||
-                type === "processesCount") &&
+                type === "processesCount" ||
+                type === "networkConnections") &&
             value !== null &&
             typeof value === "object"
         ) {
@@ -646,6 +694,19 @@ export class SysinfoService {
     }
 
     private computeProcessView(type: string, value: unknown): unknown {
+        if (type === "networkConnections") {
+            // Sole consumer (LocationGlobe) reads peeraddress+state
+            // of ESTABLISHED rows; si rows also carry local
+            // address/port, protocol and pid per connection, shipped
+            // untrimmed every 5s. Keep the two fields, same names.
+            if (!Array.isArray(value)) return value;
+            return value
+                .filter((conn) => conn !== null && typeof conn === "object")
+                .map((conn) => {
+                    const { peeraddress, state } = conn as { peeraddress: unknown; state: unknown };
+                    return { peeraddress, state };
+                });
+        }
         if (type === "processesCount") return { all: (value as { all: unknown }).all };
         // Shared list guard: a malformed si result passes through
         // unchanged for every view, never throws in a transform.

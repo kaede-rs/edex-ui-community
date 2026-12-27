@@ -985,7 +985,12 @@ export class TerminalServer {
                                     .split("\n")
                                     .filter((l: string) => l.startsWith("n"))
                                     .pop();
-                                if (line) resolve(line.slice(1).trim());
+                                // Strip only the n prefix and a CR
+                                // line ending: a directory name may
+                                // legitimately start/end with spaces,
+                                // and trim() silently pointed the cwd
+                                // grant at a different directory.
+                                if (line) resolve(line.slice(1).replace(/\r$/, ""));
                                 else reject(new Error("lsof returned no cwd"));
                             }
                         }
@@ -1013,17 +1018,32 @@ export class TerminalServer {
                     // display. Only a fallback failure rejects.
                     const run = (args: string[], fallback: boolean): void => {
                         execFile(psPath(), args, { timeout: PROBE_TIMEOUT_MS }, (e: Error | null, stdout: string) => {
-                            const lines =
+                            // stat=,comm= rows: the stat column's +
+                            // marks the foreground process group.
+                            // Prefer the last foreground row over the
+                            // last row overall, which is as often a
+                            // background job. comm may contain
+                            // spaces, so only the first token is stat.
+                            const rows =
                                 e === null
                                     ? stdout
                                           .split("\n")
                                           .map((l: string) => l.trim())
                                           .filter(Boolean)
+                                          .map((l: string) => {
+                                              const splitAt = l.search(/\s/);
+                                              return splitAt === -1
+                                                  ? { stat: "", comm: l }
+                                                  : { stat: l.slice(0, splitAt), comm: l.slice(splitAt).trim() };
+                                          })
+                                          .filter((row) => row.comm)
                                     : [];
-                            if (lines.length) {
-                                resolve(lines[lines.length - 1] as string);
+                            const foreground = rows.filter((row) => row.stat.includes("+"));
+                            const picked = foreground[foreground.length - 1] ?? rows[rows.length - 1];
+                            if (picked) {
+                                resolve(picked.comm);
                             } else if (!fallback && !this._tornDown) {
-                                run(["-o", "comm=", "-p", String(this.pid)], true);
+                                run(["-o", "stat=,comm=", "-p", String(this.pid)], true);
                             } else if (e !== null) {
                                 reject(e);
                             } else {
@@ -1031,7 +1051,7 @@ export class TerminalServer {
                             }
                         });
                     };
-                    run(["-o", "comm=", "-g", String(this.pid)], false);
+                    run(["-o", "stat=,comm=", "-g", String(this.pid)], false);
                     break;
                 }
                 default:
