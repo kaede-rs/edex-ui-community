@@ -12,6 +12,7 @@
     import { shouldLoadLigatures } from "../../lib/terminalLigatures.js";
     import { sameWindowSize, windowSizeSnapshot, type WindowSize } from "../../lib/resizeThrottle.js";
     import { formatTerminalDimension } from "../../lib/terminalSize.js";
+    import { chunkTerminalInput } from "../inputChunk.js";
 
     // Renders no markup: xterm imperatively owns the
     // pre#terminalN element the shell already created. Init runs
@@ -66,7 +67,11 @@
     const term = new xTerm({
         cols: 80,
         rows: 24,
-        cursorBlink: w.theme.terminal.cursorBlink !== false,
+        cursorBlink:
+            w.theme.terminal.cursorBlink !== false &&
+            !(typeof window.matchMedia === "function" &&
+                window.matchMedia("(prefers-reduced-motion: reduce)").matches),
+        screenReaderMode: true,
         cursorStyle: w.theme.terminal.cursorStyle || "block",
         allowTransparency: w.theme.terminal.allowTransparency || false,
         fontFamily: w.theme.terminal.fontFamily || "Fira Mono",
@@ -518,18 +523,25 @@
     handle.resize = resize;
 
     function write(cmd: string): void {
-        if (socket && socket.readyState === WebSocket.OPEN) {
-            socket.send(cmd);
-        } else {
-            // Bounded queue: input typed while disconnected
-            // must not accumulate without limit.
-            // Oldest entries drop first; there is no
-            // auto-reconnect — a closed tab is recreated by
-            // the tab UI, which re-reads the connection.
-            socketQueue.push(cmd);
-            socketQueueBytes += cmd.length;
-            while (socketQueue.length > 100 || socketQueueBytes > 1024 * 1024) {
-                socketQueueBytes -= (socketQueue.shift() as string).length;
+        // Chunked: a >1MiB paste frame exceeds the server's
+        // maxPayloadLength and the 1009 close kills the tab.
+        // Frames are a byte stream to the PTY (bracketed-paste
+        // markers may split across them); ack frames only flow
+        // server->client, so nothing here needs ack framing.
+        for (const chunk of chunkTerminalInput(cmd)) {
+            if (socket && socket.readyState === WebSocket.OPEN) {
+                socket.send(chunk);
+            } else {
+                // Bounded queue: input typed while disconnected
+                // must not accumulate without limit.
+                // Oldest entries drop first; there is no
+                // auto-reconnect — a closed tab is recreated by
+                // the tab UI, which re-reads the connection.
+                socketQueue.push(chunk);
+                socketQueueBytes += chunk.length;
+                while (socketQueue.length > 100 || socketQueueBytes > 1024 * 1024) {
+                    socketQueueBytes -= (socketQueue.shift() as string).length;
+                }
             }
         }
     }

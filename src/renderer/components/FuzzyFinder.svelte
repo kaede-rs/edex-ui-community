@@ -30,6 +30,7 @@
         { label: "", selected: false },
     ]);
     let input: HTMLInputElement;
+    const activeDescendant = $derived(rows.find((row) => row.selected && row.id)?.id);
 
     // Lowercased names cached per listing (cwd array identity:
     // readFS replaces it wholesale), not re-lowered per keystroke.
@@ -43,28 +44,29 @@
             lowerCacheFiles = files;
             lowerCache = files.map((file) => file.name.toLowerCase());
         }
-        // First five matches in cwd order, then stop instead of
-        // walking the whole listing. The lowercase name rides
-        // along so the prefix sort allocates nothing.
+        // Collect every match before ranking: stopping at the
+        // first five substring hits hid prefix matches later in
+        // the listing. The lowercase name rides along so the
+        // prefix sort allocates nothing.
         const results: { file: CwdFile; lower: string }[] = [];
         for (let i = 0; i < files.length; i++) {
             const file = files[i] as CwdFile;
             if (file.type === "showDisks" || file.type === "up") continue;
             const lower = lowerCache[i] as string;
-            if (lower.includes(needle)) {
-                results.push({ file, lower });
-                if (results.length >= 5) break;
-            }
+            if (lower.includes(needle)) results.push({ file, lower });
         }
         // Prefix matches first; stable sort keeps cwd order
         // inside each group.
         results.sort(
             (a, b) => Number(b.lower.startsWith(needle)) - Number(a.lower.startsWith(needle))
         );
+        results.length = Math.min(results.length, 5);
 
         const next: ResultRow[] = [];
         if (results.length === 0) {
-            next.push({ label: "No results", selected: true });
+            // Not a selectable option: no id, never selected, so a
+            // real file named "No results" stays submittable.
+            next.push({ label: "No results", selected: false });
         }
         results.forEach(({ file }, index: number) => {
             next.push({ id: `fuzzyFinderMatch-${index}`, label: file.name, selected: index === 0 });
@@ -76,8 +78,11 @@
     }
 
     async function submit(): Promise<void> {
-        const file = document.querySelector("li.fuzzyFinderMatchSelected")?.textContent ?? "";
-        if (file === "No results" || file.length <= 0) {
+        // Selected row from state, not DOM text: the placeholder
+        // "No results" row has no id and cannot be picked, while
+        // a file with that exact name can.
+        const file = rows.find((row) => row.selected && row.id)?.label ?? "";
+        if (file.length <= 0) {
             disp.close();
             return;
         }
@@ -178,4 +183,4 @@
             w.term[w.currentTerm]!.term.focus();
         }}
         handle={disp}
-    ><input type="search" id="fuzzyFinder" aria-label="Search file in cwd" placeholder="Search file in cwd..." use:setupInput oninput={onInput} onchange={onChange} onkeydown={onKeydown} /><ul id="fuzzyFinder-results" role="listbox" aria-label="Matching files" use:setupResults>{#each rows as row}<li id={row.id} role="option" aria-selected={row.selected} class={row.selected ? "fuzzyFinderMatchSelected" : undefined}>{row.label}</li>{/each}</ul></Modal>{/if}
+    ><input type="search" id="fuzzyFinder" role="combobox" aria-expanded="true" aria-controls="fuzzyFinder-results" aria-activedescendant={activeDescendant} aria-autocomplete="list" aria-label="Search file in cwd" placeholder="Search file in cwd..." use:setupInput oninput={onInput} onchange={onChange} onkeydown={onKeydown} /><ul id="fuzzyFinder-results" role="listbox" aria-label="Matching files" use:setupResults>{#each rows as row}{#if row.id}<li id={row.id} role="option" aria-selected={row.selected} title={row.label} class={row.selected ? "fuzzyFinderMatchSelected" : undefined}>{row.label}</li>{:else}<li aria-hidden={row.label === "" ? "true" : undefined}>{row.label}</li>{/if}{/each}</ul></Modal>{/if}

@@ -312,7 +312,7 @@ publish("openShortcutsHelp", (): void => {
 
             appList += `<tr>
                         <td>${cut.enabled ? "YES" : "NO"}</td>
-                        <td><input disabled type="text" maxlength=25 value="${window._escapeHtml(cut.trigger)}"></td>
+                        <td><input disabled type="text" maxlength=25 aria-label="Trigger for ${window._escapeHtml(action)}" value="${window._escapeHtml(cut.trigger)}"></td>
                         <td>${shortcutsDefinition[action] || window._escapeHtml(action)}</td>
                     </tr>`;
         });
@@ -320,14 +320,14 @@ publish("openShortcutsHelp", (): void => {
     let customList = "";
     window.shortcuts
         .filter((e) => e.type === "shell")
-        .forEach((cut) => {
+        .forEach((cut, index) => {
             customList += `<tr>
                             <td>${cut.enabled ? "YES" : "NO"}</td>
-                            <td><input disabled type="text" maxlength=25 value="${window._escapeHtml(cut.trigger)}"></td>
+                            <td><input disabled type="text" maxlength=25 aria-label="Trigger for custom command ${index + 1}" value="${window._escapeHtml(cut.trigger)}"></td>
                             <td>
-                                <input disabled type="text" placeholder="Run terminal command..." value="${window._escapeHtml(cut.action)}">
-                                <input disabled type="checkbox" name="shortcutsHelpNew_Enter" ${cut.linebreak ? "checked" : ""}>
-                                <label for="shortcutsHelpNew_Enter">Enter</label>
+                                <input disabled type="text" placeholder="Run terminal command..." aria-label="Command for custom shortcut ${index + 1}" value="${window._escapeHtml(cut.action)}">
+                                <input disabled type="checkbox" id="shortcutsHelpEnter-${index}" name="shortcutsHelpNew_Enter" ${cut.linebreak ? "checked" : ""}>
+                                <label for="shortcutsHelpEnter-${index}">Enter</label>
                             </td>
                         </tr>`;
         });
@@ -461,7 +461,12 @@ publish(
 // supplies the list and receives trigger events — see #361 for the
 // blur/unregister, focus/re-register lifecycle).
 let _shortcutRegisterErrorLogged = false;
+// Bumped on every focus/blur: a registerAll still in flight when
+// blur unregisters must not land afterwards and leave global
+// shortcuts live in a blurred window.
+let _shortcutFocusGeneration = 0;
 publish("registerKeyboardShortcuts", async (): Promise<string[]> => {
+    const generation = _shortcutFocusGeneration;
     // Focus can fire before boot() publishes shortcuts;
     // registering undefined failed and latched the error log,
     // silencing a real later failure. boot() registers once
@@ -472,6 +477,10 @@ publish("registerKeyboardShortcuts", async (): Promise<string[]> => {
     // global shortcuts.
     try {
         const { registered, failed } = await window.edex.shortcuts.registerAll(window.shortcuts);
+        if (generation !== _shortcutFocusGeneration && !document.hasFocus()) {
+            window.edex.shortcuts.unregisterAll();
+            return [];
+        }
         if (failed.length > 0) {
             console.warn(`Failed to register shortcuts: ${failed.join(", ")}`);
         }
@@ -492,10 +501,12 @@ window.edex.shortcuts.onTrigger((shortcut) => {
 });
 
 window.addEventListener("focus", () => {
+    _shortcutFocusGeneration++;
     window.registerKeyboardShortcuts();
 });
 
 window.addEventListener("blur", () => {
+    _shortcutFocusGeneration++;
     window.edex.shortcuts.unregisterAll();
 });
 

@@ -134,7 +134,8 @@ test("mount skips broken shortcuts/layout keys, syncs passwordMode, valid shortc
 
     const keys = target.querySelectorAll(".keyboard_key");
     assert.equal(keys.length, 1, "only the valid key renders");
-    assert.equal(keys[0].querySelector("h1").textContent, "T");
+    assert.equal(keys[0].querySelector("span.kb-label.kb-main").textContent, "T");
+    assert.equal(keys[0].querySelector("h1"), null, "key labels are spans, not headings");
 
     // stdout-audio gate: synced from the dataset at setup, and
     // togglePasswordMode keeps window and dataset in step.

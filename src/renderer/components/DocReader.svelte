@@ -31,10 +31,12 @@
     const scale = 1;
     let pdfDoc: PdfDocument | null = null;
     let loadingTask: PdfLoadingTask | null = null;
-    let pageNum = 1;
+    let pageNum = $state(1);
+    let numPages = $state(0);
+    let loadError = $state("");
     let pageRendering = false;
     let pageNumPending: number | null = null;
-    let zoom = 100;
+    let zoom = $state(100);
     let destroyed = false;
 
     async function load(): Promise<void> {
@@ -68,6 +70,7 @@
         });
         pdfDoc = await loadingTask.promise;
         if (destroyed) return;
+        numPages = pdfDoc.numPages;
         pageCountEl.textContent = String(pdfDoc.numPages);
         void renderPage(pageNum);
     }
@@ -164,7 +167,7 @@
     onMount(() => {
         load().catch((err) => {
             console.warn("DocReader: failed to load PDF", err);
-            if (pageCountEl) pageCountEl.textContent = "error";
+            loadError = "Failed to load PDF.";
         });
     });
 
@@ -173,4 +176,5 @@
     });
 </script>
 
-<div><div class="pdf_options"><button class="zoom_in" aria-label="Zoom in" onclick={zoomIn}><svg viewBox="0 0 {icons['zoom-in']!.width} {icons['zoom-in']!.height}" fill={iconcolor}>{@html icons['zoom-in']!.svg}</svg></button><button class="zoom_out" aria-label="Zoom out" onclick={zoomOut}><svg viewBox="0 0 {icons['zoom-out']!.width} {icons['zoom-out']!.height}" fill={iconcolor}>{@html icons['zoom-out']!.svg}</svg></button><button class="previous_page" aria-label="Previous page" onclick={onPrevPage}><svg viewBox="0 0 {icons['backwards']!.width} {icons['backwards']!.height}" fill={iconcolor}>{@html icons['backwards']!.svg}</svg></button><span>Page: <span class="page_num" bind:this={pageNumEl}>--</span></span><span>/</span> <span class="page_count" bind:this={pageCountEl}>--</span><button class="next_page" aria-label="Next page" onclick={onNextPage}><svg viewBox="0 0 {icons['forwards']!.width} {icons['forwards']!.height}" fill={iconcolor}>{@html icons['forwards']!.svg}</svg></button></div><div class="pdf_container fsDisp_mediaDisp"><canvas class="pdf_canvas" bind:this={canvas}></canvas></div></div>
+<!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
+<div><div class="pdf_options"><button class="zoom_in" aria-label="Zoom in" disabled={!!loadError || zoom >= 200} onclick={zoomIn}><svg viewBox="0 0 {icons['zoom-in']!.width} {icons['zoom-in']!.height}" fill={iconcolor}>{@html icons['zoom-in']!.svg}</svg></button><button class="zoom_out" aria-label="Zoom out" disabled={!!loadError || zoom <= 50} onclick={zoomOut}><svg viewBox="0 0 {icons['zoom-out']!.width} {icons['zoom-out']!.height}" fill={iconcolor}>{@html icons['zoom-out']!.svg}</svg></button><button class="previous_page" aria-label="Previous page" disabled={!!loadError || pageNum <= 1} onclick={onPrevPage}><svg viewBox="0 0 {icons['backwards']!.width} {icons['backwards']!.height}" fill={iconcolor}>{@html icons['backwards']!.svg}</svg></button><span>Page: <span class="page_num" bind:this={pageNumEl}>--</span></span><span>/</span> <span class="page_count" bind:this={pageCountEl}>--</span><button class="next_page" aria-label="Next page" disabled={!!loadError || numPages === 0 || pageNum >= numPages} onclick={onNextPage}><svg viewBox="0 0 {icons['forwards']!.width} {icons['forwards']!.height}" fill={iconcolor}>{@html icons['forwards']!.svg}</svg></button>{#if loadError}<span role="alert">{loadError}</span>{/if}</div><div class="pdf_container fsDisp_mediaDisp"><canvas class="pdf_canvas" role="img" aria-label="PDF page {pageNum}{numPages ? ` of ${numPages}` : ''}" bind:this={canvas}></canvas></div></div>

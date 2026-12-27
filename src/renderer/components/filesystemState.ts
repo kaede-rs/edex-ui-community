@@ -582,7 +582,7 @@ export class FilesystemState {
         }
     }
 
-    private async _dispatchFsClick(entry: FsEntry, action: string | undefined, blockIndex: number): Promise<void> {
+    private async _dispatchFsClick(entry: FsEntry, action: string | undefined, _blockIndex: number): Promise<void> {
         // Quote for the shell main actually spawned (fallback/
         // symlink/wrapper resolved), not raw settings.shell:
         // the two differ exactly when quoting rules would too.
@@ -639,10 +639,13 @@ export class FilesystemState {
                 currentTerm()?.write(quoteShellArg(entry.path as string, window.edexAppInfo.platform, quoteShell));
                 break;
             case "open-file":
-                this.openFile(blockIndex).catch((err: unknown) => console.warn(err));
+                // Entry, not index: a re-list between click and
+                // open replaced this.cwd, and re-indexing it
+                // opened (and could save) the wrong file.
+                this.openFile(entry).catch((err: unknown) => console.warn(err));
                 break;
             case "open-media":
-                this.openMedia(blockIndex).catch((err: unknown) => console.warn(err));
+                this.openMedia(entry).catch((err: unknown) => console.warn(err));
                 break;
             case "theme":
                 Promise.resolve(window.themeChanger(entry.name.slice(0, -5))).catch((err: unknown) =>
@@ -1203,8 +1206,9 @@ export class FilesystemState {
             // Handle displayable media (stamped onto cwd for
             // openMedia; re-render derives it again from the icon).
             if (type === "video" || type === "audio" || type === "image") {
+                e.type = type;
                 const cwdEntry = this.cwd[blockIndex];
-                if (cwdEntry) cwdEntry.type = type;
+                if (cwdEntry && cwdEntry.path === e.path) cwdEntry.type = type;
                 action = "open-media";
             }
 
@@ -1336,6 +1340,7 @@ export class FilesystemState {
                 setStaticHtml(el, buildRowInnerHTML(row, this.iconcolor, this._formatBytes));
                 toReveal.push(el);
             }
+            if (el.title !== row.name) el.title = row.name;
             if (el.dataset.fsIndex !== String(row.blockIndex)) el.dataset.fsIndex = String(row.blockIndex);
             if (el.dataset.fsAction !== row.action) el.dataset.fsAction = row.action;
             // Roving tabindex: only the roving row is a Tab stop.
@@ -1432,10 +1437,12 @@ export class FilesystemState {
         }
 
         const splitter = window.edexAppInfo.platform === "win32" ? "\\" : "/";
+        // Trailing separator made split().pop() "" (".../").
+        const mountName = fsBlock.mount.replace(/[\\/]+$/, "");
         const displayMount =
             fsBlock.mount.length < 18
                 ? fsBlock.mount
-                : (("..." + splitter + fsBlock.mount.split(splitter).pop()) as string);
+                : "..." + splitter + (mountName.split(splitter).pop() || fsBlock.mount);
 
         if (!isNaN(fsBlock.use)) {
             setStaticHtml(
@@ -1457,21 +1464,23 @@ export class FilesystemState {
         }
     }
 
-    async openFile(name: number | string): Promise<void> {
-        //Might add text formatting at some point, not now though - Surge
-        let block!: FsEntry;
-
-        if (typeof name === "number") {
-            block = this.cwd[name] as FsEntry;
-            name = block.name;
-        }
+    async openFile(target: FsEntry | number): Promise<void> {
+        // Snapshot the clicked entry: this.cwd may be replaced
+        // by a re-list while icons/mime resolve, and the save
+        // path must stay the file that was opened. A bare index
+        // (legacy callers/tests) resolves against the rendered
+        // list first, then cwd.
+        const source = typeof target === "number" ? (this._renderedList[target] ?? this.cwd[target]) : target;
+        if (!source?.path) return;
+        const block: FsEntry = { ...source };
+        const name = block.name;
 
         await this._ensureIcons();
 
         // Backslash is a valid POSIX filename character;
         // only Windows paths need separator normalization.
         if (window.edexAppInfo.platform === "win32") {
-            block!.path = (block!.path as string).replace(/\\/g, "/");
+            block.path = (block.path as string).replace(/\\/g, "/");
         }
 
         const filetype = await window.edex.fs.lookupMime(
@@ -1558,23 +1567,25 @@ export class FilesystemState {
                     const editorModalEl = document.getElementById(`modal_${editorModal.id}`) as HTMLElement;
                     editor = editorModalEl.querySelector("textarea");
                     status = editor ? (editor.nextElementSibling as HTMLElement | null) : null;
-                    if (editor) editor.value = data;
+                    if (editor) {
+                        editor.value = data;
+                        editor.setAttribute("aria-label", `Edit ${name}`);
+                    }
+                    status?.setAttribute("aria-live", "polite");
                     break;
                 }
         }
     }
 
-    async openMedia(name: number | string, path?: string, type?: string): Promise<void> {
-        let block!: FsEntry;
-
-        if (typeof name === "number") {
-            block = this.cwd[name] as FsEntry;
-            name = block.name;
-        }
+    async openMedia(target: FsEntry | number, path?: string, type?: string): Promise<void> {
+        const source = typeof target === "number" ? (this._renderedList[target] ?? this.cwd[target]) : target;
+        if (!source && !path) return;
+        const block: FsEntry = { ...(source as FsEntry) };
+        const name = block.name || (path as string);
 
         await this._ensureIcons();
 
-        if (block && window.edexAppInfo.platform === "win32") {
+        if (block.path && window.edexAppInfo.platform === "win32") {
             block.path = (block.path as string).replace(/\\/g, "/");
         }
         const targetPath = path || (block.path as string);
@@ -1596,6 +1607,20 @@ export class FilesystemState {
             title: name,
             html: mediaType === "image" ? `<img class="fsDisp_mediaDisp" src="${mediaSrc}" draggable="false">` : "",
         });
+        if (mediaType === "image") {
+            const img = document
+                .getElementById(`modal_${newModal.id}`)
+                ?.querySelector("img") as HTMLImageElement | null;
+            if (img) {
+                img.alt = name;
+                img.addEventListener("error", () => {
+                    const fallback = document.createElement("p");
+                    fallback.setAttribute("role", "alert");
+                    fallback.textContent = `Failed to load image: ${name}`;
+                    img.replaceWith(fallback);
+                });
+            }
+        }
         if ((mediaType === "audio" || mediaType === "video") && MediaPlayer) {
             // MediaPlayer renders the media markup before the
             // buttons container.

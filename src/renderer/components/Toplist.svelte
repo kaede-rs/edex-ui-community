@@ -158,7 +158,7 @@
                             const el = document.createElement("tr");
                             // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
                             el.innerHTML = `<td class="pid">${proc.pid}</td>
-                            <td class="name">${w._escapeHtml(proc.name)}</td>
+                            <td class="name" title="${w._escapeHtml(proc.name)}">${w._escapeHtml(proc.name)}</td>
                             <td class="user">${w._escapeHtml(proc.user)}</td>
                             <td class="cpu">${Math.round(proc.cpu * 10) / 10}%</td>
                             <td class="mem">${Math.round(proc.mem * 10) / 10}%</td>
@@ -175,12 +175,14 @@
                 });
         }
 
+        const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
         w.keyboard.detach();
-        new w.Modal(
+        const modal = new w.Modal(
             {
                 type: "custom",
-                // Non-blocking: terminal keeps focus (refocused
-                // below); no initial focus move / restore.
+                // Non-blocking (no background inert, terminal
+                // stays clickable), but focus lands on Close
+                // below so Escape can close it from the keyboard.
                 focus: false,
                 title: "Active Processes",
                 html: `
@@ -205,6 +207,8 @@
             () => {
                 removed = true;
                 updateInterval?.clear();
+                if (opener?.isConnected && opener !== document.body) opener.focus();
+                else w.term[w.currentTerm]?.term.focus();
             }
         );
         modalRemoved = () => {
@@ -235,7 +239,9 @@
 
         updateProcessList();
         w.keyboard.attach();
-        w.term[w.currentTerm]!.term.focus();
+        const modalEl = document.getElementById(`modal_${modal.id}`);
+        const closeButton = modalEl?.querySelectorAll("button");
+        closeButton?.[closeButton.length - 1]?.focus();
         updateInterval = pollWhileVisible(updateProcessList, 1000);
         modalUpdater = updateInterval;
     }
@@ -254,4 +260,4 @@
     });
 </script>
 
-<div id="mod_toplist" role="button" tabindex="0" aria-label="Open active processes" onclick={processList} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); processList(); } }}><h1>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table; no SSR --><table id="mod_toplist_table">{#if rows.length === 0}<tr><td>--</td><td><strong>--</strong></td><td>--</td><td>--</td></tr>{/if}{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>
+<div id="mod_toplist" role="button" tabindex="0" aria-label="Open active processes" onclick={processList} onkeydown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); processList(); } }}><h1>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table; no SSR --><table id="mod_toplist_table">{#if rows.length === 0}<tr><td>--</td><td><strong>--</strong></td><td>--</td><td>--</td></tr>{/if}{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td title={proc.name}><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>

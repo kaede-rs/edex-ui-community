@@ -8,6 +8,37 @@
     }
 
     export type { ModalButton, ModalHandle, ModalOptions };
+
+    // Blocking modals (all but focus:false, e.g. Toplist) inert
+    // the background: every body child except the topmost
+    // blocking modal itself. Recomputed on open/close so a
+    // stacked modal closing restores the one below, not the page.
+    const blockingModals: HTMLElement[] = [];
+    export function syncBackgroundInert(): void {
+        const top = blockingModals[blockingModals.length - 1];
+        // Teardown can run after the document body is gone.
+        for (const child of document.body?.children ?? []) {
+            const el = child as HTMLElement;
+            if (el.classList?.contains("modal_popup") && el !== top && !blockingModals.includes(el)) {
+                // Non-blocking modal under a blocking one inerts;
+                // with no blocking modal it stays live.
+                el.inert = Boolean(top);
+            } else if (blockingModals.includes(el)) {
+                el.inert = el !== top;
+            } else if (el.tagName !== "SCRIPT" && el.tagName !== "STYLE") {
+                el.inert = Boolean(top);
+            }
+        }
+    }
+    export function registerBlockingModal(el: HTMLElement): void {
+        blockingModals.push(el);
+        syncBackgroundInert();
+    }
+    export function unregisterBlockingModal(el: HTMLElement): void {
+        const index = blockingModals.indexOf(el);
+        if (index !== -1) blockingModals.splice(index, 1);
+        syncBackgroundInert();
+    }
 </script>
 
 <script lang="ts">
@@ -135,6 +166,10 @@
             if (onRemoved) onRemoved();
         }, 100);
 
+        // Un-inert before restoring focus: a previously focused
+        // element inside an inert background cannot take focus.
+        if (options.focus !== false && element) unregisterBlockingModal(element);
+
         // Restore focus before onclose: callers that explicitly
         // refocus the terminal (Settings/FuzzyFinder/editor)
         // still win; callers that do not (Toplist, error/info)
@@ -244,17 +279,26 @@
             }
         });
         focus();
-        // Initial keyboard focus: first control in DOM order
-        // (FuzzyFinder input / editor textarea precede their
-        // buttons; plain modals land on their first button).
-        // Non-blocking modals (Toplist) opt out with
-        // focus:false and keep the terminal focused instead.
+        // Initial keyboard focus. Non-blocking modals (Toplist)
+        // opt out with focus:false. Blocking modals inert the
+        // background and focus the first non-button control
+        // (FuzzyFinder input / editor textarea); a custom modal
+        // whose content mounts async (settings/media/doc) has
+        // only buttons at this point, and landing on the first
+        // (Restart / Save / Open External) invited an accidental
+        // Enter, so it focuses the dialog container instead.
+        // Plain info/warning/error modals keep first-button focus.
         if (options.focus !== false) {
             previouslyFocused =
                 document.activeElement instanceof HTMLElement && document.activeElement !== document.body
                     ? document.activeElement
                     : null;
-            focusableControls()[0]?.focus();
+            registerBlockingModal(node);
+            const controls = focusableControls();
+            const target =
+                controls.find((el) => el.tagName !== "BUTTON") ??
+                (type === "custom" ? node : controls[0]);
+            target?.focus();
         }
 
         // One delegated click listener for the buttons (real
@@ -355,6 +399,17 @@
         }
         dragTarget.addEventListener("mousedown", modalMousedownHandler);
 
+        // A dragged modal clamped to the old viewport can sit
+        // off-screen after the window shrinks: re-clamp on resize.
+        const onWindowResize = (): void => {
+            if (!node.style.left) return;
+            const rect = draggedModal.getBoundingClientRect();
+            draggedModal.dragWidth = rect.width;
+            draggedModal.dragHeight = rect.height;
+            applyDragStyle(false);
+        };
+        window.addEventListener("resize", onWindowResize);
+
         function modalTouchstartHandler(e: TouchEvent): void {
             beginDrag();
             draggedModal.lastMouseX = (e.changedTouches[0] as Touch).clientX;
@@ -377,6 +432,10 @@
 
         return {
             destroy() {
+                // External unmount without close() must not leave
+                // the background inert (no-op after close()).
+                unregisterBlockingModal(node);
+                window.removeEventListener("resize", onWindowResize);
                 dragTarget.removeEventListener("mousedown", modalMousedownHandler);
                 dragTarget.removeEventListener("touchstart", modalTouchstartHandler);
                 endDrag();
@@ -385,4 +444,4 @@
     }
 </script>
 
-<div id="modal_{id}" class={classes} style="z-index: {styleZIndex};" data-augmented-ui={augmentedUi} role={type === "error" || type === "warning" ? "alertdialog" : "dialog"} aria-label={title} use:setup><h1>{#if typeof options.titleHtml === "string"}{@html options.titleHtml}{:else}{title}{/if}</h1>{#if children}{@render children()}{:else if type === "custom"}{@html options.html || ""}{:else if typeof options.messageHtml === "string"}<h5>{@html options.messageHtml}</h5>{:else}<h5 style="white-space: pre-line;">{message}</h5>{/if}<div>{#each buttons as button, index}<button data-modal-button={index}>{button.label}</button>{/each}</div></div>
+<div id="modal_{id}" class={classes} style="z-index: {styleZIndex};" data-augmented-ui={augmentedUi} role={type === "error" || type === "warning" ? "alertdialog" : "dialog"} aria-modal={options.focus !== false} aria-labelledby="modal-title-{id}" aria-describedby={!children && type !== "custom" ? `modal-message-${id}` : undefined} tabindex="-1" use:setup><h1 id="modal-title-{id}">{#if typeof options.titleHtml === "string"}{@html options.titleHtml}{:else}{title}{/if}</h1>{#if children}{@render children()}{:else if type === "custom"}{@html options.html || ""}{:else if typeof options.messageHtml === "string"}<h5 id="modal-message-{id}">{@html options.messageHtml}</h5>{:else}<h5 id="modal-message-{id}" style="white-space: pre-line;">{message}</h5>{/if}<div>{#each buttons as button, index}<button data-modal-button={index}>{button.label}</button>{/each}</div></div>

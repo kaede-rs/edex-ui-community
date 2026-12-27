@@ -32,6 +32,11 @@ function renderEntry(entry: Entry): void {
     }
 }
 
+const reducedMotion =
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)")
+        : null;
+
 function syncTimer(): void {
     const shouldRun = !document.hidden && [...entries].some((entry) => entry.active);
     if (shouldRun && timer === undefined) {
@@ -46,7 +51,8 @@ function syncTimer(): void {
             // interval can land 66ms after the last render, get
             // gated out, and drop a whole beat. 67 always clears
             // the gate; 14.9fps vs 15 is invisible, wakeups drop.
-            67
+            // Reduced motion: 1Hz still tracks the data, no scroll.
+            reducedMotion?.matches ? 1000 : 67
         );
     } else if (!shouldRun && timer !== undefined) {
         clearInterval(timer);
@@ -72,6 +78,11 @@ export function scheduleSmoothieChart(
     if (!visibilityBound) {
         visibilityBound = true;
         document.addEventListener("visibilitychange", syncTimer);
+        reducedMotion?.addEventListener?.("change", () => {
+            if (timer !== undefined) clearInterval(timer);
+            timer = undefined;
+            syncTimer();
+        });
     }
     syncTimer();
     renderEntry(entry);

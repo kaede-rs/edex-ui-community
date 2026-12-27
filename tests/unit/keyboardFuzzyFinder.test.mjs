@@ -108,9 +108,8 @@ test("Keyboard cache is rebuilt on remount with a new layout", async () => {
     }
 });
 
-test("FuzzyFinder stops walking the listing at five matches and keeps order", async () => {
+test("FuzzyFinder ranks a prefix match past the first five matches ahead of substring matches, capped at five", async () => {
     const { mount, unmount, flushSync, FuzzyFinder } = bundle;
-    let poisonReads = 0;
     const cwd = [
         { name: "..", type: "up" },
         { name: "disks", type: "showDisks" },
@@ -120,15 +119,11 @@ test("FuzzyFinder stops walking the listing at five matches and keeps order", as
         { name: "alpha-three", type: "file" },
         { name: "alpha-four", type: "file" },
         { name: "gamma", type: "file" },
-        // Past the cap for search("alpha") the walk must stop:
-        // this entry's name getter counts any further access.
-        {
-            get name() {
-                poisonReads++;
-                return "alpha-poison";
-            },
-            type: "file",
-        },
+        // Sixth match for search("alpha") in cwd order, but a
+        // prefix match: collecting every match before ranking
+        // must pull it into the five shown, displacing the last
+        // substring match (beta-alpha).
+        { name: "alpha-late", type: "file" },
     ];
     dom.window.fsDisp = { cwd, dirpath: "/home" };
     const handle = {};
@@ -140,16 +135,21 @@ test("FuzzyFinder stops walking the listing at five matches and keeps order", as
         const labels = () => [...target.querySelectorAll("#fuzzyFinder-results li")].map((li) => li.textContent);
         // Setup search("") takes the first five real files.
         await waitFor(() => labels()[0] === "xalpha-one", "initial fuzzy results");
-        poisonReads = 0;
         handle.search("alpha");
         await waitFor(() => labels()[0] === "Alpha-two", "alpha search results rendered");
-        // Prefix matches first (cwd order inside the group), then
-        // substring matches; gamma does not match, poison unread.
-        assert.deepEqual(labels(), ["Alpha-two", "alpha-three", "alpha-four", "xalpha-one", "beta-alpha"]);
-        assert.equal(poisonReads, 0, "listing walk stopped at the five-match cap");
+        // Prefix matches first (cwd order inside the group, so
+        // alpha-late ranks in despite sitting past the first five
+        // matches), then substring matches, capped at five rows:
+        // beta-alpha falls off, gamma never matched.
+        assert.deepEqual(labels(), ["Alpha-two", "alpha-three", "alpha-four", "alpha-late", "xalpha-one"]);
         handle.search("nomatch-xyz");
         await waitFor(() => labels()[0] === "No results", "empty search results rendered");
         assert.deepEqual(labels(), ["No results", "", "", "", ""]);
+        assert.equal(
+            target.querySelector("li.fuzzyFinderMatchSelected"),
+            null,
+            "No results placeholder is never selected"
+        );
     } finally {
         await unmount(instance);
         target.remove();

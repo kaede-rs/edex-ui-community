@@ -293,13 +293,27 @@ test("FuzzyFinder ArrowUp wraps to last row; No-results arrows are safe", async 
         );
         handle.search("zzz-no-match");
         await sleep(20);
-        input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-        await sleep(20);
-        assert.equal(
-            document.querySelector("li.fuzzyFinderMatchSelected")?.textContent,
-            "No results",
-            "selection survives arrows on No results"
-        );
+        // The placeholder row is shown but is not a selectable
+        // option: nothing is selected, and arrows neither select
+        // it nor throw.
+        const rows = [...document.querySelectorAll("#fuzzyFinder-results li")];
+        assert.equal(rows[0]?.textContent, "No results", "placeholder row shown");
+        assert.equal(document.querySelector("li.fuzzyFinderMatchSelected"), null, "placeholder is not selected");
+        assert.ok(!input.getAttribute("aria-activedescendant"), "no active descendant without a match");
+        for (const key of ["ArrowDown", "ArrowUp"]) {
+            input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+            await sleep(20);
+            assert.equal(
+                document.querySelector("li.fuzzyFinderMatchSelected"),
+                null,
+                `${key} on No results selects nothing`
+            );
+            assert.equal(
+                document.querySelector("#fuzzyFinder-results li")?.textContent,
+                "No results",
+                `${key} leaves the placeholder row in place`
+            );
+        }
     } finally {
         await closeAllModals();
         await unmountInto(mounted);

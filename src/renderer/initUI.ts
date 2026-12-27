@@ -53,18 +53,18 @@ export function createMainTerminal(): void {
         "beforeend",
         `
         <ul id="main_shell_tabs" role="tablist" aria-label="Shell tabs">
-            <li id="shell_tab0" data-shell-tab="0" class="active" role="tab" tabindex="0" aria-selected="true"><p>MAIN SHELL</p></li>
-            <li id="shell_tab1" data-shell-tab="1" role="tab" tabindex="-1" aria-selected="false"><p>EMPTY</p></li>
-            <li id="shell_tab2" data-shell-tab="2" role="tab" tabindex="-1" aria-selected="false"><p>EMPTY</p></li>
-            <li id="shell_tab3" data-shell-tab="3" role="tab" tabindex="-1" aria-selected="false"><p>EMPTY</p></li>
-            <li id="shell_tab4" data-shell-tab="4" role="tab" tabindex="-1" aria-selected="false"><p>EMPTY</p></li>
+            <li id="shell_tab0" data-shell-tab="0" class="active" role="tab" tabindex="0" aria-selected="true" aria-controls="terminal0" title="MAIN SHELL"><p>MAIN SHELL</p></li>
+            <li id="shell_tab1" data-shell-tab="1" role="tab" tabindex="-1" aria-selected="false" aria-controls="terminal1" title="EMPTY"><p>EMPTY</p></li>
+            <li id="shell_tab2" data-shell-tab="2" role="tab" tabindex="-1" aria-selected="false" aria-controls="terminal2" title="EMPTY"><p>EMPTY</p></li>
+            <li id="shell_tab3" data-shell-tab="3" role="tab" tabindex="-1" aria-selected="false" aria-controls="terminal3" title="EMPTY"><p>EMPTY</p></li>
+            <li id="shell_tab4" data-shell-tab="4" role="tab" tabindex="-1" aria-selected="false" aria-controls="terminal4" title="EMPTY"><p>EMPTY</p></li>
         </ul>
         <div id="main_shell_innercontainer">
-            <pre id="terminal0" class="active"></pre>
-            <pre id="terminal1"></pre>
-            <pre id="terminal2"></pre>
-            <pre id="terminal3"></pre>
-            <pre id="terminal4"></pre>
+            <pre id="terminal0" class="active" role="tabpanel" aria-labelledby="shell_tab0"></pre>
+            <pre id="terminal1" role="tabpanel" aria-labelledby="shell_tab1" aria-hidden="true" inert></pre>
+            <pre id="terminal2" role="tabpanel" aria-labelledby="shell_tab2" aria-hidden="true" inert></pre>
+            <pre id="terminal3" role="tabpanel" aria-labelledby="shell_tab3" aria-hidden="true" inert></pre>
+            <pre id="terminal4" role="tabpanel" aria-labelledby="shell_tab4" aria-hidden="true" inert></pre>
         </div>`
     );
     const shellTabs = document.getElementById("main_shell_tabs") as HTMLElement;
@@ -123,7 +123,9 @@ export function createMainTerminal(): void {
     mainTerm.onprocesschange = (p: string) => {
         const label = document.createElement("p");
         label.textContent = `MAIN - ${p}`;
-        (document.getElementById("shell_tab0") as HTMLElement).replaceChildren(label);
+        const tab = document.getElementById("shell_tab0") as HTMLElement;
+        tab.title = label.textContent;
+        tab.replaceChildren(label);
     };
     mainTerm.term.writeln(
         "\x1b[1m" +
@@ -280,6 +282,15 @@ export async function initUI(): Promise<void> {
     if (window.term && window.term[0]) window.term[0].fit();
 }
 
+// Tab label + tooltip (labels ellipsize in the strip).
+function setShellTabLabel(tabIndex: number, text: string): void {
+    const tab = document.getElementById("shell_tab" + tabIndex) as HTMLElement;
+    const label = document.createElement("p");
+    label.textContent = text;
+    tab.title = text;
+    tab.replaceChildren(label);
+}
+
 publish("focusShellTab", async (tabIndex: number): Promise<void> => {
     window.audioManager.folder.play();
 
@@ -297,12 +308,20 @@ publish("focusShellTab", async (tabIndex: number): Promise<void> => {
         activeTab.setAttribute("aria-selected", "true");
         activeTab.tabIndex = 0;
 
+        // Inactive panels are opacity:0 only in CSS: inert +
+        // aria-hidden keep them out of Tab order and the a11y
+        // tree (xterm textareas included).
         document
             .querySelectorAll(`div#main_shell_innercontainer > pre:not(:nth-child(${tabIndex + 1}))`)
             .forEach((e) => {
                 e.setAttribute("class", "");
+                e.setAttribute("aria-hidden", "true");
+                (e as HTMLElement).inert = true;
             });
-        (document.getElementById("terminal" + tabIndex) as HTMLElement).setAttribute("class", "active");
+        const activePanel = document.getElementById("terminal" + tabIndex) as HTMLElement;
+        activePanel.setAttribute("class", "active");
+        activePanel.removeAttribute("aria-hidden");
+        activePanel.inert = false;
 
         tabTerm.fit();
         tabTerm.term.focus();
@@ -312,8 +331,7 @@ publish("focusShellTab", async (tabIndex: number): Promise<void> => {
     } else if (tabIndex > 0 && tabIndex <= 4 && tabTerm !== null && typeof tabTerm !== "object") {
         window.term[tabIndex] = null;
 
-        // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-        (document.getElementById("shell_tab" + tabIndex) as HTMLElement).innerHTML = "<p>LOADING...</p>";
+        setShellTabLabel(tabIndex, "LOADING...");
         let res: TerminalSpawnResult;
         try {
             res = await window.edex.terminal.spawn();
@@ -322,8 +340,7 @@ publish("focusShellTab", async (tabIndex: number): Promise<void> => {
         }
         if (!res.ok) {
             console.warn(`Extra terminal spawn failed: ${res.error || "unknown error"}`);
-            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-            (document.getElementById("shell_tab" + tabIndex) as HTMLElement).innerHTML = "<p>ERROR</p>";
+            setShellTabLabel(tabIndex, "ERROR");
             delete window.term[tabIndex]; // allow retry on next click
         } else {
             const port = res.port;
@@ -346,8 +363,7 @@ publish("focusShellTab", async (tabIndex: number): Promise<void> => {
             } catch (err) {
                 // Mount failure must not pin the tab at LOADING/null.
                 console.warn("Extra terminal mount failed", err);
-                // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                (document.getElementById("shell_tab" + tabIndex) as HTMLElement).innerHTML = "<p>ERROR</p>";
+                setShellTabLabel(tabIndex, "ERROR");
                 delete window.term[tabIndex];
                 return;
             }
@@ -358,10 +374,8 @@ publish("focusShellTab", async (tabIndex: number): Promise<void> => {
                 if (window.term[tabIndex] !== extraTerm) return;
                 delete window.term[tabIndex];
                 extraTerm.onprocesschange = undefined;
-                // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                (document.getElementById("shell_tab" + tabIndex) as HTMLElement).innerHTML = "<p>EMPTY</p>";
-                // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                (document.getElementById("terminal" + tabIndex) as HTMLElement).innerHTML = "";
+                setShellTabLabel(tabIndex, "EMPTY");
+                (document.getElementById("terminal" + tabIndex) as HTMLElement).replaceChildren();
                 extraTerm.term.dispose();
                 // Only a visible tab's disconnect moves focus; a
                 // background tab dying must not yank the user away
@@ -371,13 +385,10 @@ publish("focusShellTab", async (tabIndex: number): Promise<void> => {
             };
 
             extraTerm.onprocesschange = (p: string) => {
-                const label = document.createElement("p");
-                label.textContent = `#${tabIndex + 1} - ${p}`;
-                (document.getElementById("shell_tab" + tabIndex) as HTMLElement).replaceChildren(label);
+                setShellTabLabel(tabIndex, `#${tabIndex + 1} - ${p}`);
             };
 
-            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-            (document.getElementById("shell_tab" + tabIndex) as HTMLElement).innerHTML = `<p>::${port}</p>`;
+            setShellTabLabel(tabIndex, `::${port}`);
             setTimeout(() => {
                 // Closed/replaced meanwhile: focusing would respawn it.
                 if (window.term[tabIndex] === extraTerm)

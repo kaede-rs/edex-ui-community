@@ -120,14 +120,14 @@
         min-width: 36vw;
         width: 36vw;
     }
-    div.keyboard_key > *:not(h1) {
+    div.keyboard_key > *:not(.kb-main) {
         font-size: 1.2vh;
     }
-    div.keyboard_key > h2 {
+    div.keyboard_key > .kb-shift {
         top: 0.1vh;
         left: 0.1vh;
     }
-    div.keyboard_key > h3 {
+    div.keyboard_key > .kb-alt {
         bottom: 0.1vh;
         right: 0.1vh;
     }

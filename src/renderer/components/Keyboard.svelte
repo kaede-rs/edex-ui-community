@@ -710,22 +710,56 @@
             let isDelete = false;
             const activeElement = document.activeElement as HTMLInputElement;
             if (typeof activeElement.value !== "undefined") {
+                // Detached typing edits at the cursor/selection,
+                // not always at the end. selectionStart is null
+                // (and setting it throws) on type=number/email
+                // etc.: those fall back to append/end-delete.
+                let start: number | null = null;
+                let end: number | null = null;
+                try {
+                    start = activeElement.selectionStart;
+                    end = activeElement.selectionEnd;
+                } catch {
+                    start = end = null;
+                }
+                const setSelection = (pos: number): void => {
+                    if (start === null) return;
+                    try {
+                        const clamped = Math.min(activeElement.value.length, Math.max(0, pos));
+                        activeElement.selectionStart = clamped;
+                        activeElement.selectionEnd = clamped;
+                    } catch {
+                        // Input type without a selection API.
+                    }
+                };
                 switch (cmd) {
                     case "\b":
-                        activeElement.value = activeElement.value.slice(0, -1);
+                        if (start !== null && end !== null && end > start) {
+                            activeElement.value =
+                                activeElement.value.slice(0, start) + activeElement.value.slice(end);
+                            setSelection(start);
+                        } else if (start !== null && start > 0) {
+                            activeElement.value =
+                                activeElement.value.slice(0, start - 1) + activeElement.value.slice(start);
+                            setSelection(start - 1);
+                        } else if (start === null) {
+                            activeElement.value = activeElement.value.slice(0, -1);
+                        }
                         isDelete = true;
                         break;
                     case "\u001bOD":
-                        activeElement.selectionStart = (activeElement.selectionStart as number) - 1;
-                        activeElement.selectionEnd = activeElement.selectionStart;
+                        if (start !== null) setSelection(start - 1);
                         break;
                     case "\u001bOC":
-                        activeElement.selectionEnd = (activeElement.selectionEnd as number) + 1;
-                        activeElement.selectionStart = activeElement.selectionEnd;
+                        if (end !== null) setSelection(end + 1);
                         break;
                     default:
                         if (ctrlseq.indexOf(cmd.slice(0, 1)) !== -1) {
                             // Prevent trying to write other control sequences
+                        } else if (start !== null && end !== null) {
+                            activeElement.value =
+                                activeElement.value.slice(0, start) + cmd + activeElement.value.slice(end);
+                            setSelection(start + cmd.length);
                         } else {
                             activeElement.value = activeElement.value + cmd;
                         }
@@ -750,4 +784,4 @@
     }
 </script>
 
-<section id="keyboard" style="opacity:0; width: 0px; overflow: hidden;" data-is-shift-on="false" data-is-caps-lck-on="false" data-is-alt-on="false" data-is-ctrl-on="false" data-is-fn-on="false" data-password-mode="false" use:setup>{#each rows as row (row.name)}<div class="keyboard_row" id={row.name}>{#each row.keys as key}{#if key.kind === "spacebar"}<div class="keyboard_key" id="keyboard_spacebar" {...key.datasetAttrs} use:bindKey={key}></div>{:else if key.kind === "enter"}<div class="keyboard_key keyboard_enter" {...key.datasetAttrs} use:bindKey={key}><h1>{key.name}</h1></div>{:else if key.kind === "icon"}<div class="keyboard_key" {...key.datasetAttrs} use:bindKey={key}>{@html key.icon}</div>{:else}<div class="keyboard_key" {...key.datasetAttrs} use:bindKey={key}>{"\n                        "}<h5>{key.altshift_name}</h5>{"\n                        "}<h4>{key.fn_name}</h4>{"\n                        "}<h3>{key.alt_name}</h3>{"\n                        "}<h2>{key.shift_name}</h2>{"\n                        "}<h1>{key.name}</h1></div>{/if}{/each}</div>{/each}</section>
+<section id="keyboard" style="opacity:0; width: 0px; overflow: hidden;" data-is-shift-on="false" data-is-caps-lck-on="false" data-is-alt-on="false" data-is-ctrl-on="false" data-is-fn-on="false" data-password-mode="false" use:setup>{#each rows as row (row.name)}<div class="keyboard_row" id={row.name}>{#each row.keys as key}{#if key.kind === "spacebar"}<div class="keyboard_key" id="keyboard_spacebar" {...key.datasetAttrs} use:bindKey={key}></div>{:else if key.kind === "enter"}<div class="keyboard_key keyboard_enter" {...key.datasetAttrs} use:bindKey={key}><span class="kb-label kb-main">{key.name}</span></div>{:else if key.kind === "icon"}<div class="keyboard_key" {...key.datasetAttrs} use:bindKey={key}>{@html key.icon}</div>{:else}<div class="keyboard_key" {...key.datasetAttrs} use:bindKey={key}>{"\n                        "}<span class="kb-label kb-altshift">{key.altshift_name}</span>{"\n                        "}<span class="kb-label kb-fn">{key.fn_name}</span>{"\n                        "}<span class="kb-label kb-alt">{key.alt_name}</span>{"\n                        "}<span class="kb-label kb-shift">{key.shift_name}</span>{"\n                        "}<span class="kb-label kb-main">{key.name}</span></div>{/if}{/each}</div>{/each}</section>

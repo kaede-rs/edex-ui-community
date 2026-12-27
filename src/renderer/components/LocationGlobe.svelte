@@ -27,6 +27,9 @@
     let placeholder: HTMLElement;
     let headerInfo: HTMLElement;
     let rootEl: HTMLElement;
+    let offlineEl: HTMLElement;
+    const reducedMotion =
+        typeof window.matchMedia === "function" ? window.matchMedia("(prefers-reduced-motion: reduce)") : null;
 
     let ENCOM = w.ENCOM;
     let globe: GlobeLike | undefined;
@@ -70,9 +73,10 @@
         // visibilitychange listener and IntersectionObserver
         // below restart the loop when the globe is seen again.
         if (destroyed || document.hidden || !globeVisible) return;
-        // One RAF loop gated to ~30fps.
+        // One RAF loop gated to ~30fps; reduced motion drops to
+        // 1fps (pins still land, the globe barely rotates).
         const now = performance.now();
-        if (globe && now - lastTickAt >= 1000 / 30) {
+        if (globe && now - lastTickAt >= (reducedMotion?.matches ? 1000 : 1000 / 30)) {
             lastTickAt = now;
             globe.tick();
         }
@@ -157,6 +161,7 @@
             if (!offlineShown) {
                 offlineShown = true;
                 rootEl.setAttribute("class", "offline");
+                offlineEl?.setAttribute("aria-hidden", "false");
                 headerInfo.innerText = "(OFFLINE)";
                 pinEpoch++;
                 removePins();
@@ -166,6 +171,7 @@
             }
         } else {
             offlineShown = false;
+            offlineEl?.setAttribute("aria-hidden", "true");
             // Online again: clear the overlay now, like Conninfo,
             // not after the geo lookup — a geo failure (catch
             // below) left OFFLINE painted over a live connection.
@@ -212,7 +218,7 @@
                 // already cleared, do not resurrect them.
                 if (destroyed || offlineShown || w.mods.netstat.offline || !globe) return;
                 // Multiplicity counts (a scanned list is O(n^2)
-                // per 3s poll on a busy host); duplicate IPs keep
+                // per 5s poll on a busy host); duplicate IPs keep
                 // one pin per connection.
                 const wanted = new Map<string, number>();
                 for (const conn of list) {
@@ -311,6 +317,9 @@
 
             placeholder.remove();
             container.append(globe.domElement);
+            const globeCanvas = globe.domElement.querySelector("canvas");
+            globeCanvas?.setAttribute("role", "img");
+            globeCanvas?.setAttribute("aria-label", "World map of network connections");
 
             globeVisible = true;
             if (typeof IntersectionObserver !== "undefined") {
@@ -384,7 +393,7 @@
             updateLoc();
             locUpdater = pollWhileVisible(() => updateLoc(), 2000);
             updateConns();
-            connsUpdater = pollWhileVisible(() => updateConns(), 3000);
+            connsUpdater = pollWhileVisible(() => updateConns(), 5000);
         }, 4000);
     });
 
@@ -403,4 +412,5 @@
     });
 </script>
 
-<div id="mod_globe" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h1>WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1><h2>ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>0.0000, 0.0000</i></h2><div id="mod_globe_canvas_placeholder" bind:this={placeholder}></div><h3>OFFLINE</h3></div></div>
+<!-- svelte-ignore a11y_hidden -->
+<div id="mod_globe" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h1>WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1><h2>ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>0.0000, 0.0000</i></h2><div id="mod_globe_canvas_placeholder" bind:this={placeholder}></div><h3 aria-hidden="true" bind:this={offlineEl}>OFFLINE</h3></div></div>

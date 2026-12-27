@@ -248,7 +248,7 @@ function mediaIcons() {
     );
 }
 
-test("MediaPlayer audio: mediaUrl src, play/pause state, time/progress, mute toggle, destroy pauses", async () => {
+test("MediaPlayer audio: media.src from mediaUrl, play/pause state, time/progress, mute toggle, destroy pauses", async () => {
     const w = dom.window;
     const mediaUrlPaths = [];
     w.edex.fs = {
@@ -266,7 +266,12 @@ test("MediaPlayer audio: mediaUrl src, play/pause state, time/progress, mute tog
     media.load = () => {};
     try {
         assert.deepEqual(mediaUrlPaths, ["/home/song.mp3"]);
-        await waitFor(() => media.querySelector("source")?.getAttribute("src")?.includes("token=x"), "src assigned");
+        // src is set on the media element itself (no <source>
+        // child), so load() runs against the real URL.
+        await waitFor(() => media.getAttribute("src")?.includes("token=x"), "src assigned");
+        assert.ok(media.src.includes("token=x"), "media.src carries the mediaUrl");
+        assert.equal(media.querySelector("source"), null, "no <source> element");
+        assert.equal(mounted.target.querySelector('[role="alert"]'), null, "no error state on success");
         assert.equal(mounted.target.querySelector(".media_controls").getAttribute("data-state"), "visible");
         assert.equal(mounted.target.querySelector(".fs"), null, "audio has no fullscreen button");
         assert.equal(media.controls, false);
@@ -303,7 +308,7 @@ test("MediaPlayer audio: mediaUrl src, play/pause state, time/progress, mute tog
     assert.equal(media.getAttribute("src"), null, "destroy clears src");
 });
 
-test("MediaPlayer video: fullscreen toggle state; mediaUrl failure logs and leaves src empty", async () => {
+test("MediaPlayer video: fullscreen toggle state; mediaUrl failure logs, shows alert, leaves src unset", async () => {
     const w = dom.window;
     const logs = [];
     w.edex.log = { log: (...args) => logs.push(args) };
@@ -327,7 +332,14 @@ test("MediaPlayer video: fullscreen toggle state; mediaUrl failure logs and leav
         await waitFor(() => logs.length === 1, "mediaUrl failure logged");
         assert.equal(logs[0][0], "error");
         assert.match(String(logs[0][1]), /MediaPlayer: Error: not granted/);
-        assert.equal(media.querySelector("source").getAttribute("src"), "");
+        assert.equal(media.getAttribute("src"), null, "failed mediaUrl leaves src unset");
+        assert.equal(media.querySelector("source"), null, "no <source> element");
+        await waitFor(() => mounted.target.querySelector('[role="alert"]'), "error state shown");
+        assert.match(
+            mounted.target.querySelector('[role="alert"]').textContent,
+            /Failed to load media/,
+            "failure surfaces as an alert, not a silent empty player"
+        );
 
         const button = mounted.target.querySelector(".fs");
         assert.ok(button, "video has a fullscreen button");

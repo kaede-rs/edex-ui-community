@@ -29,6 +29,25 @@
         }
     };
 
+    // Inverse of main's splitShellArgs (settingsNormalize):
+    // quote only args that need it, with a quote form that
+    // parser round-trips. Plain join(" ") split args containing
+    // spaces on an unchanged save. POSIX: double quotes with
+    // backslash escapes. Windows: backslash is a path separator
+    // there, not an escape, so pick whichever quote character
+    // the arg does not contain.
+    export const joinShellArgs = (args: string[], platform?: string): string =>
+        args
+            .map((arg) => {
+                if (arg !== "" && !/[\s"'\\]/.test(arg)) return arg;
+                if (platform === "win32") {
+                    if (!arg.includes('"')) return `"${arg}"`;
+                    if (!arg.includes("'")) return `'${arg}'`;
+                }
+                return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+            })
+            .join(" ");
+
     export const writeSettingsFile = async (): Promise<void> => {
         const w = window as EditorWindow;
         const fieldValue = (id: string): string => (document.getElementById(id) as HTMLInputElement).value;
@@ -54,7 +73,19 @@
             pingAddr: fieldValue("settingsEditor-pingAddr"),
             clockHours: Number(fieldValue("settingsEditor-clockHours")),
             port: Number(fieldValue("settingsEditor-port")),
-            monitor: Number(fieldValue("settingsEditor-monitor")),
+            // No monitor options (single display, unset): the
+            // select is empty and Number("") pinned monitor 0.
+            monitor:
+                fieldValue("settingsEditor-monitor") === ""
+                    ? undefined
+                    : Number(fieldValue("settingsEditor-monitor")),
+            // Row always renders in the editor; carry the current
+            // value through if the field is somehow absent rather
+            // than dropping the opt-out on save.
+            updateCheck:
+                document.getElementById("settingsEditor-updateCheck") === null
+                    ? w.settings.updateCheck !== false
+                    : fieldValue("settingsEditor-updateCheck") === "true",
             nointro: fieldValue("settingsEditor-nointro") === "true",
             nocursor: fieldValue("settingsEditor-nocursor") === "true",
             iface: fieldValue("settingsEditor-iface") || false,
@@ -140,7 +171,9 @@
             key: "shellArgs",
             desc: "Arguments to pass to the shell",
             kind: "text",
-            value: Array.isArray(s.shellArgs) ? s.shellArgs.join(" ") : s.shellArgs || "",
+            value: Array.isArray(s.shellArgs)
+                ? joinShellArgs(s.shellArgs, w.edexAppInfo?.platform)
+                : s.shellArgs || "",
         },
         { key: "cwd", desc: "Working Directory to start in", kind: "text", value: s.cwd || "" },
         {
@@ -273,6 +306,12 @@
             options: [String(s.geoIpLookup === true), String(s.geoIpLookup !== true)],
         },
         {
+            key: "updateCheck",
+            desc: "Check for a newer version on startup",
+            kind: "select",
+            options: [String(s.updateCheck !== false), String(s.updateCheck === false)],
+        },
+        {
             key: "maxmindAccountId",
             desc: "Your MaxMind account ID (required for GeoIP; free account at maxmind.com)",
             kind: "text",
@@ -293,4 +332,4 @@
     ];
 </script>
 
-<table id="settingsEditor"><tbody><tr><th>Key</th><th>Description</th><th>Value</th></tr>{#each rows as row (row.key)}<tr><td>{row.key}</td><td>{row.desc}</td><td>{#if row.kind === "select"}<select id="settingsEditor-{row.key}">{#each row.options as option}<option>{option}</option>{/each}</select>{:else}<input type={row.kind} id="settingsEditor-{row.key}" value={row.value} />{/if}</td></tr>{/each}</tbody></table><h6 id="settingsEditorStatus">Loaded values from memory</h6><br />
+<table id="settingsEditor"><tbody><tr><th>Key</th><th>Description</th><th>Value</th></tr>{#each rows as row (row.key)}<tr><td><label for="settingsEditor-{row.key}">{row.key}</label></td><td id="settingsEditor-{row.key}-desc">{row.desc}</td><td>{#if row.kind === "select"}<select id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc">{#each row.options as option}<option>{option}</option>{/each}</select>{:else}<input type={row.kind} id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" value={row.value} />{/if}</td></tr>{/each}</tbody></table><h6 id="settingsEditorStatus" aria-live="polite">Loaded values from memory</h6><br />

@@ -112,6 +112,11 @@ section#keyboard:not([data-password-mode="true"]) div.keyboard_key.blink {
     }
 }
 
+div.keyboard_key > span.kb-label {
+    display: block;
+    font-weight: bold;
+}
+
 div.keyboard_key > * {
     margin: 0vh 0.46vh;
     padding: 0vh;
@@ -119,8 +124,8 @@ div.keyboard_key > * {
     -webkit-margin-before: 0vh;
 }
 
-div.keyboard_key > h1,
-div.keyboard_key > h4,
+div.keyboard_key > .kb-main,
+div.keyboard_key > .kb-fn,
 div.keyboard_row > .keyboard_key:last-child > *,
 div.keyboard_row > .keyboard_key:first-child > * {
     position: relative;
@@ -151,30 +156,30 @@ div.keyboard_key > svg {
     fill: currentColor;
 }
 
-div.keyboard_key > *:not(h1) {
+div.keyboard_key > *:not(.kb-main) {
     margin: 0vh;
     font-size: 1.67vh;
     position: absolute;
 }
 
-div.keyboard_key > h2 {
+div.keyboard_key > .kb-shift {
     top: 0.278vh;
     left: 0.278vh;
 }
 
-div.keyboard_key > h3 {
+div.keyboard_key > .kb-alt {
     bottom: 0.278vh;
     right: 0.278vh;
 }
 
-div.keyboard_key > h5 {
+div.keyboard_key > .kb-altshift {
     top: 0.278vh;
     right: 0.278vh;
 }
 
-div.keyboard_key > h4,
-div.keyboard_row > .keyboard_key:last-child > *:not(h1),
-div.keyboard_row > .keyboard_key:first-child > *:not(h1) {
+div.keyboard_key > .kb-fn,
+div.keyboard_row > .keyboard_key:last-child > *:not(.kb-main),
+div.keyboard_row > .keyboard_key:first-child > *:not(.kb-main) {
     opacity: 0;
     position: absolute;
 }
@@ -235,22 +240,22 @@ section#keyboard[data-is-caps-lck-on="true"] div.keyboard_key[data-cmd="ESCAPED|
     color: var(--color_black);
 }
 
-section#keyboard[data-is-shift-on="true"] > div.keyboard_row > div.keyboard_key > h2:not(:empty),
-section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row > div.keyboard_key > h2:not(:empty) {
+section#keyboard[data-is-shift-on="true"] > div.keyboard_row > div.keyboard_key > .kb-shift:not(:empty),
+section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row > div.keyboard_key > .kb-shift:not(:empty) {
     position: relative;
     top: 0.278vh;
     font-size: 2.4vh;
     margin: 0vh 0.46vh;
 }
 
-section#keyboard[data-is-shift-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > h2,
-section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > h2 {
+section#keyboard[data-is-shift-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > .kb-shift,
+section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > .kb-shift {
     font-size: 1.85vh;
     opacity: 1;
 }
 
-section#keyboard[data-is-shift-on="true"] > div.keyboard_row > div.keyboard_key > h2:not(:empty) + h1,
-section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row > div.keyboard_key > h2:not(:empty) + h1 {
+section#keyboard[data-is-shift-on="true"] > div.keyboard_row > div.keyboard_key > .kb-shift:not(:empty) + .kb-main,
+section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row > div.keyboard_key > .kb-shift:not(:empty) + .kb-main {
     margin: 0vh;
     font-size: 1.67vh;
     position: absolute;
@@ -258,8 +263,16 @@ section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row > div.keyboard_k
     left: 0.278vh;
 }
 
-section#keyboard[data-is-shift-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > h2 + h1,
-section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > h2 + h1 {
+section#keyboard[data-is-shift-on="true"]
+    > div.keyboard_row:first-child
+    > div.keyboard_key:last-child
+    > .kb-shift
+    + .kb-main,
+section#keyboard[data-is-caps-lck-on="true"]
+    > div.keyboard_row:first-child
+    > div.keyboard_key:last-child
+    > .kb-shift
+    + .kb-main {
     opacity: 0;
 }
 
@@ -268,7 +281,7 @@ section#keyboard[data-is-fn-on="true"] div.keyboard_key[data-cmd="ESCAPED|-- FN:
     color: var(--color_black);
 }
 
-section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) {
+section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > .kb-fn:not(:empty) {
     position: relative;
     top: 0.278vh;
     font-size: 2.4vh;
@@ -276,9 +289,15 @@ section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h
     opacity: 1;
 }
 
-section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) + h3,
-section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) + h3 + h2,
-section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > h4:not(:empty) + h3 + h2 + h1 {
+section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > .kb-fn:not(:empty) + .kb-alt,
+section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > .kb-fn:not(:empty) + .kb-alt + .kb-shift,
+section#keyboard[data-is-fn-on="true"]
+    > div.keyboard_row
+    > div.keyboard_key
+    > .kb-fn:not(:empty)
+    + .kb-alt
+    + .kb-shift
+    + .kb-main {
     position: absolute;
     opacity: 0;
 }

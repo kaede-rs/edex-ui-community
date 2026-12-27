@@ -162,10 +162,9 @@ async function openSettingsModal(claim: object): Promise<void> {
                     { label: "Reload UI", action: () => window.location.reload() },
                     {
                         label: "Restart eDEX",
-                        action: () => {
-                            window.edex.app.relaunch();
-                            window.edex.app.quit();
-                        },
+                        // relaunch() quits itself after a successful spawn;
+                        // an extra quit() here defeated its abort path.
+                        action: () => window.edex.app.relaunch(),
                     },
                 ],
             },
