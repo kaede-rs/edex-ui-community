@@ -198,3 +198,64 @@ test(
         }
     }
 );
+
+test("migrate: copy-cap tail counts as failure, holds marker, lands next boot", () => {
+    const { base, oldDir, newDir } = tmpDirs();
+    try {
+        fs.writeFileSync(path.join(oldDir, "settings.json"), '{"theme":"blade"}');
+        fs.mkdirSync(path.join(oldDir, "themes"));
+        for (let i = 0; i < 10001; i++) {
+            fs.writeFileSync(path.join(oldDir, "themes", `t${i}.json`), "{}");
+        }
+        const marker = path.join(newDir, ".edex-migration-pending");
+        const copied = migrateUserData(newDir, oldDir, () => {});
+        assert.equal(copied.length, 10000, "per-boot copy cap");
+        assert.ok(copied.includes("settings.json"), "settings not deferred past the cap");
+        assert.equal(fs.readFileSync(path.join(newDir, "settings.json"), "utf-8"), '{"theme":"blade"}');
+        assert.equal(fs.existsSync(marker), true, "deferred tail holds the pending marker");
+        const resumed = migrateUserData(newDir, oldDir, () => {});
+        assert.equal(resumed.length, 2, "deferred themes land on the next boot");
+        assert.equal(fs.readdirSync(path.join(newDir, "themes")).length, 10001);
+        assert.equal(fs.existsSync(marker), false, "marker cleared once the tail lands");
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
+});
+
+test("migrate: unenumerated deep items hold the marker instead of stranding silently", () => {
+    const { base, oldDir, newDir } = tmpDirs();
+    try {
+        fs.writeFileSync(path.join(oldDir, "settings.json"), "{}");
+        const deep = path.join(oldDir, "themes", "a", "b", "c", "d", "e", "f", "g", "h", "i");
+        fs.mkdirSync(deep, { recursive: true });
+        fs.writeFileSync(path.join(deep, "deep.json"), "{}");
+        const copied = migrateUserData(newDir, oldDir, () => {});
+        assert.deepEqual(copied, ["settings.json"]);
+        assert.equal(
+            fs.existsSync(path.join(newDir, ".edex-migration-pending")),
+            true,
+            "depth-truncated source keeps the pending marker"
+        );
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
+});
+
+test("migrate: vanished source settings drop the pending marker", () => {
+    const { base, oldDir, newDir } = tmpDirs();
+    try {
+        fs.mkdirSync(newDir, { recursive: true });
+        fs.writeFileSync(path.join(newDir, "settings.json"), "{}");
+        const marker = path.join(newDir, ".edex-migration-pending");
+        fs.writeFileSync(marker, `${path.resolve(oldDir)}\n0`);
+        // Old userData deleted after a partial migration: no
+        // settings.json to resume from, marker must not stick.
+        assert.deepEqual(
+            migrateUserData(newDir, oldDir, () => {}),
+            []
+        );
+        assert.equal(fs.existsSync(marker), false);
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+    }
+});

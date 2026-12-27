@@ -145,12 +145,22 @@ test("sanitizeSvg strips active content however it is spelled", () => {
         '<style>.a{width:expression(alert(1))}</style><path d="M0 0"/>',
         '<path d="M0 0" style="fill:url(javascript:alert(1))"/>',
         '<path d="M0 0" fill="url(https://example.invalid/paint)"/>',
+        '<img srcset="https://example.invalid/x.png 1x"/><path d="M0 0"/>',
+        '<img imagesrcset="https://example.invalid/x.png 1x"/><path d="M0 0"/>',
+        '<g xml:base="https://example.invalid/"><use href="#shape"/></g><path d="M0 0"/>',
+        '<path d="M0 0" style="background:image-set(\'https://example.invalid/x.png\' 1x)"/>',
+        '<path d="M0 0" style="background:-webkit-image-set(\'https://example.invalid/x.png\' 1x)"/>',
+        '<path d="M0 0" style="background:cross-fade(\'https://example.invalid/x.png\' 50%, red)"/>',
+        '<style>.st0{background:image-set("https://example.invalid/x.png" 1x)}</style><path d="M0 0"/>',
+        '<path d="M0 0" style="fill:url&#40;https://example.invalid/x)"/>',
+        '<path d="M0 0" fill="url&#40;https://example.invalid/paint)"/>',
+        '<path d="M0 0" style="fill:&#117;rl(https://example.invalid/x)"/>',
     ];
     for (const input of cases) {
         const out = sanitizeSvg(input);
         assert.doesNotMatch(
             out,
-            /onload|onclick|onbegin|<script|foreignObject|javascript:|example\.invalid|@import|expression\(|<animate|<set/i,
+            /onload|onclick|onbegin|<script|foreignObject|javascript:|example\.invalid|@import|expression\(|<animate|<set|srcset|xml:base|image-set|cross-fade/i,
             `${input} -> ${out}`
         );
         assert.match(out, /M0 0/, `benign path survives: ${input} -> ${out}`);
@@ -170,11 +180,30 @@ test("sanitizeSvg drops comment/CDATA breakouts and survives out-of-range refere
     }
     // Benign license comments and plain CDATA style text survive.
     assert.equal(sanitizeSvg("<!-- license - ok --><path/>"), "<!-- license - ok --><path/>");
-    assert.equal(sanitizeSvg("<style><![CDATA[.a{fill:#fff}]]></style>"), "<style>.a{fill:#fff}</style>");
+    assert.equal(sanitizeSvg("<style><![CDATA[.st0{fill:#fff}]]></style>"), "<style>.st0{fill:#fff}</style>");
     // Out-of-range numeric references are U+FFFD to a browser,
     // not a RangeError for the generator.
     assert.equal(sanitizeSvg('<a href="&#x110000;javascript:alert(1)"/>'), "<a/>");
     assert.doesNotThrow(() => sanitizeSvg("<style>.a{fill:\\110000}</style>"));
+});
+
+test("sanitizeSvg style elements keep only .stN class-selector rules", () => {
+    // Inlined <style> is document-global: any other selector can
+    // restyle/overlay the host page, so the whole block drops.
+    for (const input of [
+        "<style>*{display:none}</style><path/>",
+        "<style>body{opacity:0}</style><path/>",
+        "<style>.app{display:none}</style><path/>",
+        "<style>#terminal{opacity:0}</style><path/>",
+        "<style>.st0{fill:#fff}.app{display:none}</style><path/>",
+        "<style>.st0:hover{fill:#fff}</style><path/>",
+        "<style>@media (min-width:1px){.st0{fill:#fff}}</style><path/>",
+        "<style>@keyframes x{from{opacity:0}}</style><path/>",
+    ]) {
+        assert.equal(sanitizeSvg(input), "<style></style><path/>", input);
+    }
+    const benign = '<style>.st0{fill:#fff}.st1,.st2{stroke:#000}</style><path class="st0"/>';
+    assert.equal(sanitizeSvg(benign), benign);
 });
 
 test("sanitizeSvg keeps benign icons byte-identical, incl. shipped set", () => {

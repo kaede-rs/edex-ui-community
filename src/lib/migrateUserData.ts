@@ -12,6 +12,11 @@ import { writeFileAtomicSync } from "./atomicWrite.js";
 
 const MIGRATION_ITEMS: string[] = ["settings.json", "shortcuts.json", "themes", "keyboards", "fonts"];
 const MAX_FILES = 10000;
+// Listing cap is higher than the per-boot copy cap so a tree just
+// over MAX_FILES still enumerates fully and the deferred tail
+// (counted as failures, marker held) lands on the next boot
+// instead of the listing truncating at the same subset forever.
+const MAX_LISTED_ENTRIES = 100000;
 // Boots a permanent failure (oversized, symlinked dest parent)
 // may hold the pending marker before migration gives up on it:
 // unbounded, it re-ran every boot and resurrected themes/fonts
@@ -114,23 +119,46 @@ export function planUserDataMigration(
     return { copies, skipped };
 }
 
-// Recursively list a tree without following symlinks.
-function listTree(root: string): TreeEntry[] {
+// Recursively list the migration items of a tree without
+// following symlinks. Only allowlisted top-level items are
+// entered: an old Electron userData also holds Cache etc., and
+// listing that would burn the entry cap (and report the source
+// incomplete) over files that never migrate. `incomplete` means
+// part of the tree could not be enumerated (entry cap, depth
+// cap, unreadable dir/entry): those items are unknown, so the
+// caller must not treat the migration as done.
+function listTree(root: string): { entries: TreeEntry[]; incomplete: boolean } {
     const entries: TreeEntry[] = [];
+    let incomplete = false;
     const walk = (dir: string, prefix: string, depth: number): void => {
-        if (depth > 8 || entries.length > MAX_FILES) return;
+        if (depth > 8) {
+            // Only a non-empty dir past the cap actually loses items.
+            try {
+                if (fs.readdirSync(dir).length > 0) incomplete = true;
+            } catch {
+                incomplete = true;
+            }
+            return;
+        }
         let names;
         try {
             names = fs.readdirSync(dir);
         } catch {
+            incomplete = true;
             return;
         }
         for (const name of names) {
+            if (!prefix && !MIGRATION_ITEMS.includes(name)) continue;
+            if (entries.length >= MAX_LISTED_ENTRIES) {
+                incomplete = true;
+                return;
+            }
             const rel = prefix ? `${prefix}/${name}` : name;
             let stat;
             try {
                 stat = fs.lstatSync(path.join(dir, name));
             } catch {
+                incomplete = true;
                 continue;
             }
             if (stat.isSymbolicLink()) entries.push({ rel, type: "symlink" });
@@ -142,7 +170,7 @@ function listTree(root: string): TreeEntry[] {
         }
     };
     walk(root, "", 0);
-    return entries;
+    return { entries, incomplete };
 }
 
 // Run the migration. Returns the list of copied relative paths
@@ -185,30 +213,70 @@ export function migrateUserData(
         let oldStat;
         try {
             oldStat = fs.lstatSync(oldSettings);
-        } catch {
+        } catch (err) {
+            // Source settings are gone (deleted old userData): the
+            // pending migration can never resume, so drop its
+            // marker instead of re-checking a dead source (and
+            // blocking other candidates) every boot. Other errors
+            // (permissions) may clear, so the marker stays.
+            const code = (err as NodeJS.ErrnoException).code;
+            if (resuming && (code === "ENOENT" || code === "ENOTDIR")) {
+                try {
+                    fs.unlinkSync(pendingFile);
+                    log(`userData migration: source settings gone, dropping pending marker for ${oldUserDataDir}`);
+                } catch {
+                    // Best-effort; retried next boot.
+                }
+            }
             return [];
         }
         if (!oldStat.isFile() || oldStat.isSymbolicLink()) return [];
 
-        const oldEntries = listTree(oldUserDataDir).filter((e) => MIGRATION_ITEMS.includes(e.rel.split("/")[0] ?? ""));
-        const newEntries = listTree(newUserDataDir);
-        const { copies, skipped } = planUserDataMigration(oldEntries, newEntries);
-        if (copies.length === 0) {
-            if (resuming) fs.unlinkSync(pendingFile);
-            return [];
+        const oldTree = listTree(oldUserDataDir);
+        const newEntries = listTree(newUserDataDir).entries;
+        const { copies, skipped } = planUserDataMigration(oldTree.entries, newEntries);
+        // settings.json is verified above; if a truncated listing
+        // never reached it and no dest exists yet, it still copies
+        // this boot — otherwise boot seeds default settings and the
+        // resumed migration can no longer land the user's own.
+        if (!copies.includes("settings.json")) {
+            try {
+                fs.lstatSync(newSettings);
+            } catch {
+                copies.push("settings.json");
+            }
         }
 
         const copied = [];
         // Retryable failures hold the pending marker unbounded;
         // permanent ones (oversized source, symlinked dest parent)
         // only up to MAX_PERMANENT_ATTEMPTS boots. Existing dests
-        // are never re-copied (plan + COPYFILE_EXCL).
-        let failures = 0;
-        let permanentFailures = 0;
+        // are never re-copied (plan + COPYFILE_EXCL). The copy-cap
+        // tail and any unenumerated part of the source tree count
+        // as failures too: silently truncating either would strand
+        // the remainder once settings.json lands and migration
+        // stops re-running.
         // settings.json last: an interruption before it simply retries
         // whole next boot; failures after it are tracked by the marker.
         const ordered = [...copies].sort((a, b) => (a === "settings.json" ? 1 : b === "settings.json" ? -1 : 0));
-        for (const rel of ordered.slice(0, MAX_FILES)) {
+        const deferred = Math.max(0, ordered.length - MAX_FILES);
+        let failures = deferred + (oldTree.incomplete ? 1 : 0);
+        let permanentFailures = 0;
+        if (deferred > 0) {
+            log(`userData migration: deferring ${deferred} file(s) past the per-boot cap to the next boot`);
+        }
+        if (oldTree.incomplete) {
+            log("userData migration: source tree could not be fully listed; remaining items deferred");
+        }
+        const selected = ordered.slice(0, MAX_FILES);
+        if (deferred > 0 && ordered.includes("settings.json") && !selected.includes("settings.json")) {
+            // Settings copies this boot (still last) instead of
+            // being deferred past the cap: boot seeds defaults when
+            // settings.json is absent, and a resumed migration
+            // cannot overwrite that seed with the user's settings.
+            selected[selected.length - 1] = "settings.json";
+        }
+        for (const rel of selected) {
             const src = path.join(oldUserDataDir, ...rel.split("/"));
             const dest = path.join(newUserDataDir, ...rel.split("/"));
             try {

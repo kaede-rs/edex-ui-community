@@ -17,10 +17,12 @@ const suffixRegExp = (literal) => new RegExp(literal.replace(/\\/g, "\\\\").repl
 // Icon SVG is inlined into renderer DOM (innerHTML), so a compromised upstream icon must
 // not smuggle active content: drop script-capable elements (incl. SMIL animate/set, which
 // can retarget href), on* handlers however separated ("/onload=" is valid markup),
-// non-fragment href/src-style references (javascript:/data:/external), and dangerous CSS in
-// <style>/style= (shipped icons use benign .stN fill rules, kept verbatim). The tokenizer
-// respects quoted attribute values; untouched tags pass through byte-identical, so the
-// current icon set is unchanged.
+// non-fragment href/src-style references (javascript:/data:/external), srcset/imagesrcset
+// and xml:base (the latter retargets even fragment hrefs to an external base), and
+// dangerous CSS in <style>/style=. A <style> element is global once inlined, so only the
+// shipped .stN class-selector rules survive it; any other selector could restyle the host
+// page. The tokenizer respects quoted attribute values; untouched tags pass through
+// byte-identical, so the current icon set is unchanged.
 const SVG_DROP_ELEMENTS = new Set([
     "script",
     "foreignobject",
@@ -72,6 +74,10 @@ const SVG_REF_ATTRS = new Set([
     "dynsrc",
     "lowsrc",
 ]);
+// Dropped whatever the value: srcset/imagesrcset are URL lists (a
+// fragment-only check cannot vet them), and xml:base rebases every
+// relative/fragment reference in the subtree onto an external URL.
+const SVG_DROP_ATTRS = new Set(["srcset", "imagesrcset", "xml:base"]);
 
 // Out-of-range numeric references decode to U+FFFD in browsers;
 // fromCodePoint would throw RangeError on them instead.
@@ -82,45 +88,70 @@ function decodeEntitiesForCheck(value) {
         .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => codePointOrReplacement(Number.parseInt(hex, 16)))
         .replace(/&#(\d+);?/g, (_, dec) => codePointOrReplacement(Number.parseInt(dec, 10)))
         .replace(
-            /&(colon|tab|newline);/gi,
-            (_, name) => ({ colon: ":", tab: "\t", newline: "\n" })[name.toLowerCase()]
+            /&(colon|tab|newline|lpar|rpar|quot|apos|sol|bsol|semi|comma|equals);/gi,
+            (_, name) =>
+                ({
+                    colon: ":",
+                    tab: "\t",
+                    newline: "\n",
+                    lpar: "(",
+                    rpar: ")",
+                    quot: '"',
+                    apos: "'",
+                    sol: "/",
+                    bsol: "\\",
+                    semi: ";",
+                    comma: ",",
+                    equals: "=",
+                })[name.toLowerCase()]
         );
 }
 
 function cssIsDangerous(css) {
-    // Decode CSS escapes first: "@\69mport" and "u\72l(" are the same constructs.
-    const decoded = css
+    // Judge the CSS the browser will see: attribute values are
+    // entity-decoded before CSS parsing ("url&#40;https://..." is
+    // a url() token there), and CSS escapes decode inside CSS
+    // ("@\69mport" and "u\72l(" are the same constructs).
+    const decoded = decodeEntitiesForCheck(css)
         .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => codePointOrReplacement(Number.parseInt(hex, 16)))
         .replace(/\\(.)/g, "$1");
     if (/@import|expression\s*\(|javascript:|vbscript:|-moz-binding|behavior\s*:/i.test(decoded)) return true;
+    // image-set()/cross-fade() take bare string URLs, no url()
+    // token for the check below to vet; icons never need either.
+    if (/(?:image-set|cross-fade)\(/i.test(decoded)) return true;
     const urls = [...decoded.matchAll(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi)];
     if (urls.length !== (decoded.match(/url\(/gi) || []).length) return true;
     return urls.some((m) => !m[2].trim().startsWith("#"));
 }
 
 function cleanStyleText(css) {
-    if (!cssIsDangerous(css)) return css;
-    const cleaned = css
-        .replace(/@import[^;}]*(?:;|(?=\}))/gi, "")
-        .replace(/url\(\s*(['"]?)(?!#)[^'")]*\1\s*\)/gi, "url(#)")
-        .replace(/expression\([^)]*\)/gi, "")
-        .replace(/(?:javascript|vbscript):/gi, "")
-        .replace(/(?:-moz-binding|behavior)\s*:[^;}]*/gi, "");
-    // Escaped constructs survive the raw replaces; if anything
-    // dangerous is still detectable, drop the whole block.
-    return cssIsDangerous(cleaned) ? "" : cleaned;
+    // Inlined <style> is document-global: only .stN class-selector
+    // rules (the shipped icons' fill/stroke rules, incl. comma
+    // lists) may survive. Element/*/#id/host-class selectors and
+    // at-rules (@media/@keyframes/@font-face/...) could restyle or
+    // overlay the host page, and partial CSS surgery to strip just
+    // those rules is bypass-prone, so a non-conforming or dangerous
+    // block drops whole. Escaped/commented selector spellings fail
+    // the allowlist and drop too (fail closed; shipped set is plain).
+    if (cssIsDangerous(css)) return "";
+    return /^\s*(?:\.st\d+\s*(?:,\s*\.st\d+\s*)*\{[^{}]*\}\s*)+$/.test(css) ? css : "";
 }
 
 function svgAttrIsDangerous(name, value) {
     const lower = name.toLowerCase();
     if (lower.startsWith("on") && lower.length > 2) return true;
+    if (SVG_DROP_ATTRS.has(lower)) return true;
     if (value === undefined) return false;
     // eslint-disable-next-line no-control-regex -- stripping controls is the point
     const decoded = decodeEntitiesForCheck(value).replace(/[\u0000-\u0020\u007f]/g, "");
     if (/^(?:javascript|vbscript|data:text\/html)/i.test(decoded)) return true;
     if (SVG_REF_ATTRS.has(lower) && !value.trim().startsWith("#")) return true;
-    // style= plus paint-server references (fill/clip-path/... url(...)).
-    if ((lower === "style" || /url\(/i.test(value)) && cssIsDangerous(value)) return true;
+    // Any attribute can carry a CSS value (style=, fill/clip-path
+    // paint servers, ...), and the dangerous spellings hide behind
+    // entities/CSS escapes a raw "url(" trigger would miss
+    // (fill="url&#40;..." / fill="u\72l(..."), so judge every
+    // value; benign icon attributes contain none of the constructs.
+    if (cssIsDangerous(value)) return true;
     return false;
 }
 

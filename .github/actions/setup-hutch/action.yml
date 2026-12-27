@@ -5,7 +5,10 @@ description: >-
     devkit into .hutch/devkit. Caller must run bun install first
     (sync loads electrobun.config.ts, which walks node_modules).
     ~/.hutch and .hutch are cached keyed by Hutch version +
-    hutch.config.ts + both installer hashes; on a hit the
+    hutch.config.ts + electrobun.config.ts + package.json (sync
+    loads electrobun.config.ts, which reads package.json, so a
+    change to either must miss the old cache) + both installer
+    hashes; on a hit the
     installer download is skipped but sync still runs, so the
     cached binaries are only as trustworthy as whoever saved
     them: saving is restricted to refs/heads/main (a PR leg in
@@ -40,7 +43,7 @@ runs:
               path: |
                   ~/.hutch
                   .hutch
-              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts') }}-${{ inputs.install-sh-sha256 }}-${{ inputs.install-ps1-sha256 }}
+              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts', 'electrobun.config.ts', 'package.json') }}-${{ inputs.install-sh-sha256 }}-${{ inputs.install-ps1-sha256 }}
         - name: Restore Hutch + devkit cache
           id: hutch-cache-restore
           if: inputs.cache-mode == 'restore' || (inputs.cache-mode == 'save' && github.ref != 'refs/heads/main')
@@ -49,7 +52,7 @@ runs:
               path: |
                   ~/.hutch
                   .hutch
-              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts') }}-${{ inputs.install-sh-sha256 }}-${{ inputs.install-ps1-sha256 }}
+              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts', 'electrobun.config.ts', 'package.json') }}-${{ inputs.install-sh-sha256 }}-${{ inputs.install-ps1-sha256 }}
         - name: Install Hutch (pinned, hash-verified)
           if: runner.os != 'Windows' && steps.hutch-cache.outputs.cache-hit != 'true' && steps.hutch-cache-restore.outputs.cache-hit != 'true'
           shell: bash

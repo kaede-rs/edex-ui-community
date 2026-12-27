@@ -7,9 +7,14 @@ import { execFileSync } from "node:child_process";
 
 // .github/scripts/ci-helpers.sh: candidate discovery extracted from
 // ci.yml. Fallback picks must warn with the real name; bun/helper
-// binaries must never be picked.
+// binaries must never be picked. The bash-helper tests are POSIX
+// only (/bin/bash, exec bits, sudo stub); the CI config pins at the
+// bottom are plain string asserts and run on win32 too.
 const root = path.join(import.meta.dirname, "..", "..");
 const helpers = path.join(root, ".github", "scripts", "ci-helpers.sh");
+const posixOnly = {
+    skip: process.platform === "win32" ? "win32: ci-helpers.sh needs /bin/bash + POSIX exec bits" : false,
+};
 
 function run(script, env = {}) {
     return execFileSync("/bin/bash", ["-c", `. ${JSON.stringify(helpers)}\n${script}`], {
@@ -29,7 +34,7 @@ function fixture(files) {
     return dir;
 }
 
-test("find_setup_exe prefers Setup, never bun/helper, warns on fallback", () => {
+test("find_setup_exe prefers Setup, never bun/helper, warns on fallback", posixOnly, () => {
     const dir = fixture({ "bun.exe": 0o755, "x-helper.exe": 0o755, "app.exe": 0o755 });
     const fallback = run(`find_setup_exe ${JSON.stringify(dir)} "pre " " post"; echo "PICK:$FOUND_CANDIDATE"`);
     assert.match(fallback, /::warning::pre .*app\.exe post/);
@@ -41,7 +46,7 @@ test("find_setup_exe prefers Setup, never bun/helper, warns on fallback", () => 
     assert.match(preferred, /PICK:.*eDEX-Setup\.exe/);
 });
 
-test("find_app_binary prefers app-named executable, warns on fallback, any skips exec filter", () => {
+test("find_app_binary prefers app-named executable, warns on fallback, any skips exec filter", posixOnly, () => {
     const dir = fixture({ bun: 0o755, "x-helper": 0o755, other: 0o755, launcher: 0o644 });
     const fallback = run(`find_app_binary ${JSON.stringify(dir)} MyApp "pre " " post"; echo "PICK:$FOUND_CANDIDATE"`);
     assert.match(fallback, /::warning::pre .*other post/);
@@ -64,7 +69,7 @@ test("find_app_binary prefers app-named executable, warns on fallback, any skips
     assert.match(noPick, /PICK:\s*$/m);
 });
 
-test("expand_archive_zip fails closed with caller error + diagnostics when tools are missing", () => {
+test("expand_archive_zip fails closed with caller error + diagnostics when tools are missing", posixOnly, () => {
     const out = run(`expand_archive_zip a.zip dest "::error::cannot extract" || echo "EXIT:$?"`, {
         PATH: "/nonexistent",
     });
@@ -73,7 +78,7 @@ test("expand_archive_zip fails closed with caller error + diagnostics when tools
     assert.match(out, /EXIT:1/);
 });
 
-test("install_linux_deps puts extras before the shared package set", () => {
+test("install_linux_deps puts extras before the shared package set", posixOnly, () => {
     const dir = fixture({ sudo: 0o755 });
     fs.writeFileSync(path.join(dir, "sudo"), '#!/bin/sh\necho "SUDO:$@"\n');
     const out = run("install_linux_deps xvfb imagemagick", { PATH: `${dir}:${process.env.PATH}` });
@@ -87,6 +92,13 @@ test("install_linux_deps puts extras before the shared package set", () => {
 test("CI config pins: installer hashes in hutch cache key, main-only save, payload count is an error", () => {
     const hutch = fs.readFileSync(path.join(root, ".github", "actions", "setup-hutch", "action.yml"), "utf8");
     assert.equal(hutch.match(/inputs\.install-sh-sha256 \}\}-\$\{\{ inputs\.install-ps1-sha256/g)?.length, 2);
+    // Sync loads electrobun.config.ts, which reads package.json:
+    // both are in the cache key (save + restore) so a change to
+    // either re-syncs instead of reusing a stale .hutch.
+    assert.equal(
+        hutch.match(/hashFiles\('hutch\.config\.ts', 'electrobun\.config\.ts', 'package\.json'\)/g)?.length,
+        2
+    );
     assert.match(hutch, /cache-mode == 'save' && github\.ref == 'refs\/heads\/main'/);
 
     const project = fs.readFileSync(path.join(root, ".github", "actions", "setup-project", "action.yml"), "utf8");
@@ -103,5 +115,8 @@ test("CI config pins: installer hashes in hutch cache key, main-only save, paylo
     assert.match(ci, /::error::SHA256SUMS covers a different file set than the upload/);
     // Arch is judged after `file`'s path colon, never on the path.
     assert.match(ci, /arch_desc="\$\{arch_report#\*:\}"/);
+    // SHA256SUMS names are read whole (spaced names survive):
+    // never awk's second field, which truncates at the first space.
+    assert.doesNotMatch(ci, /awk '\{print \$2\}'/);
     assert.doesNotMatch(ci, /Expand-Archive|apt-get/);
 });

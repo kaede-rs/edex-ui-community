@@ -20,7 +20,13 @@ import { readShellEnv } from "../lib/shellEnv.js";
 import { DEFAULT_SHORTCUTS } from "../lib/shortcutsPolicy.js";
 import { writeFileAtomic, writeFileAtomicSync } from "../lib/atomicWrite.js";
 import { findFreePort } from "../lib/portProbe.js";
-import { readJsonFile, sanitizeForLog } from "../lib/jsonFile.js";
+import {
+    MAX_JSON_FILE_BYTES,
+    readFileCapped,
+    readFileCappedSync,
+    readJsonFile,
+    sanitizeForLog,
+} from "../lib/jsonFile.js";
 import { effectiveShellForQuoting } from "../lib/shellQuote.js";
 import { acquireInstanceLock } from "../lib/instanceLock.js";
 import { createFileIconsLoader } from "../lib/fileIconsLoader.js";
@@ -78,15 +84,22 @@ const log = makeLogger();
 // Packaged: Resources/version.json (written by Hutch from
 // electrobun.config.ts, which reads package.json). Source
 // checkout: the repo package.json two levels up from src/main.
+// The cwd-relative candidate is a dev-layout fallback only: in a
+// packaged build cwd is wherever the user launched from, and a
+// planted ../Resources/version.json there must not spoof the
+// version. Reads are capped/non-regular-refusing like every
+// other boot file read (a planted FIFO must not hang startup).
 function readVersion(): string {
-    const candidates = [
-        path.join(import.meta.dir, "..", "..", "version.json"),
-        path.join(process.cwd(), "..", "Resources", "version.json"),
-        path.join(import.meta.dir, "..", "..", "package.json"),
-    ];
+    const candidates = [path.join(import.meta.dir, "..", "..", "version.json")];
+    if (!BuildConfig.getSync().isPackaged) {
+        candidates.push(path.join(process.cwd(), "..", "Resources", "version.json"));
+    }
+    candidates.push(path.join(import.meta.dir, "..", "..", "package.json"));
     for (const candidate of candidates) {
         try {
-            const parsed = JSON.parse(fs.readFileSync(candidate, "utf-8")) as { version?: unknown };
+            const parsed = JSON.parse(readFileCappedSync(candidate, 64 * 1024).toString("utf-8")) as {
+                version?: unknown;
+            };
             if (typeof parsed.version === "string" && parsed.version) return parsed.version;
         } catch {
             // Try the next location.
@@ -497,20 +510,24 @@ function buildBootContext(deps: BootContextDeps): BootContext {
     // settings per call, and a full read+parse+validate each time
     // is sync main-process work (plus repeated warnings for a
     // broken file). statSync per call keeps freshness exact: any
-    // rewrite (atomic rename changes ino/mtime) reloads.
+    // rewrite (atomic rename changes ino/mtime) reloads, and
+    // ctimeMs catches a same-size in-place rewrite whose mtime was
+    // restored with utimes (ctime itself cannot be set back).
+    // Callers get a shallow copy so top-level mutation of the
+    // returned object cannot poison the cached settings.
     let settingsCache: { key: string; settings: BootSettings } | null = null;
     const readSettingsSync = (): BootSettings => {
         let key = "missing";
         try {
             const stat = fs.statSync(paths.settingsFile);
-            key = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+            key = `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
         } catch {
             // Missing/unreadable: loadSettings falls back to defaults.
         }
-        if (settingsCache?.key === key) return settingsCache.settings;
+        if (settingsCache?.key === key) return { ...settingsCache.settings };
         const settings = loadSettings(paths.settingsFile);
         settingsCache = { key, settings };
-        return settings;
+        return { ...settings };
     };
     const reject = (message: string): never => {
         log.warn(`Bridge validation: ${message}`);
@@ -895,11 +912,13 @@ async function initApp(ctx: BootContext, hooks: BootHooks, deps: InitDeps): Prom
 
 function recordVersionHistory(ctx: BootContext): void {
     const versionHistoryPath = ctx.paths.versionsLogFile;
-    fs.promises
-        .readFile(versionHistoryPath, "utf-8")
+    // Capped like the other JSON config reads: an oversized or
+    // non-regular (FIFO) versions log must not wedge or balloon
+    // main; the rejection lands in the catch below, file untouched.
+    readFileCapped(versionHistoryPath, MAX_JSON_FILE_BYTES)
         .then(
             (raw) => {
-                const parsed: unknown = JSON.parse(raw);
+                const parsed: unknown = JSON.parse(raw.toString("utf-8"));
                 if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
                     throw new Error("versions log is not a JSON object");
                 }

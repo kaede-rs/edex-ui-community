@@ -168,6 +168,30 @@ test("boot: version history never overwrites a corrupt file and logs write failu
     const fn = boot.slice(boot.indexOf("function recordVersionHistory"), boot.indexOf("export const NAVIGATION_RULES"));
     assert.doesNotMatch(fn, /\.catch\(\(\) => \{\}\)/);
     assert.match(fn, /ENOENT/);
+    // Capped read: oversized/FIFO versions log cannot wedge main.
+    assert.match(fn, /readFileCapped\(versionHistoryPath, MAX_JSON_FILE_BYTES\)/);
+    assert.doesNotMatch(fn, /fs\.promises\.readFile/);
+});
+
+test("boot: readVersion reads capped and drops the cwd candidate when packaged", () => {
+    const boot = source("src/main/boot.ts");
+    const fn = boot.slice(boot.indexOf("function readVersion"), boot.indexOf("const APP_VERSION"));
+    assert.match(fn, /readFileCappedSync\(candidate, 64 \* 1024\)/);
+    assert.doesNotMatch(fn, /fs\.readFileSync/);
+    // cwd is launch-dir controlled in a packaged build; the
+    // cwd-relative candidate may only be added when not packaged.
+    assert.match(
+        fn,
+        /if \(!BuildConfig\.getSync\(\)\.isPackaged\) \{\s*candidates\.push\(path\.join\(process\.cwd\(\)/
+    );
+});
+
+test("boot: settings cache keys on ctimeMs and returns a shallow copy", () => {
+    const boot = source("src/main/boot.ts");
+    const fn = boot.slice(boot.indexOf("const readSettingsSync"), boot.indexOf("const reject"));
+    assert.match(fn, /stat\.ctimeMs/);
+    assert.match(fn, /return \{ \.\.\.settingsCache\.settings \}/);
+    assert.match(fn, /return \{ \.\.\.settings \}/);
 });
 
 test("boot: init-failure dialog races a timeout like the fatal dialog", () => {

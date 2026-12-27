@@ -29,7 +29,7 @@ const displays = [
 mock.module("electrobun/main", () => ({
     BrowserView: class {},
     BrowserWindow: class {},
-    BuildConfig: { get: async () => ({}) },
+    BuildConfig: { get: async () => ({}), getSync: () => ({ isPackaged: false }) },
     GlobalShortcut: {
         isRegistered: (accelerator) => registered.has(accelerator),
         register: (accelerator, callback) => {

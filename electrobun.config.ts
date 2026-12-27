@@ -21,18 +21,38 @@ const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "package.json"
 // Optional roots (view staging may not exist yet when this config
 // is merely loaded, e.g. `hutch electrobun config`) map absence
 // to no entries; the real build fails later on the missing view.
+// Only a genuinely absent optional root is silent: a broken
+// symlink (lstat sees it, stat does not), an unreadable directory,
+// or a nested entry that vanishes still ships without that entry
+// (existing behavior), but warns instead of dropping it silently.
 // Symlinks are followed (statSync): a linked asset ships under
 // its link name. Directory cycles through links are cut by the
 // ancestor realpath set.
 function copyMap(entries: Array<[string, string]>, optional = false): Record<string, string> {
     const map: Record<string, string> = {};
-    const add = (src: string, dest: string, ancestors: ReadonlySet<string> = new Set()): void => {
+    const warnSkip = (src: string, err: unknown): void => {
+        console.warn(
+            `electrobun.config: skipping optional copy source ${src}: ${err instanceof Error ? err.message : err}`
+        );
+    };
+    const add = (src: string, dest: string, ancestors: ReadonlySet<string> = new Set(), isRoot = true): void => {
         let stat: fs.Stats;
         try {
             stat = fs.statSync(path.join(import.meta.dir, src));
         } catch (err) {
-            if (optional) return;
-            throw err;
+            if (!optional) throw err;
+            const code = (err as NodeJS.ErrnoException).code;
+            let present = !isRoot;
+            if (isRoot && code === "ENOENT") {
+                try {
+                    fs.lstatSync(path.join(import.meta.dir, src));
+                    present = true;
+                } catch {
+                    present = false;
+                }
+            }
+            if (present || code !== "ENOENT") warnSkip(src, err);
+            return;
         }
         if (stat.isDirectory()) {
             const real = fs.realpathSync(path.join(import.meta.dir, src));
@@ -42,11 +62,12 @@ function copyMap(entries: Array<[string, string]>, optional = false): Record<str
             try {
                 entries = fs.readdirSync(path.join(import.meta.dir, src), { withFileTypes: true });
             } catch (err) {
-                if (optional) return;
-                throw err;
+                if (!optional) throw err;
+                warnSkip(src, err);
+                return;
             }
             for (const entry of entries) {
-                add(`${src}/${entry.name}`, `${dest}/${entry.name}`, nextAncestors);
+                add(`${src}/${entry.name}`, `${dest}/${entry.name}`, nextAncestors, false);
             }
         } else if (stat.isFile()) {
             map[src] = dest;

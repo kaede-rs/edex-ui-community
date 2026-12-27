@@ -297,9 +297,13 @@ jobs:
                       echo "installer arch report: $arch_report"
                       # Judge only the description after `file`'s
                       # "path: " colon (lipo prints bare archs, no
-                      # colon): the path itself can carry an arch
-                      # token (win-x64-...Setup.exe) that would
-                      # pass a wrong-arch binary.
+                      # colon): a path component carrying the arch
+                      # token itself (e.g. an x86-64/arm64 directory
+                      # or file name) would otherwise pass a
+                      # wrong-arch binary. (The current prefixes,
+                      # win-x64-/linux-x64-/linux-arm64-, do not
+                      # contain their leg's token; do not rely on
+                      # that staying true.)
                       arch_desc="${arch_report#*:}"
                       case "$arch_desc" in
                           *"${{ matrix.arch }}"*) ;;
@@ -328,7 +332,10 @@ jobs:
                   # changes on purpose, update this expected set
                   # and the upload paths together.
                   bun tools/checksum-artifacts.js
-                  summed="$(awk '{print $2}' artifacts/SHA256SUMS | sort)"
+                  # Strip "<hash>  " (or "<hash> *") only, so a
+                  # spaced file name stays whole like the arrays
+                  # above; awk's second field would truncate it.
+                  summed="$(awk '{ sub(/^[^ ]+ ( |\*)/, ""); print }' artifacts/SHA256SUMS | sort)"
                   expected_summed="$(printf '%s\n' "$installer_base" "$update_base" "$payload_base" "$checksum_base" | sort)"
                   if [ "$summed" != "$expected_summed" ]; then
                       echo "::error::SHA256SUMS covers a different file set than the upload"
