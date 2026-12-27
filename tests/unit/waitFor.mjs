@@ -3,7 +3,13 @@
 
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function waitFor(condition, label, timeoutMs = 10000) {
+// Default wait budget. A test registering with node:test must
+// give itself a { timeout } covering the sum of its sequential
+// waits (the runner default is far below one waitFor), or the
+// runner kills it mid-wait and the label never prints.
+export const DEFAULT_WAIT_TIMEOUT_MS = 10000;
+
+export async function waitFor(condition, label, timeoutMs = DEFAULT_WAIT_TIMEOUT_MS) {
     const deadline = Date.now() + timeoutMs;
     let lastError;
     for (;;) {

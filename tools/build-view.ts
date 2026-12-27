@@ -53,7 +53,7 @@ const MINIFY_TRANSFORM = new Set(["smoothie/smoothie.js", "@xterm/addon-ligature
 // is "/"). The servers themselves bind 127.0.0.1 and require per-launch tokens, and the
 // file-bytes CORS reflects only views://. No unsafe-inline/eval for scripts; style keeps
 // unsafe-inline for style attrs + theme <style>.
-const CSP = [
+export const CSP = [
     "default-src 'none'",
     "script-src 'self' views:",
     "style-src 'self' views: 'unsafe-inline'",
@@ -169,10 +169,24 @@ let stagedFiles = 0;
 // must not corrupt the cache entry the next build stages.
 // build/ is disposable, deleting it resets the cache.
 const cacheDir = path.join(root, "build/view-cache");
-const CACHE_VERSION = "1";
+const CACHE_VERSION = "2";
+
+// Transform cache keys carry this file's own hash: the globe /
+// minify / minify-json outputs are shaped by code here (flags,
+// JSON handling), which the input hash alone cannot see.
+let selfHash: string | null = null;
+function buildViewSelfHash(): string {
+    selfHash ??= createHash("sha256")
+        .update(fs.readFileSync(import.meta.path))
+        .digest("hex");
+    return selfHash;
+}
 
 function hashTree(hasher: ReturnType<typeof createHash>, from: string, rel: string): void {
     if (fs.statSync(from).isDirectory()) {
+        // Directory markers: an empty dir added/removed must miss,
+        // not stage the old tree shape.
+        hasher.update(`${rel}/\0dir\0`);
         for (const name of fs.readdirSync(from).sort()) hashTree(hasher, path.join(from, name), `${rel}/${name}`);
     } else {
         hasher.update(rel);
@@ -187,15 +201,26 @@ function hashTree(hasher: ReturnType<typeof createHash>, from: string, rel: stri
 // preserves size and mtime within the same ctime tick — the
 // make-style tradeoff that keeps warm builds from re-reading
 // ~9MB of LIB_COPIES payloads (pdfjs cmaps/wasm) every run.
+// Directory markers keep empty dirs visible to the fingerprint.
+// win32 is excluded from the shortcut entirely (see cacheKey):
+// there ctime is creation time (an in-place rewrite does not
+// move it) and ino is not a stable file identity, so a stat
+// match proves nothing and inputs are content-hashed instead.
 function statFingerprint(from: string, rel: string, parts: string[]): void {
     const stat = fs.statSync(from);
     if (stat.isDirectory()) {
+        parts.push(`${rel}/:dir`);
         for (const name of fs.readdirSync(from).sort()) {
             statFingerprint(path.join(from, name), `${rel}/${name}`, parts);
         }
     } else {
         parts.push(`${rel}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`);
     }
+}
+
+function fileStatFingerprint(file: string): string {
+    const stat = fs.statSync(file);
+    return `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`;
 }
 
 // cacheKey short-circuit index (cacheDir/cache-key-index.json):
@@ -218,6 +243,15 @@ function readCacheKeyIndex(): Record<string, CacheKeyIndexEntry> {
     try {
         const parsed = JSON.parse(fs.readFileSync(path.join(cacheDir, "cache-key-index.json"), "utf8")) as unknown;
         cacheKeyIndex = parsed && typeof parsed === "object" ? (parsed as Record<string, CacheKeyIndexEntry>) : {};
+        // Drop previous CACHE_VERSION entries: they can never
+        // hit again and would keep their cache entries
+        // "referenced" against the prune forever.
+        for (const indexKey of Object.keys(cacheKeyIndex)) {
+            if (!indexKey.startsWith(`${CACHE_VERSION}\0`)) {
+                delete cacheKeyIndex[indexKey];
+                cacheKeyIndexDirty = true;
+            }
+        }
     } catch {
         cacheKeyIndex = {};
     }
@@ -234,25 +268,37 @@ function writeCacheKeyIndex(): void {
 }
 
 function cacheKey(kind: string, input: string, extra: string): string {
+    // win32: no stat shortcut (see statFingerprint) — always
+    // content-hash, and do not record a stat the next run
+    // would wrongly trust.
+    const trustStat = process.platform !== "win32";
     const parts: string[] = [];
-    statFingerprint(input, path.basename(input), parts);
+    if (trustStat) statFingerprint(input, path.basename(input), parts);
     const stat = parts.join("\n");
     const index = readCacheKeyIndex();
     const indexKey = `${CACHE_VERSION}\0${kind}\0${extra}\0${input}`;
     const recorded = index[indexKey];
-    if (recorded && recorded.stat === stat && typeof recorded.key === "string") return recorded.key;
+    if (trustStat && recorded && recorded.stat === stat && typeof recorded.key === "string") return recorded.key;
     const hasher = createHash("sha256");
     hasher.update(CACHE_VERSION);
     hasher.update(kind);
     hasher.update(extra);
     hashTree(hasher, input, path.basename(input));
     const key = hasher.digest("hex");
-    index[indexKey] = { stat, key };
-    cacheKeyIndexDirty = true;
+    if (trustStat) {
+        index[indexKey] = { stat, key };
+        cacheKeyIndexDirty = true;
+    }
     return key;
 }
 
-// Exported for the cache-aliasing regression test.
+// Exported for the cache-aliasing regression test. Reflink
+// (COPYFILE_FICLONE) where the filesystem supports it: staged
+// bytes are copy-on-write, so an in-place edit of a staged file
+// still cannot corrupt the cache entry (unlike a hardlink), and
+// warm staging stops re-copying ~10MiB. libuv falls back to a
+// plain copy when reflinks are unsupported; the catch covers
+// runtimes that surface the error instead.
 export function copyTree(from: string, to: string): void {
     const stat = fs.statSync(from);
     if (stat.isDirectory()) {
@@ -261,7 +307,12 @@ export function copyTree(from: string, to: string): void {
         return;
     }
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    fs.copyFileSync(from, to);
+    try {
+        fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE);
+    } catch {
+        fs.rmSync(to, { force: true });
+        fs.copyFileSync(from, to);
+    }
     stagedBytes += stat.size;
     stagedFiles++;
 }
@@ -270,7 +321,10 @@ export function copyTree(from: string, to: string): void {
 // renamed into the cache whole, so a cache entry is never
 // half-written (a concurrent build that loses the rename race
 // stages the winner's identical entry).
+const referencedCacheKeys = new Set<string>();
+
 async function ensureCacheEntry(key: string, populate: (tmp: string) => Promise<void>): Promise<string> {
+    referencedCacheKeys.add(key);
     const entry = path.join(cacheDir, key);
     if (!fs.existsSync(entry)) {
         fs.mkdirSync(cacheDir, { recursive: true });
@@ -293,6 +347,58 @@ async function stageCached(key: string, dest: string, populate: (tmp: string) =>
     copyTree(await ensureCacheEntry(key, populate), dest);
 }
 
+// Cache prune: entries are content-keyed, so every input change
+// orphans the old entry and build/view-cache grew without bound.
+// Referenced = this run's keys + both bundle manifests' keys +
+// every key in the stat index (copy/minify entries for the mode
+// not built this run). Unreferenced entries older than maxAgeMs
+// are evicted; past maxBytes the oldest unreferenced go first,
+// but never anything younger than an hour — a concurrent build
+// may have just created an entry its manifest/index does not
+// reference yet. Exported for the prune test.
+export function pruneViewCache(
+    dir: string,
+    referenced: ReadonlySet<string>,
+    options: { now?: number; maxAgeMs?: number; maxBytes?: number } = {}
+): string[] {
+    const now = options.now ?? Date.now();
+    const maxAgeMs = options.maxAgeMs ?? 7 * 24 * 60 * 60 * 1000;
+    const maxBytes = options.maxBytes ?? 256 * 1024 * 1024;
+    if (!fs.existsSync(dir)) return [];
+    const sizeOf = (target: string): number => {
+        const stat = fs.statSync(target);
+        if (!stat.isDirectory()) return stat.size;
+        return fs.readdirSync(target).reduce((sum, name) => sum + sizeOf(path.join(target, name)), 0);
+    };
+    const entries = fs
+        .readdirSync(dir, { withFileTypes: true })
+        // Only content-key entries (64-hex names); manifests, the
+        // stat index and in-flight .tmp-* dirs are not prunable.
+        .filter((entry) => /^[0-9a-f]{64}$/.test(entry.name))
+        .map((entry) => {
+            const target = path.join(dir, entry.name);
+            return { name: entry.name, target, mtimeMs: fs.statSync(target).mtimeMs, bytes: sizeOf(target) };
+        });
+    let totalBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
+    const evicted: string[] = [];
+    const evict = (entry: (typeof entries)[number]): void => {
+        fs.rmSync(entry.target, { recursive: true, force: true });
+        totalBytes -= entry.bytes;
+        evicted.push(entry.name);
+    };
+    const unreferenced = entries.filter((entry) => !referenced.has(entry.name)).sort((a, b) => a.mtimeMs - b.mtimeMs);
+    for (const entry of unreferenced) {
+        if (now - entry.mtimeMs > maxAgeMs) evict(entry);
+    }
+    for (const entry of unreferenced) {
+        if (totalBytes <= maxBytes) break;
+        if (evicted.includes(entry.name)) continue;
+        if (now - entry.mtimeMs <= 60 * 60 * 1000) continue;
+        evict(entry);
+    }
+    return evicted;
+}
+
 // Bundle cache: Bun.build is the warm-build cost, so skip it when
 // nothing it reads has changed. The manifest (in cacheDir) records
 // the previous build's exact input set from Bun's metafile with a
@@ -305,10 +411,19 @@ async function stageCached(key: string, dest: string, populate: (tmp: string) =>
 // (an added file can change resolution without touching an input).
 // Outputs stage through the same content-keyed cache as copies, so
 // a hit is byte-identical to the build that populated it.
+interface BundleManifestInput {
+    hash: string;
+    // Stat fingerprint at hash time; a match skips re-hashing
+    // the input on warm builds (same tradeoff and win32
+    // exclusion as cacheKey). Absent in pre-stat manifests,
+    // which hash-check once and then record it.
+    stat?: string;
+}
+
 interface BundleManifest {
     fingerprint: string;
     key: string;
-    inputs: Record<string, string>;
+    inputs: Record<string, BundleManifestInput>;
     outputs: string[];
 }
 
@@ -382,18 +497,48 @@ function readBundleManifest(): BundleManifest | null {
         ) {
             return null;
         }
-        return manifest as BundleManifest;
+        // Normalize the pre-stat format (rel -> hash string).
+        const inputs: Record<string, BundleManifestInput> = {};
+        for (const [rel, value] of Object.entries(manifest.inputs as Record<string, unknown>)) {
+            if (typeof value === "string") inputs[rel] = { hash: value };
+            else if (value && typeof value === "object" && typeof (value as BundleManifestInput).hash === "string") {
+                inputs[rel] = value as BundleManifestInput;
+            } else return null;
+        }
+        return { fingerprint: manifest.fingerprint, key: manifest.key, inputs, outputs: manifest.outputs };
     } catch {
         return null;
     }
 }
 
+// True when every recorded input is byte-identical. Stat match
+// short-circuits the content hash (except win32, see cacheKey);
+// a stat mismatch falls back to hashing, and a hash match then
+// refreshes the recorded stat in place (manifestDirty) so the
+// next warm build short-circuits. A missing input is a rebuild,
+// not an error: the fingerprint's name listing already changed.
+let bundleManifestDirty = false;
+
 function bundleInputsUnchanged(manifest: BundleManifest): boolean {
-    for (const [rel, hash] of Object.entries(manifest.inputs)) {
+    const trustStat = process.platform !== "win32";
+    for (const [rel, input] of Object.entries(manifest.inputs)) {
         const file = path.join(root, rel);
-        if (!fs.existsSync(file) || hashFile(file) !== hash) return false;
+        if (!fs.existsSync(file)) return false;
+        if (trustStat && input.stat !== undefined && input.stat === fileStatFingerprint(file)) continue;
+        if (hashFile(file) !== input.hash) return false;
+        if (trustStat) {
+            input.stat = fileStatFingerprint(file);
+            bundleManifestDirty = true;
+        }
     }
     return true;
+}
+
+function writeBundleManifest(manifest: BundleManifest): void {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const tmp = path.join(cacheDir, `.bundle-manifest-${process.pid}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(manifest));
+    fs.renameSync(tmp, bundleManifestPath());
 }
 
 async function main(): Promise<void> {
@@ -468,6 +613,7 @@ async function main(): Promise<void> {
             });
             logBundleOutputs(manifest.outputs);
             console.log("bundle: cached (inputs unchanged)");
+            if (bundleManifestDirty) writeBundleManifest(manifest);
             return;
         }
         const result = await buildBundleTo(outdir);
@@ -482,24 +628,36 @@ async function main(): Promise<void> {
         // mismatches on the next run and rebuilds (never serves
         // the stale output under the new hash).
         if (result.metafile) {
-            const inputs: Record<string, string> = {};
+            const inputs: Record<string, BundleManifestInput> = {};
+            const missingInputs: string[] = [];
             for (const input of Object.keys(result.metafile.inputs)) {
                 const abs = path.resolve(process.cwd(), input);
-                if (fs.existsSync(abs)) inputs[path.relative(root, abs)] = hashFile(abs);
+                // A metafile input that is not on disk must fail
+                // loud: silently dropping it would let the next
+                // run serve this bundle after that input changes.
+                if (!fs.existsSync(abs)) missingInputs.push(input);
+                else {
+                    inputs[path.relative(root, abs)] =
+                        process.platform === "win32"
+                            ? { hash: hashFile(abs) }
+                            : { hash: hashFile(abs), stat: fileStatFingerprint(abs) };
+                }
+            }
+            if (missingInputs.length > 0) {
+                throw new Error(
+                    `${missingInputs.length} bundle input(s) from the metafile not found on disk:\n  ` +
+                        missingInputs.join("\n  ")
+                );
             }
             const keyHasher = createHash("sha256");
             keyHasher.update(fingerprint);
-            for (const rel of Object.keys(inputs).sort()) keyHasher.update(`${rel}:${inputs[rel]}\n`);
+            for (const rel of Object.keys(inputs).sort()) keyHasher.update(`${rel}:${inputs[rel]?.hash}\n`);
             const key = keyHasher.digest("hex");
             await ensureCacheEntry(key, async (tmp) => {
                 fs.mkdirSync(tmp, { recursive: true });
                 for (const name of outputNames) fs.copyFileSync(path.join(outdir, name), path.join(tmp, name));
             });
-            const next: BundleManifest = { fingerprint, key, inputs, outputs: outputNames };
-            fs.mkdirSync(cacheDir, { recursive: true });
-            const manifestTmp = path.join(cacheDir, `.bundle-manifest-${process.pid}.tmp`);
-            fs.writeFileSync(manifestTmp, JSON.stringify(next));
-            fs.renameSync(manifestTmp, bundleManifestPath());
+            writeBundleManifest({ fingerprint, key, inputs, outputs: outputNames });
         }
     };
 
@@ -509,7 +667,7 @@ async function main(): Promise<void> {
         // browserify bundle relies on.
         const source = path.join(srcDir, "assets", "vendor", "encom-globe.js");
         await stageCached(
-            cacheKey("encom-globe", source, Bun.version),
+            cacheKey("encom-globe", source, `${Bun.version}:${buildViewSelfHash()}`),
             path.join(outdir, "assets", "vendor", "encom-globe.js"),
             async (tmp) => {
                 const tmpDir = `${tmp}.out`;
@@ -540,30 +698,40 @@ async function main(): Promise<void> {
                 });
             })
         );
-        const gridMinified = minifyJson(fs.readFileSync(path.join(srcDir, "assets", "misc", "grid.json"), "utf8"));
-        const gridDest = path.join(outdir, "assets", "misc", "grid.json");
-        fs.mkdirSync(path.dirname(gridDest), { recursive: true });
-        fs.writeFileSync(gridDest, gridMinified);
-        stagedBytes += Buffer.byteLength(gridMinified);
-        stagedFiles++;
+        // Minified JSON through the cache too: re-parsing the
+        // ~5MB of grid/file-icons JSON was warm-build floor.
+        const stageMinifiedJson = async (source: string, dest: string): Promise<void> => {
+            await stageCached(cacheKey("minify-json", source, buildViewSelfHash()), dest, async (tmp) => {
+                fs.writeFileSync(tmp, minifyJson(fs.readFileSync(source, "utf8")));
+            });
+        };
+        await stageMinifiedJson(
+            path.join(srcDir, "assets", "misc", "grid.json"),
+            path.join(outdir, "assets", "misc", "grid.json")
+        );
 
         // file-icons.json ships in the main copy, not the view: stage minified beside view staging
         // for electrobun's mainAssetCopyMap. Outside outdir — inside would duplicate it.
-        const iconsMinified = minifyJson(
-            fs.readFileSync(path.join(srcDir, "assets", "icons", "file-icons.json"), "utf8")
-        );
         const iconsDest = path.join(path.dirname(outdir), "main-assets", "icons", "file-icons.json");
-        fs.mkdirSync(path.dirname(iconsDest), { recursive: true });
-        fs.writeFileSync(iconsDest, iconsMinified);
-        console.log(`main-assets: icons/file-icons.json ${(Buffer.byteLength(iconsMinified) / 1024).toFixed(1)} KiB`);
+        const stagedBeforeIcons = stagedBytes;
+        const filesBeforeIcons = stagedFiles;
+        await stageMinifiedJson(path.join(srcDir, "assets", "icons", "file-icons.json"), iconsDest);
+        // Not part of the view staging totals logged below.
+        stagedBytes = stagedBeforeIcons;
+        stagedFiles = filesBeforeIcons;
+        console.log(`main-assets: icons/file-icons.json ${(fs.statSync(iconsDest).size / 1024).toFixed(1)} KiB`);
 
         await Promise.all(
             libCopies.map(async ([src, dest, found]) => {
                 const destPath = path.join(outdir, dest);
                 if (MINIFY_TRANSFORM.has(src)) {
-                    await stageCached(cacheKey("minify", found, Bun.version + src), destPath, async (tmp) => {
-                        fs.writeFileSync(tmp, minifyClassicScript(fs.readFileSync(found, "utf8")));
-                    });
+                    await stageCached(
+                        cacheKey("minify", found, `${Bun.version}:${buildViewSelfHash()}:${src}`),
+                        destPath,
+                        async (tmp) => {
+                            fs.writeFileSync(tmp, minifyClassicScript(fs.readFileSync(found, "utf8")));
+                        }
+                    );
                 } else {
                     await stageCached(cacheKey("copy", found, src), destPath, async (tmp) => {
                         await fs.promises.cp(found, tmp, { recursive: true });
@@ -575,6 +743,23 @@ async function main(): Promise<void> {
 
     await Promise.all([bundle(), globe(), copies()]);
     writeCacheKeyIndex();
+    // Prune orphaned cache entries (see pruneViewCache). The
+    // other mode's bundle manifest and the stat index keep the
+    // entries alternating dev/prod builds still reference.
+    const referenced = new Set(referencedCacheKeys);
+    for (const name of ["bundle-manifest.json", "bundle-manifest-dev.json"]) {
+        try {
+            const parsed = JSON.parse(fs.readFileSync(path.join(cacheDir, name), "utf8")) as { key?: unknown };
+            if (typeof parsed.key === "string") referenced.add(parsed.key);
+        } catch {
+            // No manifest for that mode yet: nothing to keep.
+        }
+    }
+    for (const entry of Object.values(readCacheKeyIndex())) {
+        if (entry && typeof entry.key === "string") referenced.add(entry.key);
+    }
+    const evicted = pruneViewCache(cacheDir, referenced);
+    if (evicted.length > 0) console.log(`view-cache: pruned ${evicted.length} unreferenced entr(ies)`);
     const html = indexHtml();
     fs.writeFileSync(path.join(outdir, "index.html"), html);
     stagedBytes += Buffer.byteLength(html);

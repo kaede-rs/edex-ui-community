@@ -63,7 +63,13 @@ async function waitForSize(ws, text, query, pattern, label) {
 
 test(
     "win32: powershell.exe PTY echo roundtrip, resize, kill",
-    { skip: process.platform !== "win32" ? "win32 only: real ConPTY + powershell.exe" : false },
+    {
+        skip: process.platform !== "win32" ? "win32 only: real ConPTY + powershell.exe" : false,
+        // Covers the three sequential 30s waits below (echo,
+        // resize, kill) plus shell startup: the runner default
+        // would kill the test inside the first wait.
+        timeout: 120000,
+    },
     async () => {
         const { server } = await makeServer("powershell.exe");
         try {
@@ -100,7 +106,10 @@ test(
 
 test(
     "darwin: zsh login PTY echo roundtrip, resize, kill",
-    { skip: process.platform !== "darwin" ? "darwin only: real PTY + /bin/zsh --login" : false },
+    {
+        skip: process.platform !== "darwin" ? "darwin only: real PTY + /bin/zsh --login" : false,
+        timeout: 120000,
+    },
     async () => {
         const { server } = await makeServer("/bin/zsh");
         try {

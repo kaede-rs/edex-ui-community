@@ -24,8 +24,8 @@
         "checksum": "bun tools/checksum-artifacts.js",
         "build:view": "bun tools/build-view.ts",
         "build:worker": "bun tools/build-worker.ts",
-        "build:bundles": "bun run build:view && bun run build:worker",
-        "build:bundles:dev": "bun run build:view -- --dev && bun run build:worker -- --dev",
+        "build:bundles": "bun tools/build-bundles.ts",
+        "build:bundles:dev": "bun tools/build-bundles.ts --dev",
         "build:dev": "bun run build:bundles:dev && hutch electrobun build --env=dev",
         "build:stable": "bun run build:bundles && hutch electrobun build --env=stable"
     },

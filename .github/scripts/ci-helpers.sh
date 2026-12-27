@@ -10,8 +10,11 @@
 # Extra packages (e.g. xvfb imagemagick for the smoke job) precede
 # the shared build/runtime set.
 install_linux_deps() {
-    sudo apt-get update
-    sudo apt-get install -y "$@" libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+    # apt mirrors flake transiently; one retry each instead of
+    # a red leg. A genuinely missing package fails both.
+    sudo apt-get update || { sleep 5; sudo apt-get update; }
+    sudo apt-get install -y "$@" libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+        || { sleep 5; sudo apt-get install -y "$@" libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev; }
 }
 
 # Git Bash on the windows-2025 runner has no unzip (verified in CI
@@ -45,6 +48,7 @@ first_executable() {
 # names never go through printf as a format), $4 = optional log
 # file to tee into.
 warn_fallback() {
+    FOUND_FALLBACK=1
     if [ -n "${4:-}" ]; then
         echo "::warning::$1$2$3" | tee -a "$4"
     else
@@ -53,11 +57,17 @@ warn_fallback() {
 }
 
 FOUND_CANDIDATE=""
+# 1 when the pick came from a fallback branch (warn_fallback).
+# Launch smoke only warns (booting the fallback still smokes
+# something); the arch verify fails on it, because arch-checking
+# an arbitrary exe proves nothing about the installer.
+FOUND_FALLBACK=0
 
 # Windows Setup exe under $1; $2/$3/$4 as in warn_fallback. Prefer
 # the Setup exe by name: the first .exe could be the bundled
 # bun.exe (same arch, vacuous arch check) or a helper.
 find_setup_exe() {
+    FOUND_FALLBACK=0
     FOUND_CANDIDATE="$(find "$1" -iname '*setup*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
     if [ -z "$FOUND_CANDIDATE" ]; then
         FOUND_CANDIDATE="$(find "$1" -iname '*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
@@ -74,6 +84,7 @@ find_setup_exe() {
 # $6 is "any" (the arch check only runs lipo on the pick, so a
 # non-executable file still verifies; launching needs the filter).
 find_app_binary() {
+    FOUND_FALLBACK=0
     if [ "${6:-}" = "any" ]; then
         FOUND_CANDIDATE="$(find "$1" -type f \( -name "$2" -o -iname '*edex*' -o -iname 'launcher' \) ! -iname '*helper*' ! -iname 'bun' | head -n 1)"
     else
@@ -97,6 +108,7 @@ find_app_binary() {
 # bundled bun(.exe) or a helper (booting those proves nothing).
 # Sets FOUND_CANDIDATE (empty when nothing qualifies).
 find_dev_launcher() {
+    FOUND_FALLBACK=0
     FOUND_CANDIDATE="$(find "$1" -type f \( -name launcher -o -name launcher.exe \) | head -n 1)"
     if [ -z "$FOUND_CANDIDATE" ]; then
         FOUND_CANDIDATE="$(first_executable "$1" -type f -path '*.app/Contents/MacOS/*' \( -iname '*edex*' -o -iname 'launcher*' \) ! -iname '*helper*' ! -iname 'bun')"

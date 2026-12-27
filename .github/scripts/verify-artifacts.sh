@@ -90,6 +90,12 @@ elif [ "$RUNNER_OS" = "Windows" ]; then
     fi
     find "$arch_tmp" -iname '*.exe' -type f
     find_setup_exe "$arch_tmp" "no *Setup*.exe in ${installers[0]}; arch-checking fallback exe " " (zip contents are inferred; exe list above)"
+    if [ "$FOUND_FALLBACK" = "1" ]; then
+        # Arch-checking an arbitrary fallback exe proves nothing
+        # about the installer: fail, do not warn-and-pass.
+        echo "::error::no *Setup*.exe in ${installers[0]}; refusing to arch-check fallback exe $FOUND_CANDIDATE (zip contents are inferred; exe list above)"
+        exit 1
+    fi
     arch_target="$FOUND_CANDIDATE"
 elif [ "$RUNNER_OS" = "macOS" ]; then
     mkdir -p "$arch_tmp/mnt"
@@ -99,6 +105,11 @@ elif [ "$RUNNER_OS" = "macOS" ]; then
         if [ -n "$app" ]; then
             find "$app/Contents/MacOS" -type f
             find_app_binary "$app/Contents/MacOS" "$(basename "$app" .app)" "no app-named/eDEX/launcher binary in $app/Contents/MacOS; arch-checking fallback " " (dmg contents are inferred; file list above)" "" any
+            if [ "$FOUND_FALLBACK" = "1" ]; then
+                echo "::error::no app-named/eDEX/launcher binary in $app/Contents/MacOS; refusing to arch-check fallback $FOUND_CANDIDATE (dmg contents are inferred; file list above)"
+                hdiutil detach "$arch_tmp/mnt" || true
+                exit 1
+            fi
             arch_target="$FOUND_CANDIDATE"
         fi
     else
@@ -145,19 +156,34 @@ if [ -n "$arch_report" ]; then
     echo "installer binary arch-checked: $arch_target"
     echo "installer arch report: $arch_report"
     # Judge only the description after `file`'s
-    # "path: " colon (lipo prints bare archs, no
-    # colon): a path component carrying the arch
-    # token itself would otherwise pass a
-    # wrong-arch binary.
-    arch_desc="${arch_report#*:}"
-    case "$arch_desc" in
-        *"$EXPECTED_ARCH"*) ;;
-        *)
-            echo "::error::installer binary arch does not contain expected $EXPECTED_ARCH: $arch_report"
-            [ "$RUNNER_OS" = "macOS" ] && hdiutil detach "$arch_tmp/mnt" || true
-            exit 1
-            ;;
-    esac
+    # "path: " separator (lipo prints bare archs, no
+    # separator): a path component carrying the arch
+    # token itself would otherwise pass a wrong-arch
+    # binary. Strip through ": ", not the first ":",
+    # so a Windows drive letter (C:\...: PE32) does
+    # not leave the rest of the path in the judged text.
+    arch_desc="${arch_report#*: }"
+    if [ "$RUNNER_OS" = "macOS" ]; then
+        # lipo prints a space-separated arch list; a universal
+        # binary passes only if the expected arch is a whole
+        # list entry, not a substring of another arch name.
+        case " $arch_desc " in
+            *" $EXPECTED_ARCH "*) ;;
+            *)
+                echo "::error::installer binary arch list does not contain expected $EXPECTED_ARCH: $arch_report"
+                hdiutil detach "$arch_tmp/mnt" || true
+                exit 1
+                ;;
+        esac
+    else
+        case "$arch_desc" in
+            *"$EXPECTED_ARCH"*) ;;
+            *)
+                echo "::error::installer binary arch does not contain expected $EXPECTED_ARCH: $arch_report"
+                exit 1
+                ;;
+        esac
+    fi
 fi
 if [ "$RUNNER_OS" = "macOS" ]; then
     hdiutil detach "$arch_tmp/mnt" || true
@@ -212,17 +238,29 @@ for bundled in "${bun_members[@]}" "${cef_members[@]}"; do
     fi
     echo "bundled binary arch-checked: $bundled"
     echo "bundled arch report: $bundled_report"
-    # Same path-colon rule as the installer:
+    # Same ": " separator rule as the installer:
     # judge only file's description (lipo prints
     # bare archs), so an arch token in the member
-    # path cannot pass a wrong-arch binary.
-    case "${bundled_report#*:}" in
-        *"$EXPECTED_ARCH"*) ;;
-        *)
-            echo "::error::bundled binary $bundled arch does not contain expected $EXPECTED_ARCH: $bundled_report"
-            exit 1
-            ;;
-    esac
+    # path cannot pass a wrong-arch binary; macOS
+    # arch lists are matched per whole entry.
+    bundled_desc="${bundled_report#*: }"
+    if [ "$RUNNER_OS" = "macOS" ]; then
+        case " $bundled_desc " in
+            *" $EXPECTED_ARCH "*) ;;
+            *)
+                echo "::error::bundled binary $bundled arch list does not contain expected $EXPECTED_ARCH: $bundled_report"
+                exit 1
+                ;;
+        esac
+    else
+        case "$bundled_desc" in
+            *"$EXPECTED_ARCH"*) ;;
+            *)
+                echo "::error::bundled binary $bundled arch does not contain expected $EXPECTED_ARCH: $bundled_report"
+                exit 1
+                ;;
+        esac
+    fi
 done
 rm -rf "$payload_tmp"
 # SHA256SUMS via the same tool local builds use,
@@ -248,5 +286,19 @@ if [ "$summed" != "$expected_summed" ]; then
     echo "::error::SHA256SUMS covers a different file set than the upload"
     echo "summed: $(echo "$summed" | tr '\n' ' ')"
     echo "expected: $(echo "$expected_summed" | tr '\n' ' ')"
+    exit 1
+fi
+# Hash values, not just the name set: recompute every sum.
+# A checksum tool bug (or a stub) writing well-formed lines
+# with wrong hashes must fail here, not ship sums that fail
+# every downloader's check. No sha256 tool = fail-closed.
+if command -v sha256sum > /dev/null 2>&1; then
+    (cd artifacts && sha256sum --check SHA256SUMS)
+elif command -v shasum > /dev/null 2>&1; then
+    (cd artifacts && shasum -a 256 --check SHA256SUMS)
+else
+    echo "::error::neither sha256sum nor shasum found on this runner; SHA256SUMS values cannot be verified (fail-closed)"
+    echo "runner diagnostics: RUNNER_OS=$RUNNER_OS RUNNER_ARCH=${RUNNER_ARCH:-<unset>} uname=$(uname -a 2>/dev/null || echo unknown)"
+    echo "PATH=$PATH"
     exit 1
 fi

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { SysinfoService } from "../../src/main/sysinfo.ts";
 import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue } from "../../src/lib/siPollSchedule.ts";
 import { installFakeTimers } from "./fakeTimers.mjs";
+import { DEFAULT_WAIT_TIMEOUT_MS } from "./waitFor.mjs";
 
 // SysinfoService: cache/dedupe, processes views, poller diff-push, schema boundary. Worker dispatch is
 // replaced via the execute seam; one smoke test uses the real worker + systeminformation if installed.
@@ -204,7 +205,7 @@ test("schedule/diff helpers: iface gating and structural diff", () => {
     assert.equal(diffPushValue(undefined, { a: 1 }).changed, true);
 });
 
-test("real worker smoke: call('cpu') via Bun Worker", async (t) => {
+test("real worker smoke: call('cpu') via Bun Worker", { timeout: 30000 }, async (t) => {
     try {
         // Resolve as src/main/sysinfo.ts would (src/node_modules or
         // root node_modules, wherever the bundle puts the dep).
@@ -217,7 +218,7 @@ test("real worker smoke: call('cpu') via Bun Worker", async (t) => {
     try {
         const cpu = await Promise.race([
             svc.call("cpu"),
-            new Promise((_, reject) => setTimeout(() => reject(new Error("smoke timeout")), 10000)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("smoke timeout")), DEFAULT_WAIT_TIMEOUT_MS)),
         ]);
         assert.equal(typeof cpu.brand, "string");
         assert.ok(cpu.cores >= 1);

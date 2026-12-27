@@ -38,9 +38,11 @@ const entries = [
 ];
 
 fs.mkdirSync(outDir, { recursive: true });
+// Render everything before writing anything: a sharp failure
+// mid-set must not leave a half-new iconset on disk.
 /** @type {Map<number, Buffer>} */
 const rendered = new Map();
-for (const [name, size] of entries) {
+for (const [, size] of entries) {
     if (!rendered.has(size)) {
         // logo.svg is 459mm square, so the default density
         // rasterizes far past sharp's pixel limit; render at a
@@ -50,8 +52,24 @@ for (const [name, size] of entries) {
             await sharp(source, { density: 300, limitInputPixels: false }).resize(size, size).png().toBuffer()
         );
     }
+}
+for (const [name, size] of entries) {
     const png = rendered.get(size);
     if (!png) throw new Error(`icon size ${size} was not rendered`);
-    fs.writeFileSync(path.join(outDir, name), png);
+    // Atomic per file: write beside the target, rename over it,
+    // so an interrupted run never leaves a truncated PNG.
+    const dest = path.join(outDir, name);
+    const tmp = path.join(outDir, `.${name}.${process.pid}.tmp`);
+    fs.writeFileSync(tmp, png);
+    fs.renameSync(tmp, dest);
     console.log(`${name} (${size}x${size})`);
+}
+// Stale cleanup: the iconset is generated whole, so a file the
+// current entry list does not name (renamed/removed size, old
+// temp) is residue Electrobun would ship; remove and log it.
+const expected = new Set(entries.map(([name]) => name));
+for (const name of fs.readdirSync(outDir).sort()) {
+    if (expected.has(name)) continue;
+    fs.rmSync(path.join(outDir, name), { recursive: true, force: true });
+    console.log(`removed stale ${name}`);
 }

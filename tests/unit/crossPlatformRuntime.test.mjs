@@ -309,7 +309,9 @@ test("prune-cef-duplicates: linux bundles only, win/mac untouched", async () => 
             fs.writeFileSync(path.join(bin, "cef", "resources.pak"), "12345");
         }
         const script = fileURLToPath(new URL("../../tools/prune-cef-duplicates.ts", import.meta.url));
-        execFileSync(process.execPath, [script], { cwd: base, stdio: "pipe" });
+        // Base resolves from the script location, not cwd;
+        // argv[2] overrides it for the fixture.
+        execFileSync(process.execPath, [script, path.join(base, "build-output")], { stdio: "pipe" });
         const cefPak = (env) => path.join(base, "build-output", env, "App", "bin", "cef", "resources.pak");
         assert.equal(fs.existsSync(cefPak("stable-linux-x64")), false, "linux duplicate pruned");
         assert.equal(fs.existsSync(cefPak("stable-win32-x64")), true, "win duplicate kept");

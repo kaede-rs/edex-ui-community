@@ -1,7 +1,9 @@
 name: Set up Bun + dependencies
 description: >-
     Install the pinned Bun (.bun-version is the single source;
-    setup-bun reads it), restore/save the Bun install cache, and
+    setup-bun reads it; the installed binary's sha256 is
+    verified against .github/bun-binary-sha256.txt where
+    pinned), restore/save the Bun install cache, and
     optionally run bun install --frozen-lockfile. Caller checks
     out first. Only the build matrix saves the cache (one leg per
     OS/arch, so saves never race on the same key), and only on
@@ -22,12 +24,19 @@ runs:
         - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
           with:
               bun-version-file: .bun-version
+        # setup-bun fetches the release over the network; pin
+        # the installed binary's sha256 where recorded
+        # (.github/bun-binary-sha256.txt) so a swapped download
+        # fails instead of running.
+        - name: Verify Bun version + binary hash pin
+          shell: bash
+          run: bash .github/scripts/verify-bun-binary.sh
         - name: Cache Bun install cache
           if: inputs.cache-mode == 'save' && github.ref == 'refs/heads/main'
           uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
           with:
               path: ~/.bun/install/cache
-              key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock', '.bun-version') }}
+              key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-bun-${{ hashFiles('bun.lock', '.bun-version') }}
               restore-keys: |
                   ${{ runner.os }}-${{ runner.arch }}-bun-
         - name: Restore Bun install cache
@@ -35,9 +44,18 @@ runs:
           uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
           with:
               path: ~/.bun/install/cache
-              key: ${{ runner.os }}-${{ runner.arch }}-bun-${{ hashFiles('bun.lock', '.bun-version') }}
+              key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-bun-${{ hashFiles('bun.lock', '.bun-version') }}
               restore-keys: |
                   ${{ runner.os }}-${{ runner.arch }}-bun-
         - if: inputs.install == 'true'
           shell: bash
-          run: bun install --frozen-lockfile
+          # Registry fetch: retry transient network failures
+          # instead of reddening the leg; a real lockfile error
+          # fails all three attempts identically.
+          run: |
+              for attempt in 1 2 3; do
+                  bun install --frozen-lockfile && exit 0
+                  echo "bun install attempt $attempt failed; retrying"
+                  sleep $((attempt * 5))
+              done
+              exit 1

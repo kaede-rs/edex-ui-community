@@ -115,6 +115,14 @@ one the sums were written for — the sums are unsigned, so anyone
 who could replace the artifact could replace `SHA256SUMS` with
 it. They detect corruption, not authorship.
 
+CI builds (not fork pull requests) also carry a GitHub build
+provenance attestation for the installer and `stable-*` files,
+which does bind them to this repository's workflow run:
+
+```sh
+gh attestation verify <installer-file> --repo kaede-rs/edex-ui-community
+```
+
 ## Residual renderer risks (accepted, not bugs)
 
 The renderer is shell-equivalent by design: it drives a real

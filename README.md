@@ -284,9 +284,10 @@ Note: you can only build targets for the host OS you are using
 only). CI is set up to build each platform on its own runner;
 see `.github/workflows/ci.yml`.
 
-After the [setup above](CONTRIBUTING.md#quick-setup-linux-first),
-`bun run build:stable` bundles the view and worker, then runs
-`hutch electrobun build --env=stable` for the host OS/arch.
+The build steps themselves are documented once, in
+[CONTRIBUTING.md](CONTRIBUTING.md#quick-setup-linux-first)
+(`bun run build:stable` for the host OS/arch); what follows is
+only where the output lands.
 
 On Linux x64 that produces
 `artifacts/linux-x64-eDEX-UICommunity-Setup.tar.gz`
@@ -298,8 +299,7 @@ corresponding installer in `artifacts/`
 (`linux-arm64-…-Setup.tar.gz`, `win-x64-…-Setup.zip`,
 `macos-arm64-….dmg`) and its `stable-<os>-<arch>-*` update
 files.
-There is no AppImage anymore. `bun run build:dev` is the same
-pipeline with `--env=dev` and no installer.
+There is no AppImage anymore.
 
 #### Getting the bleeding edge
 

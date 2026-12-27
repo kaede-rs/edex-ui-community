@@ -4,7 +4,11 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const artifactsDir = path.join(import.meta.dirname, "..", "artifacts");
+// Optional argv[2] overrides the artifacts dir (tests run it
+// against a tmp fixture; CI/local use the repo artifacts/).
+const artifactsDir = process.argv[2]
+    ? path.resolve(process.argv[2])
+    : path.join(import.meta.dirname, "..", "artifacts");
 /** @type {Set<string>} */
 const artifacts = new Set();
 for await (const name of new Bun.Glob("*.{dmg,zip,tar.gz}").scan({ cwd: artifactsDir })) {

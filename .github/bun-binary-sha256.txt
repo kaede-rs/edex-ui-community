@@ -1,0 +1,11 @@
+# SHA256 of the installed `bun` binary per runner platform,
+# verified by .github/scripts/verify-bun-binary.sh after
+# oven-sh/setup-bun runs. Bump together with .bun-version:
+# take each hash from the oven-sh/bun release for that version
+# (extract the platform zip named in the release SHASUMS256.txt
+# after checking the zip against it, then hash the bun binary
+# inside). A platform with no line here warns in CI and prints
+# the actual hash; it is not silently trusted.
+# linux-x64: bun 1.5.0 (release commit 9749a871a), binary from
+# the bun-linux-x64 release zip.
+linux-x64 323303f7f3d43ff465f76d452a6a3a4a95c1493f76a4441b3f819f9a4e197f63

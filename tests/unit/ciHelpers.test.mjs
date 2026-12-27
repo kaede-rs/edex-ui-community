@@ -157,7 +157,10 @@ test("verify-artifacts.sh: exact set + arch passes; prefix/arch/extra-stable/SHA
             "#!/bin/sh",
             "cd artifacts || exit 1",
             'if [ "$EDEX_STUB_SUMS" = wrong ]; then printf "deadbeef  only-this.txt\\n" > SHA256SUMS; exit 0; fi',
-            'for f in *-Setup.tar.gz stable-*; do printf "deadbeef  %s\\n" "$f"; done > SHA256SUMS',
+            // Hash values are verified now (fail-closed), so the
+            // stub writes real sums like the checksum tool does.
+            "if command -v sha256sum > /dev/null 2>&1; then sha256sum *-Setup.tar.gz stable-* > SHA256SUMS;",
+            "else shasum -a 256 *-Setup.tar.gz stable-* > SHA256SUMS; fi",
             "",
         ].join("\n")
     );
@@ -310,7 +313,7 @@ test("CI config pins: installer hashes in hutch cache key, main-only save, paylo
     assert.match(verify, /::error::expected exactly 3 stable-\* files/);
     assert.match(verify, /::error::SHA256SUMS covers a different file set than the upload/);
     // Arch is judged after `file`'s path colon, never on the path.
-    assert.match(verify, /arch_desc="\$\{arch_report#\*:\}"/);
+    assert.match(verify, /arch_desc="\$\{arch_report#\*: \}"/);
     // SHA256SUMS names are read whole (spaced names survive):
     // never awk's second field, which truncates at the first space.
     assert.doesNotMatch(verify, /awk '\{print \$2\}'/);

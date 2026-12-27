@@ -8,7 +8,13 @@
 export interface LintStep {
     name: string;
     argv: string[];
+    // Per-step cap: a hung step (svelte-check on a wedged
+    // incremental cache) must fail named, not eat the whole CI
+    // job timeout with the other steps' results lost.
+    timeoutMs?: number;
 }
+
+export const LINT_STEP_TIMEOUT_MS = 10 * 60 * 1000;
 
 export function lintSteps(bun: string): LintStep[] {
     return [
@@ -36,10 +42,24 @@ export async function runLintSteps(
         steps.map(async (step) => {
             const chunks: Uint8Array[] = [];
             let exitCode: number;
+            const timeoutMs = step.timeoutMs ?? LINT_STEP_TIMEOUT_MS;
+            let timedOut = false;
             try {
                 const proc = Bun.spawn(step.argv, { stdout: "pipe", stderr: "pipe" });
-                await Promise.all([collect(proc.stdout, chunks), collect(proc.stderr, chunks)]);
-                exitCode = await proc.exited;
+                const timer = setTimeout(() => {
+                    timedOut = true;
+                    proc.kill();
+                }, timeoutMs);
+                try {
+                    await Promise.all([collect(proc.stdout, chunks), collect(proc.stderr, chunks)]);
+                    exitCode = await proc.exited;
+                } finally {
+                    clearTimeout(timer);
+                }
+                if (timedOut) {
+                    chunks.push(new TextEncoder().encode(`timed out after ${timeoutMs}ms; killed\n`));
+                    exitCode = 1;
+                }
             } catch (err) {
                 chunks.push(new TextEncoder().encode(`${String(err)}\n`));
                 exitCode = 1;

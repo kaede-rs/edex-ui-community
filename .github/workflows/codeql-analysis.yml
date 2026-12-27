@@ -27,6 +27,12 @@ jobs:
               with:
                   persist-credentials: false
 
+            # Limitation: CodeQL's javascript extractor does not
+            # parse .svelte single-file components, so renderer
+            # component code is not covered here; it is gated by
+            # svelte-check + lint + unit tests in ci.yml instead.
+            # Plain .ts/.js (main, lib, tools, renderer modules)
+            # is what this analysis actually sees.
             - name: Initialize CodeQL
               uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
               with:

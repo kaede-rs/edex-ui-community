@@ -87,6 +87,13 @@ jobs:
         runs-on: ${{ matrix.os }}
         timeout-minutes: 45
         needs: [lint, test-unit, audit]
+        # Scoped to this job only: provenance attestation needs
+        # OIDC + attestations write; every other job keeps the
+        # workflow-level contents: read.
+        permissions:
+            contents: read
+            id-token: write
+            attestations: write
         strategy:
             # One platform failing must not cancel the others:
             # each leg is diagnosed independently.
@@ -187,6 +194,19 @@ jobs:
                   bash .github/scripts/verify-artifacts.sh
                   '${{ matrix.installer }}' '${{ matrix.prefix }}'
                   '${{ matrix.update }}' '${{ matrix.arch }}'
+            # SLSA build provenance for the exact files uploaded
+            # below (installer + stable-*), so a downloader can
+            # `gh attestation verify` them against this workflow
+            # run; SHA256SUMS alone only detects corruption.
+            # Fork PRs get reduced permissions and cannot attest,
+            # so they skip instead of reddening the leg.
+            - name: Attest build provenance
+              if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+              uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+              with:
+                  subject-path: |
+                      ${{ matrix.installer }}
+                      artifacts/stable-*
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: ${{ matrix.artifact }}
@@ -204,7 +224,10 @@ jobs:
 
     # Launch smoke: boots the dev build and the stable installer
     # on every leg (frontend connect + launcher alive + no
-    # renderer errors; .github/scripts/launch-smoke.sh). Linux
+    # renderer errors; .github/scripts/launch-smoke.sh). The
+    # stable installer smoked is the build job's uploaded
+    # artifact for this leg, downloaded below — never a rebuild,
+    # so what passes is what ships. Linux
     # under Xvfb; Windows/macOS runners have a desktop session.
     # Linux x64 is a PR gate (its layout is real-machine
     # verified); the other
@@ -224,9 +247,16 @@ jobs:
         name: Launch smoke ${{ matrix.label }}
         runs-on: ${{ matrix.os }}
         timeout-minutes: 45
-        # Same prerequisites as build, but parallel with it so
-        # one leg's build failure hides no smoke results.
-        needs: [lint, test-unit, audit]
+        # Needs the build job: the stable smoke runs its
+        # uploaded artifact. (Matrix needs are whole-job, so a
+        # failing build leg skips the smokes; the build failure
+        # is the diagnosable red either way.)
+        needs: [build]
+        # actions: read is for `gh run download` of the build
+        # artifact; nothing here writes.
+        permissions:
+            contents: read
+            actions: read
         # Only Linux x64 gates (see job comment); other legs
         # report without blocking until promoted per leg.
         continue-on-error: ${{ matrix.slug != 'linux-x64' }}
@@ -237,15 +267,19 @@ jobs:
                     - os: ubuntu-24.04
                       label: Linux x64
                       slug: linux-x64
+                      artifact: Linux-installer
                     - os: ubuntu-24.04-arm
                       label: Linux arm64
                       slug: linux-arm64
+                      artifact: Linux-arm64-installer
                     - os: windows-2025
                       label: Windows x64
                       slug: windows-x64
+                      artifact: Windows-x64-installer
                     - os: macos-26
                       label: macOS arm64
                       slug: macos-arm64
+                      artifact: macOS-arm64-installer
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -284,11 +318,25 @@ jobs:
                       exit 1
                   fi
                   bash .github/scripts/launch-smoke.sh launch.log "$LAUNCHER" launch-smoke.png
-            # Stable installer smoke. !cancelled() so a failed
-            # dev smoke does not mask the stable result (both
-            # outcomes count toward green, see job comment).
-            - run: bun run build:stable
+            # The shipped stable artifact from the build job
+            # (this leg's installer + stable-* + SHA256SUMS),
+            # downloaded instead of rebuilt. !cancelled() so a
+            # failed dev smoke does not mask the stable result
+            # (both outcomes count toward green, see job
+            # comment). gh is preinstalled on every runner image
+            # here; retry transient network failures.
+            - name: Download shipped stable artifact from build job
               if: ${{ !cancelled() }}
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  for attempt in 1 2 3; do
+                      gh run download "${{ github.run_id }}" --name "${{ matrix.artifact }}" --dir shipped-artifact && exit 0
+                      echo "gh run download attempt $attempt failed; retrying"
+                      sleep $((attempt * 5))
+                  done
+                  exit 1
             # Stable installer smoke via the script's installer
             # mode: the self-extractor installs and auto-launches,
             # so the script stops that instance and judges a fresh
@@ -307,16 +355,16 @@ jobs:
               run: |
                   . .github/scripts/ci-helpers.sh
                   : > launch-stable.log
-                  ls -la artifacts/ >> launch-stable.log 2>&1 || true
+                  ls -la shipped-artifact/ >> launch-stable.log 2>&1 || true
                   shopt -s nullglob
                   case "$RUNNER_OS" in
-                      Linux) installers=( artifacts/*-Setup.tar.gz ) ;;
-                      Windows) installers=( artifacts/*-Setup.zip ) ;;
-                      macOS) installers=( artifacts/*.dmg ) ;;
+                      Linux) installers=( shipped-artifact/*-Setup.tar.gz ) ;;
+                      Windows) installers=( shipped-artifact/*-Setup.zip ) ;;
+                      macOS) installers=( shipped-artifact/*.dmg ) ;;
                       *) installers=() ;;
                   esac
                   if [ "${#installers[@]}" -ne 1 ]; then
-                      echo "::error::expected exactly 1 stable installer in artifacts/, found ${#installers[@]}: ${installers[*]:-<none>}"
+                      echo "::error::expected exactly 1 stable installer in shipped-artifact/, found ${#installers[@]}: ${installers[*]:-<none>}"
                       cat launch-stable.log
                       exit 1
                   fi

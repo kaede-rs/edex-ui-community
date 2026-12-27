@@ -71,6 +71,13 @@ function copyMap(entries: Array<[string, string]>, optional = false): Record<str
             }
         } else if (stat.isFile()) {
             map[src] = dest;
+        } else if (!optional) {
+            // Required map, non-file/non-dir entry (fifo, socket,
+            // device): shipping without it is a silent hole in
+            // the app, so fail the config load naming it.
+            throw new Error(`electrobun.config: required copy source ${src} is not a file or directory`);
+        } else {
+            warnSkip(src, new Error("not a file or directory"));
         }
     };
     for (const [src, dest] of entries) add(src, dest);
@@ -78,8 +85,38 @@ function copyMap(entries: Array<[string, string]>, optional = false): Record<str
 }
 
 // The view is pre-built by our own Bun.build (Svelte plugin) into
-// build/view; Electrobun only copies it.
+// build/view; Electrobun only copies it. Absent staging is the
+// genuinely-optional case (config merely loaded, e.g. devkit
+// sync before any build) and stays silent; staging that exists
+// but is empty or missing its entry files is a broken build
+// (interrupted build:view, wiped staging) and must fail here
+// loud instead of packaging an app whose window never loads.
+function assertStagingComplete(relDir: string, requiredFiles: string[], remedy: string): void {
+    const dir = path.join(import.meta.dir, relDir);
+    let stat: fs.Stats;
+    try {
+        stat = fs.statSync(dir);
+    } catch {
+        return; // Absent: optional, see above.
+    }
+    if (!stat.isDirectory()) {
+        throw new Error(`electrobun.config: ${relDir} exists but is not a directory; ${remedy}`);
+    }
+    for (const file of requiredFiles) {
+        let fileStat: fs.Stats | null;
+        try {
+            fileStat = fs.statSync(path.join(dir, file));
+        } catch {
+            fileStat = null;
+        }
+        if (!fileStat?.isFile() || fileStat.size === 0) {
+            throw new Error(`electrobun.config: ${relDir} is present but ${file} is missing or empty; ${remedy}`);
+        }
+    }
+}
+
 function viewCopyMap(): Record<string, string> {
+    assertStagingComplete("build/view", ["index.html", "main.js"], "run `bun run build:view` first");
     return copyMap([["build/view", "views/mainview"]], true);
 }
 
@@ -113,12 +150,27 @@ function mainAssetCopyMap(): Record<string, string> {
             return -1;
         }
     };
+    if (mtimeMs(stagedIcons) < 0 && mtimeMs(sourceIcons) < 0) {
+        throw new Error(
+            "electrobun.config: neither build/main-assets/icons/file-icons.json nor " +
+                "src/assets/icons/file-icons.json exists; file icons cannot ship"
+        );
+    }
     map[
         mtimeMs(stagedIcons) >= mtimeMs(sourceIcons) && mtimeMs(stagedIcons) >= 0
             ? "build/main-assets/icons/file-icons.json"
             : "src/assets/icons/file-icons.json"
     ] = "assets/icons/file-icons.json";
     return map;
+}
+
+// Pre-bundled sysinfo worker (tools/build-worker.ts) beside the
+// main bundle. Same staging rule as the view: absent build/worker
+// is config-load-before-build; present without siWorker.js is a
+// broken build and fails loud.
+function workerCopyMap(): Record<string, string> {
+    assertStagingComplete("build/worker", ["siWorker.js"], "run `bun run build:worker` first");
+    return { "build/worker/siWorker.js": "bun/siWorker.js" };
 }
 
 // The Electron build forced these Chromium switches for GPU
@@ -189,9 +241,7 @@ export default {
         copy: {
             ...viewCopyMap(),
             ...mainAssetCopyMap(),
-            // Pre-bundled sysinfo worker (tools/build-worker.ts)
-            // beside the main bundle.
-            "build/worker/siWorker.js": "bun/siWorker.js",
+            ...workerCopyMap(),
             ...systeminformationCopyMap(),
         },
         // CEF everywhere: the UI was built and pixel-tuned on
