@@ -15,11 +15,11 @@ import Conninfo from "./components/Conninfo.svelte";
 import type { TerminalClientHandle } from "./components/TerminalClient.svelte";
 // SettingsEditor is dynamic-imported at first use (modal-only
 // surface; parse cost stays out of the boot bundle). The chunk
-// load overlaps the option-list IPC at the use site.
+// load overlaps the option-list bridge calls at the use site.
 
 // Panel CSS loads lazily parallel with intro/fonts; order is
 // cascade contract. boot() starts it; initUI/initKeyboard await.
-export const PANEL_CSS = [
+const PANEL_CSS = [
     "assets/css/media_player.css",
     "assets/css/filesystem.css",
     "assets/css/keyboard.css",
@@ -81,7 +81,7 @@ publish("writeSettingsFile", async () => (await import("./components/SettingsEdi
 
 // Shared exclusive-modal guard (Settings / ShortcutsHelp /
 // FuzzyFinder): each opener's own flag/DOM check only excluded
-// itself, so e.g. FuzzyFinder could open during the Settings IPC
+// itself, so e.g. FuzzyFinder could open during the Settings
 // wait and stack two modals (double detach, focus fights). The
 // claim is taken synchronously before any await and held until
 // the modal closes (or opening fails); only the holder releases.
@@ -99,7 +99,7 @@ export function releaseExclusiveModal(owner: object | null | undefined): void {
 }
 
 // Synchronous open guard: #settingsEditor only appears after the
-// option-list IPC and chunk load, so the element check alone let
+// option-list bridge calls and chunk load, so the element check alone let
 // a double-press stack two modals (and detach twice). The flag is
 // set before the first await and cleared on modal close/failure.
 let settingsOpen = false;
@@ -125,7 +125,7 @@ async function openSettingsReal(): Promise<void> {
 }
 
 async function openSettingsModal(claim: object): Promise<void> {
-    // Editor chunk loads in parallel with the option-list IPC.
+    // Editor chunk loads in parallel with the option-list bridge calls.
     const editorChunk = import("./components/SettingsEditor.svelte");
     // Option lists exclude the current value; the component
     // renders it as first option.
@@ -212,24 +212,27 @@ export function initPanels(): void {
     publish("mods", {} as Mods);
     window.edexState.mods = window.mods;
 
-    // flushSync mounts: panel DOM must exist synchronously for
-    // the fade query below, as with the class constructors.
+    // flushSync mounts: panel DOM must exist synchronously
+    // for the fade query below. Casts: mount's return is the
+    // component exports, untyped outside svelte-check.
     // Left column, fixed construction order.
     const leftCol = document.getElementById("mod_column_left") as HTMLElement;
     const rightCol = document.getElementById("mod_column_right") as HTMLElement;
-    window.mods.clock = flushSync(() => mount(Clock, { target: leftCol }));
-    window.mods.sysinfo = flushSync(() => mount(Sysinfo, { target: leftCol }));
-    window.mods.hardwareInspector = flushSync(() => mount(HardwareInspector, { target: leftCol }));
-    window.mods.cpuinfo = flushSync(() => mount(Cpuinfo, { target: leftCol }));
-    window.mods.ramwatcher = flushSync(() => mount(RamWatcher, { target: leftCol }));
-    window.mods.toplist = flushSync(() => mount(Toplist, { target: leftCol }));
+    window.mods.clock = flushSync(() => mount(Clock, { target: leftCol })) as Mods["clock"];
+    window.mods.sysinfo = flushSync(() => mount(Sysinfo, { target: leftCol })) as Mods["sysinfo"];
+    window.mods.hardwareInspector = flushSync(() =>
+        mount(HardwareInspector, { target: leftCol })
+    ) as Mods["hardwareInspector"];
+    window.mods.cpuinfo = flushSync(() => mount(Cpuinfo, { target: leftCol })) as Mods["cpuinfo"];
+    window.mods.ramwatcher = flushSync(() => mount(RamWatcher, { target: leftCol })) as Mods["ramwatcher"];
+    window.mods.toplist = flushSync(() => mount(Toplist, { target: leftCol })) as Mods["toplist"];
 
-    // Netstat/LocationGlobe publish their compat object into window.mods from onMount (flushSync
+    // Netstat/LocationGlobe publish their live-getter object into window.mods from onMount (flushSync
     // runs it before mount() returns); assigning mount's return would overwrite it with component
     // exports (no offline/iface/_animate), so returns are deliberately discarded.
     flushSync(() => mount(Netstat, { target: rightCol }));
     flushSync(() => mount(LocationGlobe, { target: rightCol }));
-    window.mods.conninfo = flushSync(() => mount(Conninfo, { target: rightCol }));
+    window.mods.conninfo = flushSync(() => mount(Conninfo, { target: rightCol })) as Mods["conninfo"];
 
     document.querySelectorAll(".mod_column").forEach((e) => {
         e.setAttribute("class", "mod_column activated");

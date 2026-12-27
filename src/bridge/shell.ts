@@ -7,7 +7,7 @@ import { openPathVerdict } from "../lib/openPathPolicy.js";
 import { registerInvoke } from "../main/rpcRegistry.js";
 import type { BootContext } from "../main/bootContext.js";
 
-// Only http(s) reaches shell.openExternal — arbitrary schemes (file:, ms-*, app handlers) are
+// Only http(s) reaches the OS opener — arbitrary schemes (file:, ms-*, app handlers) are
 // an execution vector from renderer content.
 function requireHttpUrl(urlString: unknown, reject: BootContext["reject"]): string {
     if (typeof urlString !== "string" || urlString.length > 4096) {
@@ -61,7 +61,11 @@ export function registerShellBridge(ctx: BootContext): void {
             );
             if (!confirmation.allowed) reject(confirmRefusalMessage("openExternal", confirmation));
         }
-        if (!ctx.openExternal(url)) {
+        const opened = ctx.openExternal(url);
+        if (opened === "cooldown") {
+            reject("openExternal rate-limited: wait a moment and try again");
+        }
+        if (!opened) {
             reject("openExternal failed");
         }
         return true;

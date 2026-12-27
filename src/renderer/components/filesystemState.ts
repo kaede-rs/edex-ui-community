@@ -46,7 +46,7 @@ type FsRow = {
 
 // Reused across listings: constructing Intl objects per entry
 // (date) / per comparison (name sort) dominated large dirs.
-// Defaults match the old toLocaleString()/localeCompare() calls.
+// Default locale, matching toLocaleString()/localeCompare().
 const NAME_COLLATOR = new Intl.Collator();
 const DATE_FORMAT = new Intl.DateTimeFormat();
 
@@ -195,7 +195,7 @@ export class FilesystemState {
     private _unsubscribeFsChanged: (() => void) | null = null;
 
     // refs: Filesystem.svelte elements. deferred=true mounts the skeleton early (buildShell) but
-    // postpones watcher/1s tick/followTab/initial listing until start() at the old construction point.
+    // postpones watcher/1s tick/followTab/initial listing until start().
     attach(
         refs: {
             container: HTMLElement;
@@ -283,7 +283,7 @@ export class FilesystemState {
         // keyboard/terminal work instead of delaying startup;
         // render() awaits the same cached loads. An empty
         // matchIcons still loads the matcher in main. Failure is
-        // swallowed here: render() retries exactly as before.
+        // swallowed here; render() retries.
         // (Skip after attach needs no path: the intro already
         // outlasted the warm-up by then.)
         if (
@@ -398,9 +398,9 @@ export class FilesystemState {
         this._renderedList = [];
         this._pendingReveal = false;
         this.filesContainer.setAttribute("class", "");
-        // Old layout: full-width error block (h2 padding-top:12vh), no space bar. In the grid container
-        // it would clip into one 8.5vh cell, so container goes block and the h2 un-clips inline (CSS
-        // untouched), shifted back by the container's top:1.5vh/left:0.35vw to the old centred spot
+        // Full-width error block (h2 padding-top:12vh), no space bar. In the grid container it would
+        // clip into one 8.5vh cell, so container goes block and the h2 un-clips inline (CSS
+        // untouched), shifted back by the container's top:1.5vh/left:0.35vw to the centred spot
         // (width:auto = 43vw section width); cursor/row blink cancelled inline too. Recovery drops the
         // h2 and _clearFailedState undoes the rest.
         this.filesContainer.style.display = "block";
@@ -441,8 +441,8 @@ export class FilesystemState {
         window.edex.fs.watchDir(dir);
     }
 
-    // Click dispatch (render sets data-fs-action; Ctrl/Shift prefix behaviour from the old onclick
-    // strings lives here). showDisks/up have no prefix, exactly as before.
+    // Click dispatch: render sets data-fs-action; Ctrl/Shift
+    // prefix behaviour lives here, showDisks/up have none.
     private async _handleFsClick(blockIndex: number, action: string | undefined): Promise<void> {
         const entry = this._renderedList[blockIndex];
         if (!entry) return;
@@ -605,8 +605,8 @@ export class FilesystemState {
                 if (readToken !== this._readToken) return false;
                 this.setFailedState();
                 if (this._noTracking === true && this.dirpath) {
-                    // #262: retry once the detached cwd may be back;
-                    // readFS no longer refuses while failed.
+                    // #262: retry once the detached cwd may be
+                    // back; readFS runs while failed.
                     // Tracked so recovery cancels it (above).
                     if (this._detachedRetryTimer) clearTimeout(this._detachedRetryTimer);
                     this._detachedRetryTimer = setTimeout(() => {
@@ -647,8 +647,8 @@ export class FilesystemState {
 
                     const kind = entry.kind ?? 0;
                     if (kind & FS_ENTRY_KIND.lstatFailed) {
-                        // lstat failed (EPERM/EBUSY, ...): hidden system
-                        // entry, exactly as the old fstat-undefined path.
+                        // lstat failed (EPERM/EBUSY, ...): hidden
+                        // system entry.
                         e.type = "system";
                         e.hidden = true;
                     } else {
@@ -707,9 +707,9 @@ export class FilesystemState {
             }
 
             this.dirpath = tcwd;
-            // Fire-and-forget as before (reveal animation must not
-            // hold _reading), but a render failure is logged, not
-            // an unhandled rejection.
+            // Fire-and-forget (reveal animation must not hold
+            // _reading); a render failure is logged, not an
+            // unhandled rejection.
             this.render(this.cwd).catch((err: unknown) => console.warn(err));
         } finally {
             this._reading = false;
@@ -825,8 +825,8 @@ export class FilesystemState {
         }
         await this._ensureIcons();
         // One round-trip for all icon matches (main owns the matcher), skipped when names unchanged.
-        // Cache key is the previous name array (length, then element compare, early exit): the old
-        // joined-string key allocated/copied every name per render (~0.2ms at 5000) just to compare.
+        // Cache key is the previous name array (length, then element compare, early exit): a
+        // joined-string key would allocate/copy every name per render (~0.2ms at 5000).
         const cachedNames = this._iconNamesCache.names;
         let iconNames: string[];
         if (
@@ -919,8 +919,9 @@ export class FilesystemState {
             const e = blockList[blockIndex] as FsEntry;
             const hidden = e.hidden ? " hidden" : "";
 
-            // Click action dispatched by the delegated listener (_handleFsClick), replacing generated
-            // onclick strings; Ctrl/Shift prefix lives there, showDisks/up have none, as before.
+            // Click action dispatched by the delegated listener
+            // (_handleFsClick); Ctrl/Shift prefix lives there,
+            // showDisks/up have none.
             let action: string;
             if (e.type === "showDisks") {
                 action = "show-disks";
@@ -1053,7 +1054,7 @@ export class FilesystemState {
         // Row reuse/diff (fsRowDiff): identical listing touches no DOM; one-file change updates one row
         // instead of rebuilding/re-animating all. Unchanged rows keep element (scroll/hover survive).
         // Sliced on the same budget as the rows loop; null = superseded mid-plan, DOM/_rowSigs
-        // untouched, so the newer render re-plans and prunes any partial rows as before.
+        // untouched, so the newer render re-plans and prunes partial rows.
         const plan = await planRowDiff(this._rowSigs, rows, sliceYield);
         if (!plan) return;
         const animateKeys = new Set([...plan.create, ...plan.changed]);
@@ -1115,7 +1116,7 @@ export class FilesystemState {
         // Rows needing placement batch into a DocumentFragment per
         // slice (one insertBefore per slice/anchor instead of per
         // row); in-place rows flush it and stay untouched, so
-        // scroll/hover/reveal behave as before. A superseded render
+        // scroll/hover/reveal survive. A superseded render
         // leaves flushed partial rows for the prune above, and any
         // unflushed rows detached in _rowEls for re-placement.
         let cursor: Element | null = this.filesContainer.firstElementChild;
@@ -1168,7 +1169,7 @@ export class FilesystemState {
         this._rowSigs = nextSigs;
         this._renderedList = blockList;
 
-        // Reveal for new/changed rows only, capped: first 40 trickle at 30ms with sounds as before;
+        // Reveal for new/changed rows only, capped: first 40 trickle at 30ms with sounds;
         // beyond that rows appear at once instead of 30ms x N (500 files = ~15s), still frame-sliced.
         let revealed = 0;
         sliceStart = performance.now();
@@ -1222,7 +1223,7 @@ export class FilesystemState {
         if (this._isDiskView || this.failed || this._destroyed) return;
         // No matching mount — including siProxy's shape-safe
         // fsSize fallback [] on a sysinfo failure — is the
-        // old failure display, not a stuck "Calculating...".
+        // failure display, not a stuck "Calculating...".
         if (fsBlock === null) {
             // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
             this.space_bar.text.innerHTML = "Could not calculate mountpoint usage.";
@@ -1280,8 +1281,7 @@ export class FilesystemState {
                     title: name,
                     html: "",
                 });
-                // DocReader renders the exact pdf markup the
-                // html template used to inject, before the
+                // DocReader renders the pdf markup before the
                 // buttons container.
                 const modalEl = document.getElementById(`modal_${newModal.id}`) as HTMLElement;
                 const reader = flushSync(() =>
@@ -1388,8 +1388,7 @@ export class FilesystemState {
             html: mediaType === "image" ? `<img class="fsDisp_mediaDisp" src="${mediaSrc}" draggable="false">` : "",
         });
         if ((mediaType === "audio" || mediaType === "video") && MediaPlayer) {
-            // MediaPlayer renders the exact media markup the
-            // html templates used to inject, before the
+            // MediaPlayer renders the media markup before the
             // buttons container.
             const modalEl = document.getElementById(`modal_${newModal.id}`) as HTMLElement;
             const player = flushSync(() =>
@@ -1450,6 +1449,5 @@ export class FilesystemState {
     }
 }
 
-// Singleton matching the old window.fsDisp instance; initUI
-// assigns this to window.fsDisp at integration time.
+// Singleton; initUI assigns it to window.fsDisp.
 export const filesystem = new FilesystemState();

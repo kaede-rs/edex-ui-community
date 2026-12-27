@@ -1,7 +1,8 @@
 // Electrobun launcher injects CEF loader vars (LD_PRELOAD=./libcef.so:..., relative to bin dir)
 // + ELECTROBUN_*/COTTONTAIL_* bookkeeping. Inherited into the shell they break (ld.so errors
-// once cwd leaves bin dir) and pollute: strip at spawn. Absolute user-set loader entries kept
-// (Electron-era inheritance); settings.env cannot set LD_*/DYLD_* (denylist), nothing lost.
+// once cwd leaves bin dir) and pollute: strip at spawn. Absolute
+// user-set loader entries are kept; settings.env cannot set
+// LD_*/DYLD_* (denylist), so nothing is lost.
 const LOADER_LIST_KEYS = new Set([
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",

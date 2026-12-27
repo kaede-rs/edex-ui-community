@@ -27,7 +27,6 @@ export interface WorkerBackoffDecision {
 
 export interface WorkerBackoff {
     noteExit(exit: WorkerExit): WorkerBackoffDecision;
-    // Forking allowed now.
     canFork(now: number): boolean;
     // Run si in main now.
     inFallback(now: number): boolean;

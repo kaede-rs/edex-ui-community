@@ -1,6 +1,6 @@
-// Refactor scoring round 1 (main/lib): FIFO open, unreadable settings
-// baseline, geo DB integrity on checksum-skip, migration marker
-// permanence, sysinfo abnormal-termination cap, synthesized exec bits.
+// Main/lib edge cases: FIFO open, unreadable settings baseline,
+// geo DB integrity on checksum-skip, migration marker permanence,
+// sysinfo abnormal-termination cap, synthesized exec bits.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -21,7 +21,7 @@ const { SysinfoService } = require("../../src/main/sysinfo.ts");
 
 test("fileBytes: path swapped for a FIFO after registration refuses instead of blocking the open", async (t) => {
     if (process.platform === "win32") return t.skip("no FIFO on win32");
-    const dir = tmpDir("edex-round1-");
+    const dir = tmpDir("edex-mainlib-");
     const file = path.join(dir, "doc.pdf");
     fs.writeFileSync(file, "pdf-bytes");
     const stat = fs.statSync(file);
@@ -162,7 +162,7 @@ function geoFetch(tarball, calls) {
 }
 
 test("ensureGeoDb: checksum match with intact DB skips the tarball and renews downloadedAt", async () => {
-    const dir = tmpDir("edex-round1-geo-");
+    const dir = tmpDir("edex-mainlib-geo-");
     const tarball = tarGzDb(DB_BYTES);
     seedGeo(dir, { tarballChecksum: sha256Hex(tarball) });
     const calls = [];
@@ -174,7 +174,7 @@ test("ensureGeoDb: checksum match with intact DB skips the tarball and renews do
 });
 
 test("ensureGeoDb: checksum match with corrupted DB re-downloads instead of renewing its age", async () => {
-    const dir = tmpDir("edex-round1-geo-");
+    const dir = tmpDir("edex-mainlib-geo-");
     const tarball = tarGzDb(DB_BYTES);
     // Same size, wrong bytes: size alone would have passed.
     seedGeo(dir, { dbBytes: Buffer.alloc(DB_BYTES.length, 0x41), tarballChecksum: sha256Hex(tarball) });
@@ -186,7 +186,7 @@ test("ensureGeoDb: checksum match with corrupted DB re-downloads instead of rene
 });
 
 test("ensureGeoDb: legacy copy without a DB hash re-downloads once to establish it", async () => {
-    const dir = tmpDir("edex-round1-geo-");
+    const dir = tmpDir("edex-mainlib-geo-");
     const tarball = tarGzDb(DB_BYTES);
     seedGeo(dir, { dbHash: null, tarballChecksum: sha256Hex(tarball) });
     const calls = [];
@@ -196,7 +196,7 @@ test("ensureGeoDb: legacy copy without a DB hash re-downloads once to establish 
 });
 
 test("ensureGeoDb: redirect response body is cancelled before the next hop", async () => {
-    const dir = tmpDir("edex-round1-geo-");
+    const dir = tmpDir("edex-mainlib-geo-");
     const tarball = tarGzDb(DB_BYTES);
     let cancels = 0;
     let hops = 0;
@@ -231,7 +231,7 @@ test("ensureGeoDb: redirect response body is cancelled before the next hop", asy
 // --- migration ---
 
 test("migrateUserData: permanent failures give up after the attempt cap; deleted items then stay deleted", () => {
-    const base = tmpDir("edex-round1-migrate-");
+    const base = tmpDir("edex-mainlib-migrate-");
     const oldDir = path.join(base, "old");
     const newDir = path.join(base, "new");
     fs.mkdirSync(path.join(oldDir, "themes"), { recursive: true });
@@ -263,6 +263,41 @@ test("migrateUserData: permanent failures give up after the attempt cap; deleted
     assert.equal(fs.existsSync(path.join(newDir, "themes", "custom.json")), false, "deleted theme stays deleted");
 });
 
+test("migrateUserData: corrupt marker attempts are clamped to the cap", () => {
+    const base = tmpDir("edex-mainlib-migrate-");
+    const oldDir = path.join(base, "old");
+    const newDir = path.join(base, "new");
+    fs.mkdirSync(path.join(oldDir, "themes"), { recursive: true });
+    fs.mkdirSync(newDir, { recursive: true });
+    fs.writeFileSync(path.join(oldDir, "settings.json"), "{}");
+    fs.writeFileSync(path.join(newDir, "settings.json"), "{}");
+    const big = path.join(oldDir, "themes", "big.json");
+    fs.writeFileSync(big, "");
+    fs.truncateSync(big, 65 * 1024 * 1024);
+    const marker = path.join(newDir, ".edex-migration-pending");
+    // Negative attempts must not stretch the 3-boot cap to ~100.
+    fs.writeFileSync(marker, `${path.resolve(oldDir)}\n-100`);
+    migrateUserData(newDir, oldDir, () => {});
+    migrateUserData(newDir, oldDir, () => {});
+    migrateUserData(newDir, oldDir, () => {});
+    assert.equal(fs.existsSync(marker), false, "marker dropped at the cap despite negative attempts");
+});
+
+test("migrateUserData: marker source with trailing space still resumes", (t) => {
+    if (process.platform === "win32") return t.skip("win32 strips trailing spaces in names");
+    const base = tmpDir("edex-mainlib-migrate-");
+    const oldDir = path.join(base, "old ");
+    const newDir = path.join(base, "new");
+    fs.mkdirSync(path.join(oldDir, "themes"), { recursive: true });
+    fs.mkdirSync(newDir, { recursive: true });
+    fs.writeFileSync(path.join(oldDir, "settings.json"), "{}");
+    fs.writeFileSync(path.join(oldDir, "themes", "custom.json"), "{}");
+    fs.writeFileSync(path.join(newDir, "settings.json"), "{}");
+    fs.writeFileSync(path.join(newDir, ".edex-migration-pending"), `${path.resolve(oldDir)}\n0`);
+    const copied = migrateUserData(newDir, oldDir, () => {});
+    assert.ok(copied.includes("themes/custom.json"), "resumed from the untrimmed source path");
+});
+
 test("migrateUserData: pending marker is written atomically, never through a planted symlink", () => {
     const source = fs.readFileSync(new URL("../../src/lib/migrateUserData.ts", import.meta.url), "utf8");
     assert.match(source, /writeFileAtomicSync\(pendingFile,/);
@@ -270,7 +305,7 @@ test("migrateUserData: pending marker is written atomically, never through a pla
 });
 
 test("migrateUserData: rewriting a symlinked marker replaces the link, never its target", (t) => {
-    const base = tmpDir("edex-round1-migrate-");
+    const base = tmpDir("edex-mainlib-migrate-");
     const oldDir = path.join(base, "old");
     const newDir = path.join(base, "new");
     fs.mkdirSync(path.join(oldDir, "themes"), { recursive: true });

@@ -1,5 +1,6 @@
-// Aggregated sysinfo polling: panels used to invoke per poll (~6 IPC/s, ~4.5 si executions/s);
-// now main polls while visible and pushes only changed values, one message per tick. Proxy
+// Aggregated sysinfo polling: per-panel invokes would cost
+// ~6 RPC/s and ~4.5 si executions/s; main polls while visible
+// and pushes only changed values, one message per tick. Proxy
 // answers from pushed values, falls back to invoke for unpushed (fsSize/blockDevices/process
 // modal) or stale data. Intervals match display cadence (battery 15s, cpu speed/RAM 2s,
 // chart-fed 1s); processesViews is one processes() fanned out to top/agg/count. networkStats

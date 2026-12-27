@@ -389,8 +389,8 @@
     }
 
     export function keydownHandler(e: KeyboardEvent): void {
-        // See #330. A layout without a left-ctrl key has nothing
-        // to reset; the old querySelector! threw there.
+        // See #330: a layout without a left-ctrl key has
+        // nothing to reset.
         if (e.getModifierState("AltGraph") && e.code === "AltRight") {
             cachedKey("cmd", "ESCAPED|-- CTRL: LEFT")?.setAttribute("class", "keyboard_key");
         }
@@ -398,8 +398,7 @@
         physicalModifier(e.code, true);
         // Physical CapsLock: mirror the OS modifier state (the
         // keydown already carries the toggled state, and holding
-        // the key repeats keydown without re-toggling). The old
-        // pair of ifs set "true" then immediately back to "false".
+        // the key repeats keydown without re-toggling).
         if (e.code === "CapsLock")
             container.dataset.isCapsLckOn =
                 typeof e.getModifierState === "function"
@@ -467,7 +466,7 @@
         for (const el of new Set(keyElements.values())) clearHold(el as KeyElement);
         for (const el of enterKeyElements) clearHold(el as KeyElement);
         document.querySelectorAll("div.keyboard_key.active").forEach((key) => {
-            key.setAttribute("class", (key.getAttribute("class") as string).replace("active", ""));
+            key.setAttribute("class", key.className.replace("active", ""));
             (key as KeyElement).onmouseup!({
                 preventDefault: () => {
                     return true;
@@ -476,57 +475,25 @@
         });
     }
 
-    // Tactile multi-touch support (#100)
-    function touchStartHandler(e: TouchEvent): void {
+    // Tactile multi-touch support (#100). The touch target is a
+    // key's label/icon (parent, past an svg) or the key itself;
+    // the first candidate carrying keyboard_key wins.
+    function touchKeyHandler(e: TouchEvent, press: boolean): void {
         e.preventDefault();
-        for (let i = 0; i < e.changedTouches.length; i++) {
-            let key = (e.changedTouches[i]!.target as HTMLElement).parentElement as HTMLElement;
-            if (key.tagName === "svg") key = key.parentElement as HTMLElement;
-            if ((key.getAttribute("class") as string).startsWith("keyboard_key")) {
-                key.setAttribute("class", (key.getAttribute("class") as string) + " active");
-                (key as KeyElement).onmousedown!({
-                    preventDefault: () => {
-                        return true;
-                    },
-                });
-            } else {
-                key = e.changedTouches[i]!.target as HTMLElement;
-                if ((key.getAttribute("class") as string).startsWith("keyboard_key")) {
-                    key.setAttribute("class", (key.getAttribute("class") as string) + " active");
-                    (key as KeyElement).onmousedown!({
-                        preventDefault: () => {
-                            return true;
-                        },
-                    });
-                }
-            }
+        for (const touch of e.changedTouches) {
+            const target = touch.target as HTMLElement;
+            let parent = target.parentElement as HTMLElement;
+            if (parent.tagName === "svg") parent = parent.parentElement as HTMLElement;
+            const key = [parent, target].find((el) => (el.getAttribute("class") ?? "").startsWith("keyboard_key"));
+            if (!key) continue;
+            const classes = key.getAttribute("class") ?? "";
+            key.setAttribute("class", press ? classes + " active" : classes.replace("active", ""));
+            const handler = press ? (key as KeyElement).onmousedown : (key as KeyElement).onmouseup;
+            handler!({ preventDefault: () => true });
         }
     }
-    function dropKeyTouchHandler(e: TouchEvent): void {
-        e.preventDefault();
-        for (let i = 0; i < e.changedTouches.length; i++) {
-            let key = (e.changedTouches[i]!.target as HTMLElement).parentElement as HTMLElement;
-            if (key.tagName === "svg") key = key.parentElement as HTMLElement;
-            if ((key.getAttribute("class") as string).startsWith("keyboard_key")) {
-                key.setAttribute("class", (key.getAttribute("class") as string).replace("active", ""));
-                (key as KeyElement).onmouseup!({
-                    preventDefault: () => {
-                        return true;
-                    },
-                });
-            } else {
-                key = e.changedTouches[i]!.target as HTMLElement;
-                if ((key.getAttribute("class") as string).startsWith("keyboard_key")) {
-                    key.setAttribute("class", (key.getAttribute("class") as string).replace("active", ""));
-                    (key as KeyElement).onmouseup!({
-                        preventDefault: () => {
-                            return true;
-                        },
-                    });
-                }
-            }
-        }
-    }
+    const touchStartHandler = (e: TouchEvent): void => touchKeyHandler(e, true);
+    const dropKeyTouchHandler = (e: TouchEvent): void => touchKeyHandler(e, false);
 
     function setup(node: HTMLElement) {
         container = node;
@@ -540,7 +507,7 @@
         // TerminalClient gates stdout audio on window.passwordMode;
         // sync the initial dataset value (togglePasswordMode keeps
         // the two in step afterwards).
-        w.passwordMode = node.dataset.passwordMode ?? "false";
+        w.passwordMode = node.dataset.passwordMode === "true" ? "true" : "false";
 
         node.addEventListener("touchstart", touchStartHandler);
         node.addEventListener("touchend", dropKeyTouchHandler);
@@ -778,8 +745,7 @@
     }
 
     export function togglePasswordMode(): string {
-        let d = container.dataset.passwordMode as string;
-        d === "true" ? (d = "false") : (d = "true");
+        const d = container.dataset.passwordMode === "true" ? "false" : "true";
         container.dataset.passwordMode = d;
         w.passwordMode = d;
         return d;

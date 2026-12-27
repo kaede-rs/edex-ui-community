@@ -157,6 +157,26 @@ test("sanitizeSvg strips active content however it is spelled", () => {
     }
 });
 
+test("sanitizeSvg drops comment/CDATA breakouts and survives out-of-range references", () => {
+    // Abrupt comment closings end the comment in the DOM, so the
+    // markup after them is live; the whole token must go.
+    for (const input of [
+        "<!--><img src=x onerror=alert(1)>-->",
+        "<!---><img src=x onerror=alert(1)>-->",
+        "<!-- x --!><img src=x onerror=alert(1)> -->",
+        "<style><![CDATA[</style><img src=x onerror=alert(1)>]]></style>",
+    ]) {
+        assert.doesNotMatch(sanitizeSvg(input), /onerror|<img/, input);
+    }
+    // Benign license comments and plain CDATA style text survive.
+    assert.equal(sanitizeSvg("<!-- license - ok --><path/>"), "<!-- license - ok --><path/>");
+    assert.equal(sanitizeSvg("<style><![CDATA[.a{fill:#fff}]]></style>"), "<style>.a{fill:#fff}</style>");
+    // Out-of-range numeric references are U+FFFD to a browser,
+    // not a RangeError for the generator.
+    assert.equal(sanitizeSvg('<a href="&#x110000;javascript:alert(1)"/>'), "<a/>");
+    assert.doesNotThrow(() => sanitizeSvg("<style>.a{fill:\\110000}</style>"));
+});
+
 test("sanitizeSvg keeps benign icons byte-identical, incl. shipped set", () => {
     const benign =
         '<style type="text/css">.st0{fill-rule:evenodd;clip-rule:evenodd;fill:#111418;}</style>' +

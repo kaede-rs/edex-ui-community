@@ -32,8 +32,8 @@ test("terminalAuth: multibyte token of equal char length rejects, never throws",
 });
 
 test("migrateUserData: a partial migration resumes on the next boot instead of stranding items", () => {
-    const oldDir = tmpDir("edex-refactor-");
-    const newDir = tmpDir("edex-refactor-");
+    const oldDir = tmpDir("edex-libbridge-");
+    const newDir = tmpDir("edex-libbridge-");
     fs.writeFileSync(path.join(oldDir, "settings.json"), "{}");
     fs.mkdirSync(path.join(oldDir, "themes"));
     fs.writeFileSync(path.join(oldDir, "themes", "a.json"), "{}");
@@ -51,8 +51,8 @@ test("migrateUserData: a partial migration resumes on the next boot instead of s
 });
 
 test("mirrorAssetsAsync: one failing file neither rejects the mirror nor blocks the rest", async () => {
-    const src = tmpDir("edex-refactor-");
-    const dest = tmpDir("edex-refactor-");
+    const src = tmpDir("edex-libbridge-");
+    const dest = tmpDir("edex-libbridge-");
     fs.writeFileSync(path.join(src, "good.json"), "good");
     fs.writeFileSync(path.join(src, "blocked.json"), "blocked");
     fs.mkdirSync(path.join(dest, "blocked.json"));
@@ -62,8 +62,8 @@ test("mirrorAssetsAsync: one failing file neither rejects the mirror nor blocks 
 });
 
 test("mirrorAssetsAsync: oversized dest is preserved without buffering it whole", async () => {
-    const src = tmpDir("edex-refactor-");
-    const dest = tmpDir("edex-refactor-");
+    const src = tmpDir("edex-libbridge-");
+    const dest = tmpDir("edex-libbridge-");
     fs.writeFileSync(path.join(src, "theme.json"), "{}");
     const bigDest = path.join(dest, "theme.json");
     fs.writeFileSync(bigDest, "");
@@ -86,7 +86,7 @@ const GEO_NOW = 1_800_000_000_000;
 const GEO_CREDS = { accountId: "123456", licenseKey: "secret-key" };
 
 test("ensureGeoDb: unchanged checksum skips the tarball download", async () => {
-    const dir = tmpDir("edex-refactor-");
+    const dir = tmpDir("edex-libbridge-");
     const tarball = tarGzWith("GeoLite2-City.mmdb", Buffer.from("db-bytes"));
     const checksum = sha256Hex(tarball);
     let calls = 0;
@@ -103,7 +103,7 @@ test("ensureGeoDb: unchanged checksum skips the tarball download", async () => {
 });
 
 test("ensureGeoDb: Authorization is stripped on cross-origin redirect", async () => {
-    const dir = tmpDir("edex-refactor-");
+    const dir = tmpDir("edex-libbridge-");
     const tarball = tarGzWith("GeoLite2-City.mmdb", Buffer.from("db-bytes"));
     const checksum = sha256Hex(tarball);
     const seen = [];
@@ -125,7 +125,7 @@ test("ensureGeoDb: Authorization is stripped on cross-origin redirect", async ()
 });
 
 test("instanceLock: a lockfile with a non-positive pid is stale, not a live holder", async () => {
-    const dir = tmpDir("edex-refactor-");
+    const dir = tmpDir("edex-libbridge-");
     fs.writeFileSync(
         path.join(dir, ".instance.lock"),
         JSON.stringify({ pid: -1, token: "x", startTime: null, createdAt: Date.now() })
@@ -136,7 +136,7 @@ test("instanceLock: a lockfile with a non-positive pid is stale, not a live hold
 });
 
 test("instanceLock: re-registering onFocusRequest does not leak the old watcher", async () => {
-    const dir = tmpDir("edex-refactor-");
+    const dir = tmpDir("edex-libbridge-");
     const lock = await acquireInstanceLock(dir);
     assert.ok(lock);
     let first = 0;
@@ -166,8 +166,21 @@ test("write confirmation: scripts, *.config.* and executable files prompt", () =
             },
         },
     });
-    for (const name of ["run.sh", "deploy.ps1", "job.bat", "vite.config.ts", "app.config.json", "tool.desktop"]) {
+    for (const name of [
+        "run.sh",
+        "deploy.ps1",
+        "job.bat",
+        "vite.config.ts",
+        "app.config.json",
+        "tool.desktop",
+        "tsconfig.json",
+        "tsconfig.app.json",
+    ]) {
         assert.equal(caps.requiresWriteConfirmation(`/home/u/project/${name}`), true, name);
+    }
+    // Inert lookalikes: backups/notes a tool never executes.
+    for (const name of ["my.config.backup.txt", "vite.config.ts.bak", "tsconfigfoo.json", "notes.config.md"]) {
+        assert.equal(caps.requiresWriteConfirmation(`/home/u/project/${name}`), false, name);
     }
     assert.equal(caps.requiresWriteConfirmation("/home/u/project/index.ts"), false);
     assert.equal(caps.requiresWriteConfirmation("/home/u/project/notes.md"), false);
@@ -229,7 +242,7 @@ test("saveSettings: unreadable baseline with sentinel credentials refuses instea
 test("watchDir: a failing re-watch keeps the existing watcher, pushes coalesce", async () => {
     const { registerFsBridge } = require("../../src/bridge/fs.ts");
     resetRPCRegistry();
-    const dir = tmpDir("edex-refactor-");
+    const dir = tmpDir("edex-libbridge-");
     const pushes = [];
     registerFsBridge({
         fsCaps: {

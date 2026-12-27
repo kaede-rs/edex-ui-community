@@ -69,9 +69,10 @@ find_setup_exe() {
 
 # App binary in a .app/Contents/MacOS dir ($1), app base name $2;
 # $3/$4/$5 as in warn_fallback. Prefer app-named/eDEX/launcher:
-# the first file could be a helper or the bundled bun. The
-# preferred pick is executable-filtered unless $6 is "any" (the arch check
-# only runs lipo on it, so a non-executable pick still verifies).
+# the first file could be a helper or the bundled bun. Both the
+# preferred pick and the fallback are executable-filtered unless
+# $6 is "any" (the arch check only runs lipo on the pick, so a
+# non-executable file still verifies; launching needs the filter).
 find_app_binary() {
     if [ "${6:-}" = "any" ]; then
         FOUND_CANDIDATE="$(find "$1" -type f \( -name "$2" -o -iname '*edex*' -o -iname 'launcher' \) ! -iname '*helper*' ! -iname 'bun' | head -n 1)"
@@ -79,7 +80,11 @@ find_app_binary() {
         FOUND_CANDIDATE="$(first_executable "$1" -type f \( -name "$2" -o -iname '*edex*' -o -iname 'launcher' \) ! -iname '*helper*' ! -iname 'bun')"
     fi
     if [ -z "$FOUND_CANDIDATE" ]; then
-        FOUND_CANDIDATE="$(first_executable "$1" -type f ! -iname '*helper*' ! -iname 'bun')"
+        if [ "${6:-}" = "any" ]; then
+            FOUND_CANDIDATE="$(find "$1" -type f ! -iname '*helper*' ! -iname 'bun' | head -n 1)"
+        else
+            FOUND_CANDIDATE="$(first_executable "$1" -type f ! -iname '*helper*' ! -iname 'bun')"
+        fi
         if [ -n "$FOUND_CANDIDATE" ]; then
             warn_fallback "$3" "$FOUND_CANDIDATE" "${4:-}" "${5:-}"
         fi

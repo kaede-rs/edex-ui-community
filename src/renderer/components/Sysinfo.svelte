@@ -69,10 +69,8 @@
         }
         monthDay = month + " " + time.getDate();
 
-        // Exact ms to next midnight. The old hours/minutes-only
-        // formula hit 0 for the whole 23:59 minute (seconds
-        // ignored), so updateDate rescheduled itself at 0ms in a
-        // busy loop until the day actually rolled over.
+        // Exact ms to next midnight: an hours/minutes-only
+        // delay hits 0 for the whole 23:59 minute and busy-loops.
         const nextDay = new Date(time);
         nextDay.setHours(24, 0, 0, 0);
         if (dateTimer !== undefined) clearTimeout(dateTimer);
@@ -125,8 +123,6 @@
             });
     }
 
-    // The class ran updateDate synchronously in its constructor;
-    // uptime/battery were async there and stay async here.
     updateDate();
 
     onMount(() => {
@@ -135,8 +131,8 @@
             void updateUptime();
         }, 60000);
         updateBattery();
-        // Battery percent moves slowly; 15s matches the main-side
-        // aggregated poll schedule (was 3s).
+        // Battery percent moves slowly; 15s matches the
+        // main-side aggregated poll schedule.
         batteryUpdater = pollWhileVisible(() => {
             updateBattery();
         }, 15000);

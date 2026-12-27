@@ -18,11 +18,6 @@ concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-    HUTCH_VERSION: "0.31.0"
-    HUTCH_INSTALL_SH_SHA256: "ac0ad498dfb09d2bc80fc9a6a0254c183cd0f125c83dce32defff65a1cf793e7"
-    HUTCH_INSTALL_PS1_SHA256: "185cc615d3d1b6e7156c104beb902cce3f4b9f35cb3d14df047586aa432883e7"
-
 # Stack notes:
 # - Bun (pinned in .bun-version, read by setup-project) is package
 #   manager / test runner; the app runs on Electrobun's bundled Bun.
@@ -33,8 +28,9 @@ env:
 #   sync` fetches the devkit into .hutch/devkit (tsconfig paths
 #   resolve 'electrobun/*' there; sync must follow bun install
 #   because it loads electrobun.config.ts). Hutch itself is pinned
-#   below with the installer scripts' sha256 verified before they
-#   run; bump version + both hashes together.
+#   in setup-hutch's input defaults, with the installer scripts'
+#   sha256 verified before they run; bump version + both hashes
+#   together there.
 # - Electrobun builds only for the host OS, hence the matrix.
 #   Linux x64 is real-machine verified; the other legs have run
 #   green in CI (2026-12-20) but are unsigned and not verified on
@@ -51,10 +47,6 @@ jobs:
             - uses: ./.github/actions/setup-project
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
-              with:
-                  version: ${{ env.HUTCH_VERSION }}
-                  install-sh-sha256: ${{ env.HUTCH_INSTALL_SH_SHA256 }}
-                  install-ps1-sha256: ${{ env.HUTCH_INSTALL_PS1_SHA256 }}
             # lint = bun lint + bun check + svelte-check + fmt --check
             # (package.json). TypeScript is pinned to ^6:
             # svelte-check does not support TS 7 yet.
@@ -155,9 +147,6 @@ jobs:
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
               with:
-                  version: ${{ env.HUTCH_VERSION }}
-                  install-sh-sha256: ${{ env.HUTCH_INSTALL_SH_SHA256 }}
-                  install-ps1-sha256: ${{ env.HUTCH_INSTALL_PS1_SHA256 }}
                   cache-mode: save
             # View (Svelte via Bun.build) + sysinfo worker bundles,
             # then `hutch electrobun build --env=stable` for the
@@ -179,10 +168,13 @@ jobs:
                           codesign -dv --verbose=4 "$app" 2>&1 || echo "codesign -dv exited $? (unsigned, or see output above)"
                       fi
                   } | tee codesign.log
-            # Exactly one installer + one update.json, carrying
-            # this leg's prefix/name, and the installer binary's
-            # arch must match the leg (`file`, or `lipo -archs`
-            # in the mounted dmg). Fail-closed throughout: a
+            # Exactly one installer + the exact stable-* set
+            # (this leg's update.json, tar.zst payload and
+            # checksum.json, nothing else), and the installer
+            # binary's arch must match the leg (`file`, or
+            # `lipo -archs` in the mounted dmg). SHA256SUMS must
+            # then cover exactly the uploaded installer + stable-*
+            # files. Fail-closed throughout: a
             # missing arch tool or unexpected layout is a red,
             # diagnosable leg, never a silently unverified
             # artifact. Arrays + nullglob keep spaced names whole.
@@ -215,6 +207,30 @@ jobs:
                       echo "::error::update.json is $update_base, expected ${{ matrix.update }} (inferred name; actual artifacts/ listing above)"
                       exit 1
                   fi
+                  # The rest of the stable-* set, keyed to this
+                  # leg's prefix (stable-linux-x64 etc.): exactly
+                  # one payload, exactly one checksum.json, and no
+                  # other stable-* file. The upload below globs
+                  # stable-*, so this is what keeps a stray or
+                  # wrong-leg file out of the artifact.
+                  stable_prefix="${update_base%-update.json}"
+                  payloads=( artifacts/"$stable_prefix"-*.tar.zst )
+                  if [ "${#payloads[@]}" -ne 1 ]; then
+                      echo "::error::expected exactly 1 update payload matching artifacts/$stable_prefix-*.tar.zst, found ${#payloads[@]}: ${payloads[*]:-<none>}"
+                      exit 1
+                  fi
+                  checksums=( artifacts/"$stable_prefix"-checksum.json )
+                  if [ "${#checksums[@]}" -ne 1 ]; then
+                      echo "::error::expected exactly 1 checksum.json matching artifacts/$stable_prefix-checksum.json, found ${#checksums[@]}: ${checksums[*]:-<none>}"
+                      exit 1
+                  fi
+                  stable_all=( artifacts/stable-* )
+                  if [ "${#stable_all[@]}" -ne 3 ]; then
+                      echo "::error::expected exactly 3 stable-* files (update.json + payload + checksum.json), found ${#stable_all[@]}: ${stable_all[*]:-<none>}"
+                      exit 1
+                  fi
+                  payload_base="$(basename "${payloads[0]}")"
+                  checksum_base="$(basename "${checksums[0]}")"
                   # Binary arch check (see step comment). Extract
                   # or mount into a temp dir; never modify the
                   # artifact that gets hashed and uploaded below.
@@ -279,7 +295,13 @@ jobs:
                   if [ -n "$arch_report" ]; then
                       echo "installer binary arch-checked: $arch_target"
                       echo "installer arch report: $arch_report"
-                      case "$arch_report" in
+                      # Judge only the description after `file`'s
+                      # "path: " colon (lipo prints bare archs, no
+                      # colon): the path itself can carry an arch
+                      # token (win-x64-...Setup.exe) that would
+                      # pass a wrong-arch binary.
+                      arch_desc="${arch_report#*:}"
+                      case "$arch_desc" in
                           *"${{ matrix.arch }}"*) ;;
                           *)
                               echo "::error::installer binary arch does not contain expected ${{ matrix.arch }}: $arch_report"
@@ -292,16 +314,28 @@ jobs:
                       hdiutil detach "$arch_tmp/mnt" || true
                   fi
                   rm -rf "$arch_tmp"
-                  # Update payload (tar.zst) ships with the
-                  # installer; exactly one, like the installer
-                  # and update.json above.
-                  payloads=( artifacts/stable-*.tar.zst )
-                  if [ "${#payloads[@]}" -ne 1 ]; then
-                      echo "::error::expected exactly 1 update payload matching artifacts/stable-*.tar.zst, found ${#payloads[@]}: ${payloads[*]:-<none>}"
+                  # SHA256SUMS via the same tool local builds use,
+                  # then assert it covers exactly the files the
+                  # upload ships (installer + the 3 stable-*
+                  # files): the tool globs more broadly than the
+                  # matrix installer pattern, so a stray archive
+                  # in artifacts/ must fail here, not ride along
+                  # summed-but-not-uploaded (or vice versa).
+                  # SHA256SUMS itself and codesign.log are the
+                  # only uploaded files not summed (a file cannot
+                  # sum itself; the log is a diagnostic, not a
+                  # download). If the checksum tool's set ever
+                  # changes on purpose, update this expected set
+                  # and the upload paths together.
+                  bun tools/checksum-artifacts.js
+                  summed="$(awk '{print $2}' artifacts/SHA256SUMS | sort)"
+                  expected_summed="$(printf '%s\n' "$installer_base" "$update_base" "$payload_base" "$checksum_base" | sort)"
+                  if [ "$summed" != "$expected_summed" ]; then
+                      echo "::error::SHA256SUMS covers a different file set than the upload"
+                      echo "summed: $(echo "$summed" | tr '\n' ' ')"
+                      echo "expected: $(echo "$expected_summed" | tr '\n' ' ')"
                       exit 1
                   fi
-                  # SHA256SUMS via the same tool local builds use.
-                  bun tools/checksum-artifacts.js
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: ${{ matrix.artifact }}
@@ -359,10 +393,6 @@ jobs:
               run: . .github/scripts/ci-helpers.sh && install_linux_deps xvfb imagemagick
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
-              with:
-                  version: ${{ env.HUTCH_VERSION }}
-                  install-sh-sha256: ${{ env.HUTCH_INSTALL_SH_SHA256 }}
-                  install-ps1-sha256: ${{ env.HUTCH_INSTALL_PS1_SHA256 }}
             - run: bun run build:dev
             # Launcher discovery is find-based (only the Linux
             # x64 layout is verified): prefer launcher/app-named

@@ -15,8 +15,22 @@ export interface ScheduledChart {
     dispose: () => void;
 }
 
-const entries = new Set<{ chart: SmoothieChartLike; active: boolean }>();
+type Entry = { chart: SmoothieChartLike; active: boolean; warned?: boolean };
+const entries = new Set<Entry>();
 let timer: ReturnType<typeof setInterval> | undefined;
+
+// One chart throwing must not starve the others on the shared
+// loop; warn once per chart, not every 67ms tick.
+function renderEntry(entry: Entry): void {
+    try {
+        entry.chart.render?.();
+    } catch (err) {
+        if (!entry.warned) {
+            entry.warned = true;
+            console.warn("smoothie chart render failed", err);
+        }
+    }
+}
 
 function syncTimer(): void {
     const shouldRun = !document.hidden && [...entries].some((entry) => entry.active);
@@ -24,7 +38,7 @@ function syncTimer(): void {
         timer = setInterval(
             () => {
                 for (const entry of entries) {
-                    if (entry.active) entry.chart.render?.();
+                    if (entry.active) renderEntry(entry);
                 }
             },
             // 67, not 1000/15: render() gates on the same 1000/15
@@ -60,7 +74,7 @@ export function scheduleSmoothieChart(
         document.addEventListener("visibilitychange", syncTimer);
     }
     syncTimer();
-    entry.chart.render?.();
+    renderEntry(entry);
     return {
         start: () => {
             entry.active = true;

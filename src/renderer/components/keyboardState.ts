@@ -50,8 +50,8 @@ export function resetKeyboardLink(): void {
 
 // Pre-mount/remake-gap container: callers read
 // window.keyboard.container.dataset (modifier state) before the
-// component registers its section, and the old section is
-// detached during remake. Serve a dataset-bearing stub until a
+// component registers its section, and the previous section
+// is detached during remake. Serve a dataset-bearing stub until a
 // connected section exists instead of undefined/stale modifiers.
 let liveContainer: HTMLElement | null = null;
 let stubContainer: HTMLElement | null = null;
@@ -93,7 +93,7 @@ export async function loadKeyboardLayout(name: string, opts: { fallback?: boolea
 }
 
 // Diacritic/Greek composition tables: unmapped input (incl. multi-char/non-string) unchanged.
-// Parity with the original switches pinned exhaustively by keyboardDiacritics.test.
+// Pinned exhaustively by keyboardDiacritics.test.
 export const DIACRITIC_TABLES = {
     addCircum: new Map([
         ["0", "⁰"],

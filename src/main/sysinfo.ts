@@ -1,6 +1,6 @@
-// Worker pool main side: Bun Workers replace Electron utility processes, SysinfoService methods
-// replace ipcMain, push callback replaces webContents.send. Pool/cache/poller/payload shapes
-// unchanged, so the siProxy contract holds. si imported lazily only for main-process fallback
+// Worker pool main side: Bun Workers run systeminformation,
+// SysinfoService methods serve RPC calls, a push callback sends
+// poll updates. si is imported lazily only for main-process fallback
 // (panels update for 60s while respawn backs off); external to the main bundle and copied
 // beside it, so its parse/load never touches startup; worker bundle carries its own copy.
 import * as fs from "node:fs";
@@ -20,8 +20,8 @@ export interface SysinfoServiceOptions {
     // Injectable for tests; defaults to the running platform.
     // Drives poll-schedule platform exclusions (win32 cpuTemperature).
     platform?: string;
-    // Boot's prefixed console logger (ctx.log); signale is gone.
-    // Default keeps the same [level] format for tests/direct use.
+    // Boot's prefixed console logger (ctx.log); the default keeps
+    // the same [level] format for tests/direct use.
     log?: SysinfoLogger;
 }
 
@@ -57,8 +57,7 @@ interface ProcessRow {
     name: string;
     cpu: number;
     mem: number;
-    // Full-list (process modal) fields; absent rows in tests
-    // pass through as undefined, as before.
+    // Full-list (process modal) fields; absent in top views.
     user?: string;
     state?: string;
     started?: string;
@@ -119,11 +118,11 @@ export class SysinfoService {
     private readonly workers = new Map<number, WorkerEntry>();
     private readonly queue = new Map<number, QueuedRequest>();
     private readonly cache = new Map<string, { expires: number; value: unknown }>();
-    // Process-view transforms memoized per cached value identity:
-    // a cache hit used to re-sort/re-aggregate the full list for
-    // every view call. WeakMap so expired values take their
+    // Process-view transforms memoized per cached value identity,
+    // so a cache hit does not re-sort/re-aggregate the full list
+    // per view call. WeakMap so expired values take their
     // views with them. Callers get the same object back; it only
-    // crosses IPC by structured clone, never mutated in main.
+    // crosses RPC by structured clone, never mutated in main.
     private readonly transformMemo = new WeakMap<object, Map<string, unknown>>();
     private readonly inflight = new Map<string, Promise<unknown>>();
     private requestID = 0;
@@ -143,6 +142,14 @@ export class SysinfoService {
     // powershell.exe is started, so dispose/respawn can release it.
     private siFallbackModule: SiModule | null = null;
     private fallbackPowerShellStarted = false;
+    // Fallback calls currently running against that powershell.exe.
+    // Release (worker respawn/dispose) must wait for the count to
+    // reach zero: releasing mid-call kills the shell under a
+    // running si command.
+    private fallbackInFlight = 0;
+    private fallbackReleasePending = false;
+    private fallbackDrainWaiters: Array<() => void> = [];
+    private disposePromise: Promise<void> | null = null;
     // Abnormal terminations (watchdog/onerror) since the last
     // successful worker response. Backoff alone resets on a
     // long-lived worker, so a worker that hangs/crashes after
@@ -193,7 +200,7 @@ export class SysinfoService {
         // it. Reject immediately instead.
         if (this.disposed) throw new Error("systeminformation service disposed");
         this.siInvokes++;
-        const parsed = safeParseSysinfoCall(type, args);
+        const parsed = safeParseSysinfoCall(type, args, this.platform);
         if (!parsed.success) {
             this.log.warn(`Illegal request for systeminformation: ${parsed.issues[0].message}`);
             throw new Error(parsed.issues[0].message);
@@ -228,7 +235,7 @@ export class SysinfoService {
 
     setIface(iface: unknown): void {
         if (this.disposed) return;
-        const parsed = safeParseSysinfoCall("networkStats", [iface]);
+        const parsed = safeParseSysinfoCall("networkStats", [iface], this.platform);
         if (!parsed.success) {
             this.log.warn(`Illegal sysinfo iface: ${parsed.issues[0].message}`);
             return;
@@ -241,7 +248,17 @@ export class SysinfoService {
         }
     }
 
-    dispose(): void {
+    // Resolves once every worker's release grace has elapsed and
+    // the fallback powershell.exe is released, so quit can await
+    // it instead of exiting inside the grace window and orphaning
+    // powershell.exe. Bounded: a hung fallback call forces the
+    // release after 1s rather than hanging shutdown.
+    dispose(): Promise<void> {
+        this.disposePromise ??= this.disposeOnce();
+        return this.disposePromise;
+    }
+
+    private async disposeOnce(): Promise<void> {
         this.disposed = true;
         this.setPollerActive(false);
         this.poller.subscribed = false;
@@ -249,19 +266,37 @@ export class SysinfoService {
         if (this.statsTimer) clearInterval(this.statsTimer);
         if (this.respawnTimer) clearTimeout(this.respawnTimer);
         this.releaseFallbackPowerShell();
+        const terminations: Array<Promise<void>> = [];
         for (const entry of this.workers.values()) {
             entry.intentionalStop = true;
             entry.stopping = true;
             // keepAlive: dispose is usually followed by process
             // exit; an unref'd timer let the process die before
             // the release message landed, orphaning powershell.exe.
-            this.terminateWorker(entry, true);
+            terminations.push(this.terminateWorker(entry, true));
         }
         for (const [id, pending] of this.queue) {
             clearTimeout(pending.timer);
             pending.reject(new Error("systeminformation service disposed"));
             this.queue.delete(id);
         }
+        await Promise.all([...terminations, this.awaitFallbackRelease()]);
+    }
+
+    private async awaitFallbackRelease(): Promise<void> {
+        if (!this.fallbackPowerShellStarted) return;
+        if (this.fallbackInFlight > 0) {
+            let timer: NodeJS.Timeout | undefined;
+            const drained = new Promise<void>((resolve) => this.fallbackDrainWaiters.push(resolve));
+            const timedOut = new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, 1000);
+            });
+            await Promise.race([drained, timedOut]);
+            clearTimeout(timer);
+        }
+        // Drained: the last call already released via the pending
+        // flag. Timed out: force it; the process is going away.
+        this.releaseFallbackPowerShell(true);
     }
 
     private spawnWorker(): WorkerEntry | null {
@@ -418,16 +453,21 @@ export class SysinfoService {
     // termination), so ask the worker to release it and give the exit command a beat
     // to land before terminating. Non-win32 workers no-op the message. Crash/watchdog
     // paths terminate immediately: a hung worker cannot process the release anyway.
-    private terminateWorker(entry: WorkerEntry, keepAlive = false): void {
+    private terminateWorker(entry: WorkerEntry, keepAlive = false): Promise<void> {
         try {
             entry.worker.postMessage({ type: "__edexReleasePowerShell" });
         } catch {
             // Worker already gone; terminate below is still safe.
         }
-        const timer = setTimeout(() => entry.worker.terminate(), 250);
-        // Bounded wait: ref'd only on the dispose path, where the
-        // alternative is exiting inside the 250ms grace window.
-        if (!keepAlive) timer.unref();
+        return new Promise((resolve) => {
+            const timer = setTimeout(() => {
+                entry.worker.terminate();
+                resolve();
+            }, 250);
+            // Bounded wait: ref'd only on the dispose path, where the
+            // alternative is exiting inside the 250ms grace window.
+            if (!keepAlive) timer.unref();
+        });
     }
 
     private noteAbnormalTermination(entry: WorkerEntry, cause: string): void {
@@ -448,8 +488,15 @@ export class SysinfoService {
         }
     }
 
-    private releaseFallbackPowerShell(): void {
+    private releaseFallbackPowerShell(force = false): void {
         if (!this.fallbackPowerShellStarted) return;
+        if (this.fallbackInFlight > 0 && !force) {
+            // A fallback call is using the shell; the last one out
+            // releases it (dispatch finally).
+            this.fallbackReleasePending = true;
+            return;
+        }
+        this.fallbackReleasePending = false;
         this.fallbackPowerShellStarted = false;
         const powerShell = this.siFallbackModule as unknown as { powerShellRelease?: () => void } | null;
         try {
@@ -515,17 +562,31 @@ export class SysinfoService {
             }
             if (this.disposed) throw new Error("systeminformation service disposed");
             this.siFallbackModule = si;
+            // A new fallback call still needs the shell: cancel any
+            // release deferred by a worker respawn that has since
+            // died again.
+            this.fallbackReleasePending = false;
             // Same persistent powershell.exe the worker starts
             // (siWorker): without it every fallback call on win32
             // spawned a fresh powershell.exe at poll cadence.
-            // Released on worker respawn and on dispose.
+            // Released on worker respawn and on dispose, once no
+            // fallback call is in flight.
             if (this.platform === "win32" && !this.fallbackPowerShellStarted) {
                 const powerShell = si as unknown as { powerShellStart?: () => void };
                 powerShell.powerShellStart?.();
                 this.fallbackPowerShellStarted = true;
             }
             const method = si[type] as (...args: unknown[]) => Promise<unknown>;
-            return method(...args);
+            this.fallbackInFlight++;
+            try {
+                return await method(...args);
+            } finally {
+                this.fallbackInFlight--;
+                if (this.fallbackInFlight === 0) {
+                    for (const resolve of this.fallbackDrainWaiters.splice(0)) resolve();
+                    if (this.fallbackReleasePending) this.releaseFallbackPowerShell();
+                }
+            }
         }
         const dispatchEntry = entry;
         const id = ++this.requestID;
@@ -558,7 +619,7 @@ export class SysinfoService {
     }
 
     // Trimmed processes() views: full list stays in main cache; renderer gets top rows/count only
-    // (largest recurring IPC payload). processesAggTop (same-name cpu/mem merged) computed here
+    // (largest recurring RPC payload). processesAggTop (same-name cpu/mem merged) computed here
     // instead of shipping the full list every 2s for the renderer to merge.
     private transformResult(type: string, value: unknown): unknown {
         if (

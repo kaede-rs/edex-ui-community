@@ -98,8 +98,9 @@ export function registerTerminalSpawn(ctx: BootContext, deps: TerminalSpawnDeps)
     const { log, fsCaps } = ctx;
     const { Terminal, settings, cleanEnv, extraTtys, getMainTty } = deps;
     registerInvoke("terminal", "spawn", async () => {
-        // Reserve a slot, probe its port, spawn. Any failure gives the slot back: a Terminal throw or
-        // busy port used to leak the {} placeholder, and four failures killed tab creation.
+        // Reserve a slot, probe its port, spawn. Any failure gives
+        // the slot back: a leaked {} placeholder per failure would
+        // kill tab creation after four.
         const triedBusy = new Set<number>();
         for (;;) {
             const port = reserveExtraTerminalSlot(extraTtys, triedBusy);

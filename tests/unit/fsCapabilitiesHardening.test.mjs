@@ -9,11 +9,7 @@ function settingsError(input) {
     const result = safeParseSettings(input);
     return result.success ? null : result.issues[0].message;
 }
-import {
-    settingsChangeConfirmation,
-    settingsChangeConfirmationReason,
-    shellShortcutsConfirmationDetail,
-} from "../../src/lib/confirmPolicy.ts";
+import { settingsChangeConfirmation, shellShortcutsConfirmationDetail } from "../../src/lib/confirmPolicy.ts";
 import { quoteShellArg } from "../../src/lib/shellQuote.ts";
 import { sanitizePasteText } from "../../src/lib/pasteSanitize.ts";
 import { mirrorAssetsAsync } from "../../src/lib/assetMirror.ts";
@@ -220,11 +216,11 @@ test("confirmation diffs: shell/shellArgs/env keys/cwd/pingAddr, unreadable base
     assert.match(settingsChangeConfirmation(current, { ...current, cwd: "/tmp" }).reason, /cwd/);
     assert.match(settingsChangeConfirmation(current, { ...current, pingAddr: "8.8.8.8" }).reason, /pingAddr/);
     // Unreadable current settings must not skip confirmation.
-    assert.match(settingsChangeConfirmationReason(null, { shell: "zsh" }), /shell/);
-    assert.match(settingsChangeConfirmationReason(null, { env: { FOO: "x" } }), /env/);
-    assert.match(settingsChangeConfirmationReason(null, { shellArgs: "--login" }), /shellArgs/);
-    assert.equal(settingsChangeConfirmationReason(null, { theme: "blade" }), null);
-    assert.equal(settingsChangeConfirmationReason(null, { shellArgs: "", env: {} }), null);
+    assert.match(settingsChangeConfirmation(null, { shell: "zsh" }).reason, /shell/);
+    assert.match(settingsChangeConfirmation(null, { env: { FOO: "x" } }).reason, /env/);
+    assert.match(settingsChangeConfirmation(null, { shellArgs: "--login" }).reason, /shellArgs/);
+    assert.equal(settingsChangeConfirmation(null, { theme: "blade" }), null);
+    assert.equal(settingsChangeConfirmation(null, { shellArgs: "", env: {} }), null);
 });
 
 test("shortcut confirmation detail shows trigger and command", () => {

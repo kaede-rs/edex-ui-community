@@ -15,15 +15,13 @@
     type CwdFile = { name: string; type: string };
     type ResultRow = { id?: string; label: string; selected: boolean };
 
-    // Renderer globals produced elsewhere (see boot.ts/context.ts);
-    // structural local view, resolved at call time as before.
+    // Renderer globals produced elsewhere (see boot.ts/context.ts).
     const w = window;
 
     const blocked = Boolean(document.getElementById("fuzzyFinder") || document.getElementById("settingsEditor"));
 
     const disp = {} as ModalHandle;
-    // Placeholder rows, replaced by search("") at setup — the same
-    // five li the old html template shipped.
+    // Placeholder rows, replaced by search("") at setup.
     let rows = $state<ResultRow[]>([
         { label: "", selected: true },
         { label: "", selected: false },
@@ -34,8 +32,7 @@
     let input: HTMLInputElement;
 
     // Lowercased names cached per listing (cwd array identity:
-    // readFS replaces it wholesale): re-lowering 20k names per
-    // keystroke was the search tax when few names match.
+    // readFS replaces it wholesale), not re-lowered per keystroke.
     let lowerCacheFiles: CwdFile[] | null = null;
     let lowerCache: string[] = [];
 
@@ -46,10 +43,9 @@
             lowerCacheFiles = files;
             lowerCache = files.map((file) => file.name.toLowerCase());
         }
-        // First five matches in cwd order, then stop: filter()
-        // walked the whole listing (20k entries) on every
-        // keystroke even after the cap was reached. The lowercase
-        // name rides along so the prefix sort allocates nothing.
+        // First five matches in cwd order, then stop instead of
+        // walking the whole listing. The lowercase name rides
+        // along so the prefix sort allocates nothing.
         const results: { file: CwdFile; lower: string }[] = [];
         for (let i = 0; i < files.length; i++) {
             const file = files[i] as CwdFile;
@@ -60,8 +56,8 @@
                 if (results.length >= 5) break;
             }
         }
-        // Prefix matches first; sort is stable, so cwd order is
-        // kept inside each group, as before.
+        // Prefix matches first; stable sort keeps cwd order
+        // inside each group.
         results.sort(
             (a, b) => Number(b.lower.startsWith(needle)) - Number(a.lower.startsWith(needle))
         );

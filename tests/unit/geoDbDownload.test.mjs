@@ -72,23 +72,23 @@ function fakeFetch({ tarball, checksum, fail = false }) {
     return { fetchImpl, calls };
 }
 
-test("extractFileFromTarGz: finds entry by basename, skips others, rejects missing", () => {
+test("extractFileFromTarGz: finds entry by basename, skips others, rejects missing", async () => {
     const archive = tarGz([
         tarEntry("GeoLite2-City_20260101/LICENSE.txt", Buffer.from("license")),
         tarEntry("GeoLite2-City_20260101/GeoLite2-City.mmdb", DB_BYTES),
     ]);
-    assert.deepEqual(extractFileFromTarGz(archive, "GeoLite2-City.mmdb"), DB_BYTES);
-    assert.throws(() => extractFileFromTarGz(archive, "GeoLite2-Country.mmdb"), /no GeoLite2-Country/);
+    assert.deepEqual(await extractFileFromTarGz(archive, "GeoLite2-City.mmdb"), DB_BYTES);
+    await assert.rejects(() => extractFileFromTarGz(archive, "GeoLite2-Country.mmdb"), /no GeoLite2-Country/);
 });
 
-test("extractFileFromTarGz: pax path override and GNU long name", () => {
+test("extractFileFromTarGz: pax path override and GNU long name", async () => {
     const paxData = Buffer.from(`30 path=deep/dir/GeoLite2-City.mmdb\n`);
     const pax = tarGz([tarEntry("pax-header", paxData, "x"), tarEntry("ignored.mmdb", DB_BYTES)]);
-    assert.deepEqual(extractFileFromTarGz(pax, "GeoLite2-City.mmdb"), DB_BYTES);
+    assert.deepEqual(await extractFileFromTarGz(pax, "GeoLite2-City.mmdb"), DB_BYTES);
 
     const longName = Buffer.from("a/very/long/path/GeoLite2-City.mmdb\0");
     const gnu = tarGz([tarEntry("././@LongLink", longName, "L"), tarEntry("truncated.mmdb", DB_BYTES)]);
-    assert.deepEqual(extractFileFromTarGz(gnu, "GeoLite2-City.mmdb"), DB_BYTES);
+    assert.deepEqual(await extractFileFromTarGz(gnu, "GeoLite2-City.mmdb"), DB_BYTES);
 });
 
 test("ensureGeoDb: downloads from MaxMind with basic auth, verifies sha256, writes meta", async () => {
@@ -200,6 +200,41 @@ test("readBodyCapped: cap aborts while streaming, not after buffering", async ()
     await assert.rejects(() => readBodyCapped(response, 1000), /larger than sanity cap/);
     assert.equal(cancelled, true);
 
-    const declared = { headers: { get: () => "999999" }, arrayBuffer: async () => Buffer.alloc(0) };
+    let declaredCancelled = false;
+    const declared = {
+        headers: { get: () => "999999" },
+        body: {
+            cancel: async () => {
+                declaredCancelled = true;
+            },
+        },
+        arrayBuffer: async () => Buffer.alloc(0),
+    };
     await assert.rejects(() => readBodyCapped(declared, 1000), /larger than sanity cap/);
+    assert.equal(declaredCancelled, true, "declared over-cap body is cancelled, not left streaming");
+});
+
+test("ensureGeoDb: one deadline signal spans the whole redirect chain", async () => {
+    const dir = tmpDir();
+    const tarball = tarGz([tarEntry("GeoLite2-City.mmdb", DB_BYTES)]);
+    const checksum = sha256Hex(tarball);
+    const signals = [];
+    let cdnCalls = 0;
+    const fetchImpl = async (url, opts = {}) => {
+        signals.push(opts.signal);
+        if (url.includes("download.maxmind.com")) {
+            return {
+                ok: false,
+                status: 302,
+                headers: { get: (name) => (name === "location" ? "https://cdn.example.invalid/file" : null) },
+                body: { cancel: async () => {} },
+            };
+        }
+        const body = ++cdnCalls === 1 ? Buffer.from(`${checksum}  GeoLite2-City.tar.gz\n`) : tarball;
+        return { ok: true, status: 200, headers: { get: () => null }, arrayBuffer: async () => body };
+    };
+    await ensureGeoDb(dir, { ...CREDS, fetchImpl, now: NOW });
+    assert.equal(signals.length, 4);
+    assert.ok(signals[0] && signals[0] === signals[1], "checksum redirect hops share one deadline");
+    assert.ok(signals[2] && signals[2] === signals[3], "tarball redirect hops share one deadline");
 });

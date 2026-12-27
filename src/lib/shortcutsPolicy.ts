@@ -1,5 +1,5 @@
 // Shortcut cap shared by boot/bridge: an abuse bound, not a product limit — a user's
-// shortcuts.json may hold hundreds, so it sits far above the default set while bounding IPC
+// shortcuts.json may hold hundreds, so it sits far above the default set while bounding RPC
 // payload and registration work.
 export const MAX_SHORTCUTS = 1024;
 

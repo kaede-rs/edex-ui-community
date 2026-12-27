@@ -33,7 +33,7 @@
         onRemoved?: () => void;
         children?: Snippet;
     } = $props();
-    // svelte-ignore state_referenced_locally -- options snapshot at construction, as the class read them
+    // svelte-ignore state_referenced_locally -- options snapshot at construction
     const { options, onclose, handle, onRemoved, children } = props;
 
     if (!options || !options.type) throw new Error("Missing parameters");
@@ -148,7 +148,7 @@
 
     // Publish the imperative handle before insertion so focus()
     // (called from the setup action) and other modals' unfocus
-    // sweeps see a complete instance, as the class constructor did.
+    // sweeps see a complete instance.
     handle.type = type;
     handle.id = id;
     handle.title = title;
@@ -216,6 +216,13 @@
 
         draggedModal.zindex = draggedModal.getAttribute("style");
 
+        function applyDragStyle(dragging: boolean): void {
+            draggedModal.setAttribute(
+                "style",
+                `${draggedModal.zindex}${dragging ? "background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);" : ""}left: ${draggedModal.posX}px;top: ${draggedModal.posY}px;`
+            );
+        }
+
         // Wait for correct rendering of medias and such before calculating rect size
         setTimeout(() => {
             const rect = draggedModal.getBoundingClientRect();
@@ -227,10 +234,7 @@
             draggedModal.lastMouseX = e.clientX;
             draggedModal.lastMouseY = e.clientY;
 
-            draggedModal.setAttribute(
-                "style",
-                `${draggedModal.zindex}background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);left: ${draggedModal.posX}px;top: ${draggedModal.posY}px;`
-            );
+            applyDragStyle(true);
 
             window.addEventListener("mousemove", modalMousemoveHandler);
             window.addEventListener("mouseup", modalMouseupHandler);
@@ -241,17 +245,11 @@
             draggedModal.lastMouseX = e.clientX;
             draggedModal.lastMouseY = e.clientY;
 
-            draggedModal.setAttribute(
-                "style",
-                `${draggedModal.zindex}background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);left: ${draggedModal.posX}px;top: ${draggedModal.posY}px;`
-            );
+            applyDragStyle(true);
         }
         function modalMouseupHandler(): void {
             window.removeEventListener("mousemove", modalMousemoveHandler);
-            draggedModal.setAttribute(
-                "style",
-                `${draggedModal.zindex}left: ${draggedModal.posX}px;top: ${draggedModal.posY}px;`
-            );
+            applyDragStyle(false);
 
             window.removeEventListener("mouseup", modalMouseupHandler);
         }
@@ -261,10 +259,7 @@
             draggedModal.lastMouseX = (e.changedTouches[0] as Touch).clientX;
             draggedModal.lastMouseY = (e.changedTouches[0] as Touch).clientY;
 
-            draggedModal.setAttribute(
-                "style",
-                `${draggedModal.zindex}background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);left: ${draggedModal.posX}px;top: ${draggedModal.posY}px;`
-            );
+            applyDragStyle(true);
 
             window.addEventListener("touchmove", modalTouchmoveHandler);
             window.addEventListener("touchend", modalTouchendHandler);
@@ -275,17 +270,11 @@
             draggedModal.lastMouseX = (e.changedTouches[0] as Touch).clientX;
             draggedModal.lastMouseY = (e.changedTouches[0] as Touch).clientY;
 
-            draggedModal.setAttribute(
-                "style",
-                `${draggedModal.zindex}background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);left: ${draggedModal.posX}px;top: ${draggedModal.posY}px;`
-            );
+            applyDragStyle(true);
         }
         function modalTouchendHandler(): void {
             window.removeEventListener("touchmove", modalTouchmoveHandler);
-            draggedModal.setAttribute(
-                "style",
-                `${draggedModal.zindex}left: ${draggedModal.posX}px;top: ${draggedModal.posY}px;`
-            );
+            applyDragStyle(false);
 
             window.removeEventListener("touchend", modalTouchendHandler);
         }

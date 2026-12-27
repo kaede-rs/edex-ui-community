@@ -73,10 +73,14 @@ const SVG_REF_ATTRS = new Set([
     "lowsrc",
 ]);
 
+// Out-of-range numeric references decode to U+FFFD in browsers;
+// fromCodePoint would throw RangeError on them instead.
+const codePointOrReplacement = (n) => (n <= 0x10ffff ? String.fromCodePoint(n) : "\uFFFD");
+
 function decodeEntitiesForCheck(value) {
     return value
-        .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-        .replace(/&#(\d+);?/g, (_, dec) => String.fromCodePoint(Number.parseInt(dec, 10)))
+        .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => codePointOrReplacement(Number.parseInt(hex, 16)))
+        .replace(/&#(\d+);?/g, (_, dec) => codePointOrReplacement(Number.parseInt(dec, 10)))
         .replace(
             /&(colon|tab|newline);/gi,
             (_, name) => ({ colon: ":", tab: "\t", newline: "\n" })[name.toLowerCase()]
@@ -86,7 +90,7 @@ function decodeEntitiesForCheck(value) {
 function cssIsDangerous(css) {
     // Decode CSS escapes first: "@\69mport" and "u\72l(" are the same constructs.
     const decoded = css
-        .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
+        .replace(/\\([0-9a-f]{1,6})\s?/gi, (_, hex) => codePointOrReplacement(Number.parseInt(hex, 16)))
         .replace(/\\(.)/g, "$1");
     if (/@import|expression\s*\(|javascript:|vbscript:|-moz-binding|behavior\s*:/i.test(decoded)) return true;
     const urls = [...decoded.matchAll(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi)];
@@ -130,15 +134,23 @@ export function sanitizeSvg(svg) {
     for (const match of svg.matchAll(token)) {
         const [raw, cdata, name, attrText, selfClose] = match;
         if (cdata !== undefined) {
-            if (!dropDepth && inStyle) out += cleanStyleText(cdata);
+            // CDATA is unwrapped into <style> text: a "<" inside
+            // (</style><img onerror>) would break out of the style
+            // element in the DOM, so such a block is dropped whole.
+            if (!dropDepth && inStyle && !cdata.includes("<")) out += cleanStyleText(cdata);
             continue;
         }
         if (name === undefined) {
             if (dropDepth) continue;
-            // Comments pass through: shipped icons carry license
-            // attribution in them, and they are inert in the DOM.
+            // Well-formed comments pass through (shipped icons carry
+            // license attribution in them). Abrupt closings do not:
+            // "<!-->" and "<!--->" end the comment in the DOM, and
+            // "--!>" ends it early, so a token the regex reads as
+            // one comment could smuggle markup past this pass.
+            // Anything whose body holds "--" or "<" is dropped.
             if (raw.startsWith("<!--")) {
-                out += raw;
+                const body = raw.slice(4, -3);
+                if (!body.includes("--") && !body.includes("<")) out += raw;
                 continue;
             }
             out += inStyle ? cleanStyleText(raw) : raw;

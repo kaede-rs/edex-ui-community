@@ -1,5 +1,5 @@
-// Main-process boot without Electron. Window/RPC/terminal/sysinfo wiring here or behind
-// BootHooks; bridge handlers consume BootContext and register against the RPC registry.
+// Main-process boot: window/RPC/terminal/sysinfo wiring here or behind BootHooks;
+// bridge handlers consume BootContext and register against the RPC registry.
 import { BrowserView, BrowserWindow, BuildConfig, GlobalShortcut, Screen, Utils } from "electrobun/main";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -36,9 +36,8 @@ import type {
     WindowAdapter,
 } from "./bootContext.js";
 
-// signale is dropped with Electron: a prefixed console logger is
-// the whole surface boot/bridge use, and one less dependency in
-// the bundled main process.
+// A prefixed console logger is the whole surface boot/bridge
+// use; no logging dependency in the bundled main process.
 function makeLogger(): BootLogger {
     const write =
         (level: string) =>
@@ -298,7 +297,6 @@ function migrateAndSeedUserData(paths: BootPaths): void {
 
 function createFsCaps(paths: BootPaths): FsCapabilities {
     // FS capabilities: seed roots are only userData themes/keyboards/fonts; cwd grants come later.
-    // Main-owned config protected/sealed from the FS bridge exactly as under Electron.
     return new FsCapabilities({
         seedRoots: [paths.themesDir, paths.kblayoutsDir, paths.fontsDir],
         protectedFiles: [paths.settingsFile, paths.shortcutsFile],
@@ -331,35 +329,52 @@ function createAssetMirror(paths: BootPaths): { mirrorReady: Promise<void>; star
 type InstanceLock = NonNullable<Awaited<ReturnType<typeof acquireInstanceLock>>>;
 
 interface Lifecycle {
-    shutdown: () => void;
+    shutdown: () => Promise<void>;
     quit: (code?: number) => void;
     relaunch: () => void;
 }
 
-function createLifecycle(hooks: BootHooks, lock: InstanceLock): Lifecycle {
-    let shuttingDown = false;
+// Shutdown grace is awaited before exit (worker release messages
+// need their beat to land), but never unbounded: a wedged hook
+// must not turn quit into a hang.
+const SHUTDOWN_GRACE_MS = 3000;
 
-    const shutdown = (): void => {
-        if (shuttingDown) return;
-        shuttingDown = true;
-        try {
-            hooks.shutdown();
-        } catch (err) {
-            log.warn(`Shutdown hook failed: ${err instanceof Error ? err.message : String(err)}`);
-        }
-        unregisterAllGlobalShortcuts();
-        lock.release();
+async function awaitShutdown(shutdown: () => Promise<void>): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, SHUTDOWN_GRACE_MS);
+    });
+    await Promise.race([shutdown(), timedOut]);
+    clearTimeout(timer);
+}
+
+function createLifecycle(hooks: BootHooks, lock: InstanceLock): Lifecycle {
+    let shutdownPromise: Promise<void> | null = null;
+
+    const shutdown = (): Promise<void> => {
+        shutdownPromise ??= (async () => {
+            try {
+                await hooks.shutdown();
+            } catch (err) {
+                log.warn(`Shutdown hook failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+            unregisterAllGlobalShortcuts();
+            lock.release();
+        })();
+        return shutdownPromise;
     };
 
     let quitting = false;
     const quit = (code = 0): void => {
         if (quitting) return;
         quitting = true;
-        shutdown();
-        log.complete("Shutting down...");
-        // Utils.quit fires before-quit and cleans up native state;
-        // process.exit is overridden by Electrobun to the same path.
-        if (!Utils.quit(code)) process.exit(code);
+        void (async () => {
+            await awaitShutdown(shutdown);
+            log.complete("Shutting down...");
+            // Utils.quit fires before-quit and cleans up native state;
+            // process.exit is overridden by Electrobun to the same path.
+            if (!Utils.quit(code)) process.exit(code);
+        })();
     };
 
     const relaunch = (): void => {
@@ -478,6 +493,25 @@ function buildBootContext(deps: BootContextDeps): BootContext {
     // flood browser tabs at invoke rate. One open per second is
     // far above any human click cadence.
     let lastOpenExternalAt = 0;
+    // Settings cache keyed by file identity: geo/ping invokes read
+    // settings per call, and a full read+parse+validate each time
+    // is sync main-process work (plus repeated warnings for a
+    // broken file). statSync per call keeps freshness exact: any
+    // rewrite (atomic rename changes ino/mtime) reloads.
+    let settingsCache: { key: string; settings: BootSettings } | null = null;
+    const readSettingsSync = (): BootSettings => {
+        let key = "missing";
+        try {
+            const stat = fs.statSync(paths.settingsFile);
+            key = `${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+        } catch {
+            // Missing/unreadable: loadSettings falls back to defaults.
+        }
+        if (settingsCache?.key === key) return settingsCache.settings;
+        const settings = loadSettings(paths.settingsFile);
+        settingsCache = { key, settings };
+        return settings;
+    };
     const reject = (message: string): never => {
         log.warn(`Bridge validation: ${message}`);
         throw new Error(message);
@@ -515,7 +549,7 @@ function buildBootContext(deps: BootContextDeps): BootContext {
         },
         bootTiming,
         readJsonFile,
-        readSettingsSync: () => loadSettings(paths.settingsFile),
+        readSettingsSync,
         reject,
         confirmInMain,
         requireAbsolutePath: (value, label) => {
@@ -540,9 +574,12 @@ function buildBootContext(deps: BootContextDeps): BootContext {
         unregisterAllGlobalShortcuts,
         openExternal: (url) => {
             const now = Date.now();
-            if (now - lastOpenExternalAt < 1000) return false;
+            if (now - lastOpenExternalAt < 1000) return "cooldown";
+            // Only a successful open starts the cooldown: an OS
+            // refusal must not also block the user's retry.
+            if (!Utils.openExternal(url)) return false;
             lastOpenExternalAt = now;
-            return Utils.openExternal(url);
+            return true;
         },
         openPath: (target) => Utils.openPath(target),
         quit,
@@ -566,7 +603,7 @@ async function showMessageBoxWithTimeout(title: string, message: string): Promis
     await Promise.race([dialog, timeout]);
 }
 
-function installFatalHandlers(shutdown: () => void, lock: InstanceLock): void {
+function installFatalHandlers(shutdown: () => Promise<void>, lock: InstanceLock): void {
     // Crash path: log, tell user, tear down, exit — exactly once, never a black window with dead main.
     let uncaughtHandled = false;
     const fatalExit = (err: unknown): void => {
@@ -579,8 +616,8 @@ function installFatalHandlers(shutdown: () => void, lock: InstanceLock): void {
         void showMessageBoxWithTimeout(
             "eDEX-UI Community crashed",
             err instanceof Error ? err.message : "Cannot retrieve error message."
-        ).finally(() => {
-            shutdown();
+        ).finally(async () => {
+            await awaitShutdown(shutdown);
             process.exit(1);
         });
     };
@@ -672,7 +709,7 @@ export async function boot(options: BootOptions): Promise<BootContext> {
             "eDEX-UI Community failed to start",
             err instanceof Error ? err.message : String(err)
         );
-        shutdown();
+        await awaitShutdown(shutdown);
         process.exit(1);
     }
 
@@ -910,9 +947,9 @@ function createWindow(ctx: BootContext, settings: BootSettings, deps: InitDeps):
             `size ${JSON.stringify(display.size)} workAreaSize ${JSON.stringify(display.workAreaSize)} ` +
             `scaleFactor ${display.scaleFactor}`
     );
-    // Forced fullscreen: compositor decides size (reported geometry overflowed Hyprland outputs
-    // under Electron); only output origin passed. Electrobun requires a frame size, so seed with
-    // the work area and let setFullScreen take over immediately.
+    // Forced fullscreen: the compositor decides size, so only the
+    // output origin is passed. Electrobun requires a frame size:
+    // seed with the work area, setFullScreen takes over at once.
     const geometry = planWindowGeometry(settings, display);
     const frame = geometry.fullscreen
         ? {

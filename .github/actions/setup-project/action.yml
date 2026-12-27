@@ -4,8 +4,10 @@ description: >-
     setup-bun reads it), restore/save the Bun install cache, and
     optionally run bun install --frozen-lockfile. Caller checks
     out first. Only the build matrix saves the cache (one leg per
-    OS/arch, so saves never race on the same key); other jobs
-    restore-only.
+    OS/arch, so saves never race on the same key), and only on
+    refs/heads/main: a PR leg in save mode restores read-only
+    instead, so PR code cannot seed the cache main later installs
+    from (same rule as setup-hutch). Other jobs restore-only.
 inputs:
     cache-mode:
         description: save, restore, or none
@@ -21,7 +23,7 @@ runs:
           with:
               bun-version-file: .bun-version
         - name: Cache Bun install cache
-          if: inputs.cache-mode == 'save'
+          if: inputs.cache-mode == 'save' && github.ref == 'refs/heads/main'
           uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
           with:
               path: ~/.bun/install/cache
@@ -29,7 +31,7 @@ runs:
               restore-keys: |
                   ${{ runner.os }}-${{ runner.arch }}-bun-
         - name: Restore Bun install cache
-          if: inputs.cache-mode == 'restore'
+          if: inputs.cache-mode == 'restore' || (inputs.cache-mode == 'save' && github.ref != 'refs/heads/main')
           uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
           with:
               path: ~/.bun/install/cache

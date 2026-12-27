@@ -143,8 +143,8 @@ export const edex: EdexBridgeContract = {
         unwatch: () => invoke("fs", "unwatch"),
         exists: (path: string) => invoke("fs", "exists", path),
         readFile: (path: string, encoding: string) => invoke("fs", "readFile", path, encoding),
-        // RPC is JSON-only: main returns a single-use loopback URL marker; fetch into the Uint8Array
-        // the old IPC bridge returned (docReader hands it to pdf.js as `data`).
+        // RPC is JSON-only: main returns a single-use loopback URL marker; fetch it into the
+        // Uint8Array docReader hands to pdf.js as `data`.
         readFileBytes: async (path: string): Promise<Uint8Array> => {
             const marker = (await invoke("fs", "readFileBytes", path)) as {
                 __edexBytesUrl?: unknown;
@@ -174,7 +174,7 @@ export const edex: EdexBridgeContract = {
 
 export type EdexAdapter = typeof edex;
 
-export function installEdexAdapter(): EdexAdapter {
+function installEdexAdapter(): EdexAdapter {
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.edex = edex;
     return edex;

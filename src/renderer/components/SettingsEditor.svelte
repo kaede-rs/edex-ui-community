@@ -214,16 +214,14 @@
             key: "iface",
             desc: "Override the interface used for network monitoring",
             kind: "select",
-            // Configured value first (blank = auto-detect): showing
-            // the detected iface here pinned it into settings on
-            // every save, even when the user never touched the row.
+            // Configured value first (blank = auto-detect, so a
+            // save never pins the detected iface), then the
+            // detected iface, then the rest; each once. ifaces
+            // excludes the detected iface, not the configured one.
             options: [
                 typeof s.iface === "string" ? s.iface : "",
-                ...(typeof s.iface === "string" || !w.mods.netstat.iface ? [] : [w.mods.netstat.iface]),
-                // ifaces excludes the detected iface, not the
-                // configured one: drop it here or it appears twice
-                // when configured != detected.
-                ...ifaces.filter((iface) => iface !== s.iface),
+                ...(w.mods.netstat.iface && w.mods.netstat.iface !== s.iface ? [w.mods.netstat.iface] : []),
+                ...ifaces.filter((iface) => iface !== s.iface && iface !== w.mods.netstat.iface),
             ],
         },
         {

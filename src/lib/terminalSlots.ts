@@ -1,6 +1,7 @@
-// Extra-terminal slots: port -> null (free) | {} (reserved) | Terminal (live). The old handler
-// never returned the slot when `new Terminal` threw, so four failed spawns killed tab creation.
-// Reserve/release here so the failure path is unit-testable without Electron/node-pty.
+// Extra-terminal slots: port -> null (free) | {} (reserved) |
+// Terminal (live). A spawn throw must return its slot, or four
+// failed spawns kill tab creation. Reserve/release here keeps
+// the failure path unit-testable without a real terminal.
 
 // A live Terminal is told apart from the {} reservation placeholder
 // by its close method; that is the only member this policy touches.

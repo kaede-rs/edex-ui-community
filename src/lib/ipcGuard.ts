@@ -1,5 +1,6 @@
-// Payload caps for every bridge handler. (Electron-era sender/frame check is gone: Electrobun
-// RPC is bound to the one BrowserView, and navigationRules pin it to views://mainview/*.)
+// Payload caps for every bridge handler. (Electrobun RPC is
+// bound to the one BrowserView, and navigationRules pin it to
+// views://mainview/*.)
 const MAX_PAYLOAD_BYTES = 12 * 1024 * 1024;
 const MAX_STRING_LENGTH = 10 * 1024 * 1024;
 // 20000, not 10000: listDir returns up to 20000 entries and the renderer sends that many names

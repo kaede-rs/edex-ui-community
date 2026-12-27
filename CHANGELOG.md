@@ -14,9 +14,15 @@ v2.2.8 (GitSquared/edex-ui, archived Oct 18th, 2021); this file starts there.
   (Linux x64 runs them in the dedicated job). The legs have run
   green in CI (2026-12-20); only Linux x64 is verified on real
   hardware. The verify step asserts each leg's exact installer
-  prefix and `stable-*-update.json` name and the installer
-  binary's arch, failing closed when `file`/`lipo` is missing
-  on the runner.
+  prefix, the exact `stable-*` set for that leg (update.json,
+  payload, checksum.json, nothing else), that `SHA256SUMS`
+  covers exactly the uploaded installer + `stable-*` files, and
+  the installer binary's arch (judged on `file`'s description
+  after the path, so an arch token in the path cannot pass a
+  wrong-arch binary), failing closed when `file`/`lipo` is
+  missing on the runner. Cache saves (Bun install cache and
+  Hutch/devkit alike) are restricted to `main`; PR legs restore
+  read-only.
   A per-leg launch-smoke job boots both the dev build and the
   stable installer, waiting for the frontend to connect, the
   launcher to still be alive after, and no renderer error

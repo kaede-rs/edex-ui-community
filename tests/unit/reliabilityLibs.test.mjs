@@ -121,6 +121,11 @@ test("findFreePort: free start probes once; busy range scans in parallel batches
 test("attemptPorts: bind conflict retries next port, other errors propagate, exhaustion is bounded", async () => {
     const conflict = () => Object.assign(new Error("listen EADDRINUSE"), { code: "EADDRINUSE" });
     assert.equal(isBindConflict(conflict()), true);
+    // Windows excluded ranges refuse with EACCES: conflict there,
+    // privilege error (not a conflict) on POSIX.
+    const eacces = () => Object.assign(new Error("listen EACCES"), { code: "EACCES" });
+    assert.equal(isBindConflict(eacces(), "win32"), true);
+    assert.equal(isBindConflict(eacces(), "linux"), false);
     assert.equal(isBindConflict(new Error("nope")), false);
     assert.equal(isBindConflict(null), false);
 

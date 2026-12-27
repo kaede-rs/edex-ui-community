@@ -1,6 +1,7 @@
-// Row diff plan: render() used to rebuild via innerHTML and re-run the reveal animation (30ms +
-// sound per entry — 500 files took ~15s). Rows keyed by identity keep their DOM element/scroll;
-// only new/changed rows animate, vanished rows are removed.
+// Row diff plan: a full innerHTML rebuild re-runs the reveal
+// animation (30ms + sound per entry — 500 files ~15s). Rows
+// keyed by identity keep their DOM element/scroll; only
+// new/changed rows animate, vanished rows are removed.
 
 export interface FsRow {
     key: string;

@@ -36,20 +36,26 @@ declare global {
         networkStats: (
             iface: string
         ) => Promise<Array<{ tx_sec: number; rx_sec: number; tx_bytes: number; rx_bytes: number }>>;
-        processesTop: () => Promise<{ list: SiProcess[] }>;
-        processesAggTop: () => Promise<{ list: SiProcess[] }>;
+        processesTop: () => Promise<{ list: SiProcessTop[] }>;
+        processesAggTop: () => Promise<{ list: SiProcessTop[] }>;
         processes: () => Promise<{ list: SiProcess[] }>;
     }
 
-    interface SiProcess {
+    // Top views ship pid/name/cpu/mem only (main trims the rest);
+    // the full list adds the modal fields. runtime is derived in
+    // the renderer from started, never sent by main.
+    interface SiProcessTop {
         pid: number;
         name: string;
-        user: string;
         cpu: number;
         mem: number;
+    }
+
+    interface SiProcess extends SiProcessTop {
+        user: string;
         state: string;
         started: string;
-        runtime: Date;
+        runtime?: Date;
     }
 
     interface HowlLike {
@@ -102,6 +108,6 @@ declare global {
                 addConstellation: (constellation: { lat: number; lon: number; altitude: number }[]) => void;
             };
         };
-        passwordMode: string;
+        passwordMode: "true" | "false";
     }
 }

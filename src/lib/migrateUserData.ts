@@ -156,9 +156,9 @@ export function migrateUserData(
         if (path.resolve(newUserDataDir) === path.resolve(oldUserDataDir)) return [];
         const newSettings = path.join(newUserDataDir, "settings.json");
         const oldSettings = path.join(oldUserDataDir, "settings.json");
-        // A partial migration leaves a pending marker naming its source:
-        // settings.json alone used to read as "done", stranding the
-        // items that failed. Only that source resumes; other candidates
+        // A partial migration leaves a pending marker naming its
+        // source: settings.json alone does not mean "done" while
+        // items failed. Only that source resumes; other candidates
         // still see settings present and stay out.
         const pendingFile = path.join(newUserDataDir, ".edex-migration-pending");
         let pendingSource: string | null = null;
@@ -167,8 +167,16 @@ export function migrateUserData(
             // "<source>\n<permanent-failure attempts>"; a legacy
             // marker is just the source line (attempts 0).
             const [sourceLine, attemptsLine] = readFileCappedSync(pendingFile, 4096).toString("utf-8").split("\n");
-            pendingSource = (sourceLine ?? "").trim();
-            pendingAttempts = Number.parseInt(attemptsLine ?? "", 10) || 0;
+            // No trim: leading/trailing spaces are legal in a
+            // directory name, and trimming would make the marker
+            // never match its source again. Only a CRLF remnant goes.
+            pendingSource = (sourceLine ?? "").replace(/\r$/, "") || null;
+            // Clamp: a corrupt/hand-edited marker (negative, huge)
+            // must not stretch or skip the permanent-failure cap.
+            pendingAttempts = Math.min(
+                MAX_PERMANENT_ATTEMPTS,
+                Math.max(0, Number.parseInt(attemptsLine ?? "", 10) || 0)
+            );
         } catch {
             // No pending migration.
         }

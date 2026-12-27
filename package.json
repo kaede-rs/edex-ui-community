@@ -17,15 +17,17 @@
         "bun": ">=1.5.0"
     },
     "scripts": {
-        "start": "bun run build:view -- --dev && bun run build:worker -- --dev && hutch electrobun dev",
+        "start": "bun run build:bundles:dev && hutch electrobun dev",
         "lint": "bun lint --no-script . && bun check && svelte-check && bun fmt --check",
         "test:unit": "bun test tests/unit",
         "test:coverage": "bun test tests/unit --coverage",
         "checksum": "bun tools/checksum-artifacts.js",
         "build:view": "bun tools/build-view.ts",
         "build:worker": "bun tools/build-worker.ts",
-        "build:dev": "bun run build:view -- --dev && bun run build:worker -- --dev && hutch electrobun build --env=dev",
-        "build:stable": "bun run build:view && bun run build:worker && hutch electrobun build --env=stable"
+        "build:bundles": "bun run build:view && bun run build:worker",
+        "build:bundles:dev": "bun run build:view -- --dev && bun run build:worker -- --dev",
+        "build:dev": "bun run build:bundles:dev && hutch electrobun build --env=dev",
+        "build:stable": "bun run build:bundles && hutch electrobun build --env=stable"
     },
     "repository": {
         "type": "git",

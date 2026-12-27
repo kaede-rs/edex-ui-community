@@ -107,7 +107,7 @@ export function registerAssetsBridge(ctx: BootContext): void {
         }
     });
     // Icon subset by name: full file-icons.json is 3.1MB/1664 icons and structured clone copies it
-    // per IPC call; renderer asks only for fixed UI icons + names matchIcons returned.
+    // per RPC call; renderer asks only for fixed UI icons + names matchIcons returned.
     registerInvoke("assets", "getIcons", (names) => {
         if (!Array.isArray(names) || names.length > 2048) reject("names must be an array of at most 2048 entries");
         const all = loadFileIcons();

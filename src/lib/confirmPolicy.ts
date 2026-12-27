@@ -243,11 +243,6 @@ export function settingsChangeConfirmation(current: unknown, next: unknown): { r
     return { reason: changes.join(", "), detail: detailLines("this settings change", lines) };
 }
 
-export function settingsChangeConfirmationReason(current: unknown, next: unknown): string | null {
-    const confirmation = settingsChangeConfirmation(current, next);
-    return confirmation ? confirmation.reason : null;
-}
-
 function shellShortcutSet(shortcuts: unknown): Set<string> {
     if (!Array.isArray(shortcuts)) return new Set();
     return new Set(
@@ -257,15 +252,10 @@ function shellShortcutSet(shortcuts: unknown): Set<string> {
     );
 }
 
-// True when the new registration adds/changes a shell shortcut
-// relative to the shortcuts file on disk. Re-registering the
-// on-disk set at boot (the normal path) never prompts.
-export function shellShortcutsNeedConfirmation(onDisk: unknown, next: unknown): boolean {
-    return shellShortcutsConfirmationDetail(onDisk, next) !== null;
-}
-
-// Dialog detail for added/changed shell shortcuts: trigger +
-// command for each, so the user sees what would run.
+// Dialog detail for added/changed shell shortcuts (trigger +
+// command for each, so the user sees what would run); null when
+// the new set adds nothing over the shortcuts file on disk, so
+// re-registering the on-disk set at boot never prompts.
 export function shellShortcutsConfirmationDetail(onDisk: unknown, next: unknown): string | null {
     const before = shellShortcutSet(onDisk);
     const lines: string[] = [];

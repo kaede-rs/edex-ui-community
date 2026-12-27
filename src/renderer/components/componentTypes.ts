@@ -56,7 +56,7 @@ export type TerminalClientOptions = {
     port?: number;
     retryConnect?: boolean;
 };
-// Imperative shape = old TerminalClient instance: window.term[0..4] holds these; callers assign
+// Imperative handle: window.term[0..4] holds these; callers assign
 // oncwdchange/onprocesschange/onclose after creation, read off the handle at call time.
 export type TerminalClientHandle = {
     xTerm: new (options: Record<string, unknown>) => XTermLike;

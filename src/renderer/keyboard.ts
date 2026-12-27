@@ -70,8 +70,8 @@ window.remakeKeyboard = async (layout?: string): Promise<void> => {
         await unmount(keyboardInstance);
         keyboardInstance = null;
     }
-    // unmount removed the old section; a placeholder keeps the
-    // mount position (body end, after filesystem) identical.
+    // Placeholder keeps the mount position (body end, after
+    // filesystem) after unmount removes the section.
     document.body.insertAdjacentHTML(
         "beforeend",
         `<section id="keyboard" style="opacity:0; width: 0px; overflow: hidden;"></section>`

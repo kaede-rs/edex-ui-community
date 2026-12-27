@@ -130,7 +130,7 @@ test("shortcuts: macOS Cmd twin of a known trigger needs no confirm", async () =
     );
 });
 
-function shellCtx({ confirm = async () => true, fsCaps } = {}) {
+function shellCtx({ confirm = async () => true, fsCaps, openExternal } = {}) {
     resetRPCRegistry();
     const opened = [];
     const confirms = [];
@@ -142,10 +142,12 @@ function shellCtx({ confirm = async () => true, fsCaps } = {}) {
             confirms.push({ title, detail });
             return (await confirm(title, detail)) ? { allowed: true } : { allowed: false, reason: "cancelled" };
         },
-        openExternal: (url) => {
-            opened.push(url);
-            return true;
-        },
+        openExternal:
+            openExternal ??
+            ((url) => {
+                opened.push(url);
+                return true;
+            }),
         openPath: (target) => {
             opened.push(target);
             return true;
@@ -443,4 +445,17 @@ test("instance lock: attempt cap still requests focus instead of vanishing", asy
         timers.restore();
         fs.rmSync(dir, { recursive: true, force: true });
     }
+});
+
+test("openExternal: cooldown refusal says so, distinct from OS failure", async () => {
+    shellCtx({ openExternal: () => "cooldown" });
+    await assert.rejects(
+        invoke("shell", "openExternal", ["https://github.com/kaede-rs/edex-ui-community/releases/tag/v4.0.0"]),
+        /rate-limited/
+    );
+    shellCtx({ openExternal: () => false });
+    await assert.rejects(
+        invoke("shell", "openExternal", ["https://github.com/kaede-rs/edex-ui-community/releases/tag/v4.0.0"]),
+        /openExternal failed/
+    );
 });

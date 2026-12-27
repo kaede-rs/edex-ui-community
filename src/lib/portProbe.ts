@@ -55,8 +55,13 @@ export async function findFreePort(
 // Whether err is a bind conflict worth retrying on the next port
 // (the probe->bind TOCTOU window: another process can take the
 // probed port before the terminal server binds it).
-export function isBindConflict(err: unknown): boolean {
-    return !!err && typeof err === "object" && (err as NodeJS.ErrnoException).code === "EADDRINUSE";
+export function isBindConflict(err: unknown, platform: string = process.platform): boolean {
+    if (!err || typeof err !== "object") return false;
+    const code = (err as NodeJS.ErrnoException).code;
+    // Windows excluded port ranges (Hyper-V/WSL reservations)
+    // refuse bind with EACCES, not EADDRINUSE: same retry-next
+    // verdict. POSIX EACCES is a privilege error, not a conflict.
+    return code === "EADDRINUSE" || (platform === "win32" && code === "EACCES");
 }
 
 // attempt(port) per candidate until one succeeds. Only bind conflicts advance; other failures
@@ -64,14 +69,15 @@ export function isBindConflict(err: unknown): boolean {
 // port/value null with the last bind error for caller guidance.
 export async function attemptPorts<T>(
     ports: number[],
-    attempt: (port: number) => Promise<T>
+    attempt: (port: number) => Promise<T>,
+    platform: string = process.platform
 ): Promise<{ port: number; value: T; error: null } | { port: null; value: null; error: Error | null }> {
     let lastError: Error | null = null;
     for (const port of ports) {
         try {
             return { port, value: await attempt(port), error: null };
         } catch (err) {
-            if (!isBindConflict(err)) throw err;
+            if (!isBindConflict(err, platform)) throw err;
             lastError = err as Error;
         }
     }

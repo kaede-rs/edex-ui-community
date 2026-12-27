@@ -1,6 +1,6 @@
 // GeoLite2-City fetch from MaxMind directly (Node builtins): the fork must not redistribute it
 // (needs a Commercial Redistribution License), so each user downloads with their own account ID
-// + key after opting in (geoIpLookup, default off); the old mirror path is removed. Lifecycle:
+// + key after opting in (geoIpLookup, default off). Lifecycle:
 // attribution in README/NOTICES/settings; refresh at most daily; a >30-day copy that cannot
 // refresh is deleted and lookup disables (undated cached copies count as expired); deleting the
 // key deletes the DB. Integrity: sha256 from MaxMind's endpoint (same origin: detects corruption,
@@ -26,9 +26,14 @@ export const REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MAX_DB_AGE_MS = 30 * REFRESH_INTERVAL_MS;
 
 // Extract one regular file (by basename) from a .tar.gz buffer; other entries skipped by size so
-// archive paths never reach disk. Handles ustar prefix, pax path= and GNU long names.
-export function extractFileFromTarGz(tarGz: Buffer, wantedBasename: string): Buffer {
-    const tar = zlib.gunzipSync(tarGz, { maxOutputLength: MAX_DB_BYTES + 1024 * 1024 });
+// archive paths never reach disk. Handles ustar prefix, pax path= and GNU long names. Async
+// gunzip: the sync form blocked the main process ~225ms on the ~70MB tar.
+export async function extractFileFromTarGz(tarGz: Buffer, wantedBasename: string): Promise<Buffer> {
+    const tar = await new Promise<Buffer>((resolve, reject) => {
+        zlib.gunzip(tarGz, { maxOutputLength: MAX_DB_BYTES + 1024 * 1024 }, (err, out) =>
+            err ? reject(err) : resolve(out)
+        );
+    });
     let offset = 0;
     let longName: string | null = null;
     while (offset + 512 <= tar.length) {
@@ -54,7 +59,9 @@ export function extractFileFromTarGz(tarGz: Buffer, wantedBasename: string): Buf
         longName = null;
         if ((type === "0" || type === "\0") && path.posix.basename(name) === wantedBasename) {
             if (size > MAX_DB_BYTES) throw new Error("geo DB larger than sanity cap");
-            return Buffer.from(data);
+            // View into the tar buffer, not a copy: the caller
+            // hashes/writes it and drops both buffers together.
+            return Buffer.from(data.buffer, data.byteOffset, data.length);
         }
     }
     throw new Error(`geo DB tarball has no ${wantedBasename} entry`);
@@ -81,6 +88,19 @@ function tarEntryName(header: Buffer): string {
 
 export function sha256Hex(buffer: Buffer): string {
     return crypto.createHash("sha256").update(buffer).digest("hex");
+}
+
+// Chunked hash for the ~30MB tarball / ~70MB DB: one update()
+// over either blocks main for tens of ms; yielding between
+// 4MiB slices keeps each block in single-digit ms.
+async function sha256HexChunked(buffer: Buffer): Promise<string> {
+    const hash = crypto.createHash("sha256");
+    const CHUNK = 4 * 1024 * 1024;
+    for (let offset = 0; offset < buffer.length; offset += CHUNK) {
+        hash.update(buffer.subarray(offset, offset + CHUNK));
+        if (offset + CHUNK < buffer.length) await new Promise((resolve) => setImmediate(resolve));
+    }
+    return hash.digest("hex");
 }
 
 function dbPathFor(cacheDir: string): string {
@@ -194,6 +214,9 @@ export async function deleteGeoDb(cacheDir: string): Promise<void> {
 export async function readBodyCapped(response: Response, maxBytes: number): Promise<Buffer> {
     const declared = Number(response.headers?.get?.("content-length"));
     if (Number.isFinite(declared) && declared > maxBytes) {
+        // Cancel before throwing: an unconsumed body pins the
+        // connection (and the transfer) until timeout/GC.
+        await response.body?.cancel().catch(() => {});
         throw new Error("geo DB download larger than sanity cap");
     }
     if (!response.body || typeof response.body.getReader !== "function") {
@@ -202,7 +225,7 @@ export async function readBodyCapped(response: Response, maxBytes: number): Prom
         return buffer;
     }
     const reader = response.body.getReader();
-    const chunks: Buffer[] = [];
+    const chunks: Uint8Array[] = [];
     let total = 0;
     for (;;) {
         const { done, value } = await reader.read();
@@ -212,7 +235,9 @@ export async function readBodyCapped(response: Response, maxBytes: number): Prom
             await reader.cancel().catch(() => {});
             throw new Error("geo DB download larger than sanity cap");
         }
-        chunks.push(Buffer.from(value));
+        // Reader chunks are fresh per read; Buffer.concat below
+        // is the one copy, no per-chunk Buffer.from on top.
+        chunks.push(value);
     }
     return Buffer.concat(chunks, total);
 }
@@ -232,11 +257,15 @@ async function fetchWithAuthRedirect(
 ): Promise<Response> {
     let current = url;
     let currentHeaders = headers;
+    // One deadline for the whole redirect chain (and the body
+    // read that follows): a per-hop timeout let a slow chain
+    // stretch to 6x FETCH_TIMEOUT_MS.
+    const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
     for (let hop = 0; hop <= 5; hop++) {
         const response = await fetchImpl(current, {
             headers: currentHeaders,
             redirect: "manual",
-            signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+            signal,
         });
         if (response.status < 300 || response.status >= 400) return response;
         const location = response.headers?.get?.("location");
@@ -281,8 +310,8 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
 
     if (!opts.accountId || !opts.licenseKey) {
         // No credentials: never download, and never silently keep
-        // using a copy we cannot refresh (legacy mirror copies
-        // have no meta and count as expired).
+        // using a copy we cannot refresh (undated copies count as
+        // expired).
         if (hasDb && ageMs > MAX_DB_AGE_MS) await deleteGeoDb(cacheDir);
         throw new Error(
             "GeoIP is enabled but no MaxMind account ID / license key is configured; " +
@@ -298,6 +327,7 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
     try {
         const checksumResponse = await fetchWithAuthRedirect(fetchImpl, `${downloadUrl}?suffix=tar.gz.sha256`, headers);
         if (!checksumResponse.ok) {
+            await checksumResponse.body?.cancel().catch(() => {});
             throw new Error(`geo DB checksum fetch failed: HTTP ${checksumResponse.status}`);
         }
         const checksumText = (await readBodyCapped(checksumResponse, MAX_CHECKSUM_BYTES)).toString("utf8");
@@ -313,18 +343,21 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
         }
 
         const response = await fetchWithAuthRedirect(fetchImpl, `${downloadUrl}?suffix=tar.gz`, headers);
-        if (!response.ok) throw new Error(`geo DB download failed: HTTP ${response.status}`);
+        if (!response.ok) {
+            await response.body?.cancel().catch(() => {});
+            throw new Error(`geo DB download failed: HTTP ${response.status}`);
+        }
         const tarGz = await readBodyCapped(response, MAX_TARBALL_BYTES);
-        if (sha256Hex(tarGz) !== remoteChecksum) {
+        if ((await sha256HexChunked(tarGz)) !== remoteChecksum) {
             throw new Error("geo DB checksum mismatch after download; keeping previous copy");
         }
-        const db = extractFileFromTarGz(tarGz, `${DB_NAME}.mmdb`);
+        const db = await extractFileFromTarGz(tarGz, `${DB_NAME}.mmdb`);
         await fs.promises.mkdir(cacheDir, { recursive: true });
         // Temp + fdatasync + rename: a crash mid-write never leaves a
         // truncated database where the reader expects a valid one.
         await writeFileAtomic(dbPath, db);
         await writeFileAtomic(checksumPathFor(cacheDir), Buffer.from(remoteChecksum));
-        await writeFileAtomic(dbChecksumPathFor(cacheDir), Buffer.from(sha256Hex(db)));
+        await writeFileAtomic(dbChecksumPathFor(cacheDir), Buffer.from(await sha256HexChunked(db)));
         await writeMeta(cacheDir, { downloadedAt: now, lastCheckedAt: now });
         return dbPath;
     } catch (err) {
@@ -340,7 +373,7 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
 }
 
 // Delete a cached copy that is past the 30-day EULA window (or of
-// unknown age, e.g. left by the old mirror path). Called when
+// unknown age). Called when
 // GeoIP cannot refresh: disabled, or enabled without credentials.
 export async function pruneExpiredGeoDb(cacheDir: string, now: number = Date.now()): Promise<boolean> {
     const hasDb = await fs.promises

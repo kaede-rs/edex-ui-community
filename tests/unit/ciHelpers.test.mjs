@@ -50,6 +50,18 @@ test("find_app_binary prefers app-named executable, warns on fallback, any skips
     const any = run(`find_app_binary ${JSON.stringify(dir)} MyApp "pre " " post" "" any; echo "PICK:$FOUND_CANDIDATE"`);
     assert.doesNotMatch(any, /::warning::/);
     assert.match(any, new RegExp(`PICK:${dir}/launcher`));
+
+    // "any" drops the executable filter on the fallback too (the
+    // arch check only lipos the pick); without it, a lone
+    // non-executable binary is not picked at all.
+    const bare = fixture({ bun: 0o755, "x-helper": 0o755, other: 0o644 });
+    const anyFallback = run(
+        `find_app_binary ${JSON.stringify(bare)} MyApp "pre " " post" "" any; echo "PICK:$FOUND_CANDIDATE"`
+    );
+    assert.match(anyFallback, /::warning::pre .*other post/);
+    assert.match(anyFallback, new RegExp(`PICK:${bare}/other`));
+    const noPick = run(`find_app_binary ${JSON.stringify(bare)} MyApp "pre " " post"; echo "PICK:$FOUND_CANDIDATE"`);
+    assert.match(noPick, /PICK:\s*$/m);
 });
 
 test("expand_archive_zip fails closed with caller error + diagnostics when tools are missing", () => {
@@ -79,8 +91,17 @@ test("CI config pins: installer hashes in hutch cache key, main-only save, paylo
 
     const project = fs.readFileSync(path.join(root, ".github", "actions", "setup-project", "action.yml"), "utf8");
     assert.equal(project.match(/hashFiles\('bun\.lock', '\.bun-version'\)/g)?.length, 2);
+    // Same main-only save rule as setup-hutch: a PR leg in save
+    // mode restores read-only, never seeds the cache.
+    assert.match(project, /cache-mode == 'save' && github\.ref == 'refs\/heads\/main'/);
+    assert.match(project, /cache-mode == 'save' && github\.ref != 'refs\/heads\/main'/);
 
     const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
     assert.match(ci, /::error::expected exactly 1 update payload/);
+    assert.match(ci, /::error::expected exactly 1 checksum\.json/);
+    assert.match(ci, /::error::expected exactly 3 stable-\* files/);
+    assert.match(ci, /::error::SHA256SUMS covers a different file set than the upload/);
+    // Arch is judged after `file`'s path colon, never on the path.
+    assert.match(ci, /arch_desc="\$\{arch_report#\*:\}"/);
     assert.doesNotMatch(ci, /Expand-Archive|apt-get/);
 });

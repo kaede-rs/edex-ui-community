@@ -18,8 +18,8 @@ import type { FuzzyFinderHandle } from "./components/FuzzyFinder.svelte";
 
 export type { EdexAppInfo, EdexPaths, RendererSettings, RendererShortcut, Theme, ThemeInput };
 
-// Interim shared-state home (see below); mirrored settings/theme/
-// mods carry the same types as their window publications.
+// Shared renderer state; mirrored settings/theme/mods carry
+// the same types as their window publications.
 export interface EdexState {
     skipAnimation: boolean;
     settings?: RendererSettings;
@@ -28,16 +28,21 @@ export interface EdexState {
     _skipIntro?: () => void;
 }
 
-// Panel component instances created by initPanels(), in creation
-// order. netstat/globe replace their entry with a compat object
-// (live getters) on mount; other panels are reached only via DOM.
+// Panel handles created by initPanels(): each panel's exported
+// functions (mount's return). netstat/globe replace their entry
+// with a live-getter object on mount.
 export interface Mods {
-    clock: unknown;
-    sysinfo: unknown;
-    hardwareInspector: unknown;
-    cpuinfo: unknown;
-    ramwatcher: unknown;
-    toplist: unknown;
+    clock: { updateClock: () => void; getLastTime: () => Date; isTwelveHours: () => boolean };
+    sysinfo: { updateDate: () => void; updateUptime: () => Promise<void>; updateBattery: () => void };
+    hardwareInspector: { updateInfo: () => void };
+    cpuinfo: {
+        updateCPUload: () => void;
+        updateCPUtemp: () => void;
+        updateCPUspeed: () => void;
+        updateCPUtasks: () => void;
+    };
+    ramwatcher: { updateInfo: () => void };
+    toplist: { updateList: () => void; processList: () => void };
     netstat: {
         offline: boolean;
         iface: string | null;
@@ -46,7 +51,7 @@ export interface Mods {
         updateInfo: () => Promise<void>;
     };
     globe: { addTemporaryConnectedMarker: (ip: string) => Promise<void>; _animate: () => void };
-    conninfo: unknown;
+    conninfo: { updateInfo: () => void };
 }
 
 // The window.edex contract lives in src/shared/rpcSchema.ts

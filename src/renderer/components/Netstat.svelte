@@ -5,7 +5,7 @@
     // Child order is load-bearing (positional CSS selectors).
     // Other panels read window.mods.netstat.offline/.iface/
     // .ipinfo and call .geoLookup(), so onMount publishes a
-    // compat object with live getters there.
+    // live-getter object there.
     type NetworkInterface = {
         iface: string;
         operstate: string;
@@ -47,10 +47,9 @@
         return ipinfo;
     }
 
-    // GeoIP lives in main (edex.geo). lookup() returns the location
-    // object for an IP (or null); ready() reports whether the
-    // MaxMind reader is loaded. lastconn.finished means the DB is
-    // ready (as before).
+    // GeoIP lives in main (edex.geo): lookup() returns an IP's
+    // location object or null; lastconn.finished means the
+    // MaxMind reader is loaded.
     export async function geoLookup(ip: string): Promise<unknown> {
         try {
             return await window.edex.geo.lookup(ip);
@@ -75,9 +74,8 @@
         if (document.hidden) return;
         const token = ++updateToken;
         const isCurrent = (): boolean => token === updateToken;
-        // The GeoIP DB loads lazily in main; poll its readiness until
-        // the first successful check, exactly like the old
-        // geolite2.open() callback set lastconn.finished.
+        // The GeoIP DB loads lazily in main; poll its readiness
+        // until the first successful check.
         if (!lastconn.finished) {
             const ready = await window.edex.geo.ready();
             if (!isCurrent()) return;
@@ -180,7 +178,7 @@
                 }
 
                 // Ping at 4s, not every 2s poll: it is a TCP
-                // connect + IPC round trip for a label that
+                // connect + bridge round trip for a label that
                 // changes slowly. Offline state still refreshes
                 // on the ping cadence; interface/IP at 2s.
                 pollCount++;
@@ -219,8 +217,8 @@
 
     onMount(() => {
         if (window.mods) {
-            // Compat for conninfo/locationGlobe, which read these
-            // fields off window.mods.netstat exactly as before.
+            // Live getters: conninfo/locationGlobe read these
+            // fields off window.mods.netstat.
             window.mods.netstat = {
                 get iface() {
                     return iface;

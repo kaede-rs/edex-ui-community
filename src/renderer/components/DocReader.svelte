@@ -50,7 +50,7 @@
         const data = await w.edex.fs.readFileBytes(path);
         if (destroyed) return;
         // Hardened for untrusted PDFs: pdfjs-dist 6.5 has no
-        // isEvalSupported option (removed; no eval path) and
+        // eval path, and
         // scripting lives in the annotation layer, which this
         // reader never instantiates. XFA stays off explicitly and
         // image size is capped at the canvas pixel cap below
@@ -101,8 +101,7 @@
             // A crafted page box must not allocate an unbounded
             // canvas: cap the backing store (8192px per side,
             // 16M pixels) and keep the on-screen size via CSS, so
-            // layout is unchanged and only huge pages render
-            // softer. Ordinary pages take the exact old path.
+            // layout is unchanged and only huge pages render softer.
             const MAX_CANVAS_DIMENSION = 8192;
             const MAX_CANVAS_PIXELS = 16_777_216;
             const shrink = Math.min(

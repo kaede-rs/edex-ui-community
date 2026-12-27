@@ -1,6 +1,8 @@
-// openPath hands the target to the OS association — for script/executable types that runs it.
-// The old denylist missed whole classes (.lnk/.url/.hta/.js/.vbs/.reg/.msc/.cpl/.scf, .html/.svg,
-// .app as directory), so: allowlist opens directly, known-dangerous refused, everything else
+// openPath hands the target to the OS association — for
+// script/executable types that runs it. A denylist misses whole
+// classes (.lnk/.url/.hta/.js/.vbs/.reg/.msc/.cpl/.scf,
+// .html/.svg, .app as directory), so: allowlist opens directly,
+// known-dangerous refused, everything else
 // (unknown/extensionless) confirms in main showing the path. Executable-bit refused on POSIX
 // even when allowlisted. Main-owned configs exempted by caller via fsCaps.isProtected.
 import { sanitizeConfirmText } from "./confirmText.js";

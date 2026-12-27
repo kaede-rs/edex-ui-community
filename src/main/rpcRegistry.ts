@@ -188,8 +188,7 @@ export function dispatchSend(envelope: EdexEnvelope): boolean {
 }
 
 // Set once the window exists (createMainRPC does this); pushes
-// before that are dropped, matching webContents.send to a window
-// that is not there yet being a no-op for our callers.
+// before that are dropped (no-op for callers).
 let pushHandler: PushHandler | null = null;
 
 export function setPushHandler(handler: PushHandler | null): void {

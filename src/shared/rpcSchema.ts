@@ -1,4 +1,4 @@
-// RPC contract main <-> webview: window.edex (14 namespaces, 73 methods) rides three envelopes
+// RPC contract main <-> webview: window.edex rides three envelopes
 // (edexInvoke/edexSend/edexPush) keeping handlers' (namespace, method, ...args) shape; caps and
 // unknown-method rejection in main/rpcRegistry.ts. EdexBridgeContract types every method;
 // edexAdapter and boot's window.edex check against it, so a rename/wrong arg is a renderer

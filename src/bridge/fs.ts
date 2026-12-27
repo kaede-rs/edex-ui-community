@@ -656,7 +656,7 @@ async function listDir(deps: FsDeps, dirPath: unknown) {
                             // Dangling: recording keeps the link's own
                             // real location (dirReal + name). Other
                             // errors (ELOOP/EACCES) leave no hint, so
-                            // recording re-derives exactly as before.
+                            // recording re-derives it.
                             targetMissing = true;
                         }
                     }
@@ -722,7 +722,7 @@ async function listDir(deps: FsDeps, dirPath: unknown) {
 function createFsWatcher(deps: FsDeps): { watchDir: (dirPath: unknown) => boolean; unwatch: () => boolean } {
     let fsWatcher: FSWatcher | null = null;
     // Coalesce change pushes: a burst (build output, git checkout)
-    // is one renderer refresh, not one IPC message per file event.
+    // is one renderer refresh, not one RPC message per file event.
     let pushTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingPush: [string, string | null] | null = null;
     const cancelPush = (): void => {

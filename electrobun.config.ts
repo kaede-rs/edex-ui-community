@@ -21,18 +21,23 @@ const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "package.json"
 // Optional roots (view staging may not exist yet when this config
 // is merely loaded, e.g. `hutch electrobun config`) map absence
 // to no entries; the real build fails later on the missing view.
-// Non-file/dir entries (symlinks) are skipped, as before.
+// Symlinks are followed (statSync): a linked asset ships under
+// its link name. Directory cycles through links are cut by the
+// ancestor realpath set.
 function copyMap(entries: Array<[string, string]>, optional = false): Record<string, string> {
     const map: Record<string, string> = {};
-    const add = (src: string, dest: string): void => {
+    const add = (src: string, dest: string, ancestors: ReadonlySet<string> = new Set()): void => {
         let stat: fs.Stats;
         try {
-            stat = fs.lstatSync(path.join(import.meta.dir, src));
+            stat = fs.statSync(path.join(import.meta.dir, src));
         } catch (err) {
             if (optional) return;
             throw err;
         }
         if (stat.isDirectory()) {
+            const real = fs.realpathSync(path.join(import.meta.dir, src));
+            if (ancestors.has(real)) return;
+            const nextAncestors = new Set(ancestors).add(real);
             let entries: fs.Dirent[];
             try {
                 entries = fs.readdirSync(path.join(import.meta.dir, src), { withFileTypes: true });
@@ -41,7 +46,7 @@ function copyMap(entries: Array<[string, string]>, optional = false): Record<str
                 throw err;
             }
             for (const entry of entries) {
-                add(`${src}/${entry.name}`, `${dest}/${entry.name}`);
+                add(`${src}/${entry.name}`, `${dest}/${entry.name}`, nextAncestors);
             }
         } else if (stat.isFile()) {
             map[src] = dest;

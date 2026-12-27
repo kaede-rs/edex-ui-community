@@ -14,7 +14,7 @@ import type { TerminalSpawnResult } from "../shared/rpcSchema.js";
 // parallel instead of blocking first paint. Core is ESM build (345KB vs UMD 489KB) dynamic-
 // imported by path; fit stays UMD (3.2KB, .mjs larger). createMainTerminal waits via
 // prepareEarlyTerminal.
-export const XTERM_SCRIPTS = ["node_modules/@xterm/addon-fit/lib/addon-fit.js"] as const;
+const XTERM_SCRIPTS = ["node_modules/@xterm/addon-fit/lib/addon-fit.js"] as const;
 const xtermReady = Promise.all([
     import("./node_modules/@xterm/xterm/lib/xterm.mjs").then((mod) => {
         // TerminalClient construction is synchronous and reads the ctor off window (tests stub it).
@@ -135,7 +135,7 @@ export function buildShell(): void {
     );
 }
 
-export function revealTerminal(): void {
+function revealTerminal(): void {
     // Shell is at final size: fit + focus now, before the
     // greeting/keyboard animation completes, so the user can
     // type seconds earlier.

@@ -8,7 +8,7 @@ export interface WindowBounds {
     height: number;
 }
 
-// The subset of Electron's Display this policy reads.
+// The display fields this policy reads.
 export interface DisplayGeometry {
     bounds: WindowBounds;
     workArea: WindowBounds;

@@ -12,18 +12,19 @@ description: >-
     save mode restores read-only instead), and any installer
     hash bump misses the old cache. Only the build matrix saves
     (one leg per OS/arch, no save races); other jobs
-    restore-only. Pins stay in the workflow env and are passed
-    in; bump version + both installer hashes together there.
+    restore-only. The pins live in the input defaults below (the
+    single source every caller shares); bump version + both
+    installer hashes together here.
 inputs:
     version:
         description: Hutch version to install
-        required: true
+        default: "0.31.0"
     install-sh-sha256:
         description: SHA256 of the POSIX install.sh
-        required: true
+        default: "ac0ad498dfb09d2bc80fc9a6a0254c183cd0f125c83dce32defff65a1cf793e7"
     install-ps1-sha256:
         description: SHA256 of the Windows install.ps1
-        required: true
+        default: "185cc615d3d1b6e7156c104beb902cce3f4b9f35cb3d14df047586aa432883e7"
     cache-mode:
         description: save or restore
         default: restore

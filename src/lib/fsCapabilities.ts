@@ -593,7 +593,7 @@ export class FsCapabilities {
     }
 
     // Grant exactly this mount root. `confirmed` must be true when
-    // the verdict says confirmation is needed — the IPC handler
+    // the verdict says confirmation is needed — the RPC handler
     // passes it only after the user allows the main-side dialog.
     // `expectedReal` pins the target the dialog showed: a symlink
     // swapped to a different mount during the dialog grants nothing.
@@ -684,7 +684,7 @@ export class FsCapabilities {
             // while 1024 direct children take ~1ms. Check the
             // clock every 32 entries and yield past ~8ms; a
             // capability check mid-recording still sees a partial
-            // (deny-side) listing, as before.
+            // (deny-side) listing.
             let sliceStart = performance.now();
             for (let from = 0; from < entries.length;) {
                 const to = Math.min(from + 32, entries.length);
@@ -1171,8 +1171,11 @@ export class FsCapabilities {
                 // configs execute at build/tool start) confirm like
                 // build files; ordinary source (.ts/.py/.js) does not.
                 /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|vbs|desktop)$/.test(base) ||
-                base.includes(".config.") ||
-                (base.startsWith("tsconfig") && base.endsWith(".json")) ||
+                // Tool configs only, anchored at the end:
+                // my.config.backup.txt / vite.config.ts.bak are
+                // inert copies, not configs a tool will execute.
+                /\.config\.(?:js|mjs|cjs|ts|mts|cts|json)$/.test(base) ||
+                /^tsconfig(?:\.[^.]+)*\.json$/.test(base) ||
                 // Container build recipes run commands at build.
                 base === "dockerfile" ||
                 base === "containerfile" ||

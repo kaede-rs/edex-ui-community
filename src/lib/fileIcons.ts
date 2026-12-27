@@ -1,7 +1,7 @@
 // file-icons.json (~3.2MB/1664 icons) parsing. Measured on the
-// shipped minified file: the old lazy index cost about the same
+// shipped minified file: a lazy span index costs about the same
 // as a whole-document parse (index ~1.2-2.8ms vs parse
-// ~1.9-2.9ms) while pinning the raw text plus span index for the
+// ~1.9-2.9ms) while pinning the raw text plus index for the
 // process lifetime, so parse plainly and let the raw text go.
 // Loading itself stays lazy (lib/fileIconsLoader): nothing here
 // runs until the first getIcons, and the matcher is a separate

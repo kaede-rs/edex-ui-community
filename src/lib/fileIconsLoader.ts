@@ -6,8 +6,7 @@
 // window creation and it waits out the window's first paint. Skip/nointro listings
 // can beat it, so the renderer pre-warms both loads at shell build instead
 // (filesystemState attach). A warm-up failure is reported, not fatal — the
-// failed half stays unset, so the first listing retries that load exactly as before
-// warm-up existed.
+// failed half stays unset, so the first listing retries it.
 import * as path from "node:path";
 import { createRequire } from "node:module";
 import { parseFileIcons } from "./fileIcons.js";

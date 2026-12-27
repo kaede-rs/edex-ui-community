@@ -42,8 +42,10 @@
     let connsUpdater: PollHandle | undefined;
     let buildTimer: ReturnType<typeof setTimeout> | undefined;
     let updaterTimer: ReturnType<typeof setTimeout> | undefined;
-    let animateTimer: ReturnType<typeof setTimeout> | undefined;
     let rafId = 0;
+    // Set by startAnimate (globe init): visibility resumes only
+    // a loop that was started, never ticks before init.
+    let animateWanted = false;
     let lastTickAt = 0;
     // Pin generation: bumped whenever pins are cleared, so a
     // geo lookup resolving afterwards cannot revive a stale pin.
@@ -61,19 +63,12 @@
     }
 
     function animate(): void {
-        if (destroyed) return;
         rafId = 0;
-        if (document.hidden || !globeVisible) {
-            // RAF does not fire while hidden; poll visibility at
-            // 2Hz instead of spinning a frame loop off-screen.
-            animateTimer = setTimeout(() => {
-                animateTimer = undefined;
-                rafId = requestAnimationFrame(animate);
-            }, 500);
-            return;
-        }
-        // One RAF loop gated to the old ~30fps tick rate: the
-        // setTimeout+RAF pair woke the renderer twice per frame.
+        // Hidden/off-screen: stop outright, no timer. The
+        // visibilitychange listener and IntersectionObserver
+        // below restart the loop when the globe is seen again.
+        if (destroyed || document.hidden || !globeVisible) return;
+        // One RAF loop gated to ~30fps.
         const now = performance.now();
         if (globe && now - lastTickAt >= 1000 / 30) {
             lastTickAt = now;
@@ -82,8 +77,15 @@
         rafId = requestAnimationFrame(animate);
     }
     function startAnimate(): void {
-        if (rafId || animateTimer) return;
+        animateWanted = true;
+        if (destroyed || rafId) return;
         rafId = requestAnimationFrame(animate);
+    }
+    function resumeAnimate(): void {
+        if (animateWanted) startAnimate();
+    }
+    function onVisibilityChange(): void {
+        if (!document.hidden) resumeAnimate();
     }
 
     async function addConn(ip: string, count = 1): Promise<void> {
@@ -212,10 +214,9 @@
                 // Went offline/destroyed while listing: pins were
                 // already cleared, do not resurrect them.
                 if (destroyed || offlineShown || w.mods.netstat.offline || !globe) return;
-                // Multiplicity counts, not a list scanned with
-                // indexOf+splice per existing conn (O(n^2) on a busy
-                // host, every 3s poll). Duplicate IPs keep one pin
-                // per connection, as before.
+                // Multiplicity counts (a scanned list is O(n^2)
+                // per 3s poll on a busy host); duplicate IPs keep
+                // one pin per connection.
                 const wanted = new Map<string, number>();
                 for (const conn of list) {
                     const ip = conn.peeraddress;
@@ -269,6 +270,7 @@
 
     onMount(() => {
         if (w.mods) w.mods.globe = api;
+        document.addEventListener("visibilitychange", onVisibilityChange);
 
         // Globe construction can throw when WebGL is unavailable
         // (ENCOM dereferences a null context): log through the
@@ -320,6 +322,7 @@
             if (typeof IntersectionObserver !== "undefined") {
                 observer = new IntersectionObserver((entries) => {
                     globeVisible = entries.some((e) => e.isIntersecting);
+                    if (globeVisible) resumeAnimate();
                 });
                 observer.observe(container);
             }
@@ -372,7 +375,7 @@
         pinEpoch++;
         clearTimeout(buildTimer);
         clearTimeout(updaterTimer);
-        clearTimeout(animateTimer);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
         cancelAnimationFrame(rafId);
         locUpdater?.clear();
         connsUpdater?.clear();

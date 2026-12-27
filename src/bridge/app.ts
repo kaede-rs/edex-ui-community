@@ -61,7 +61,7 @@ export function registerAppBridge(ctx: BootContext): void {
     registerSend("app", "bootTiming", (label, rendererMs, timeOrigin) => {
         if (typeof label !== "string" || !RENDERER_BOOT_LABELS.has(label)) return;
         // Convert performance.now() (navigation origin) via timeOrigin onto the process-start clock,
-        // so the stamp is event time, not IPC arrival, on the main-side clock.
+        // so the stamp is event time, not RPC arrival, on the main-side clock.
         if (
             typeof rendererMs === "number" &&
             Number.isFinite(rendererMs) &&

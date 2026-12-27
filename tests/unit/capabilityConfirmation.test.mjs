@@ -8,11 +8,7 @@ function settingsError(input) {
     const result = safeParseSettings(input);
     return result.success ? null : result.issues[0].message;
 }
-import {
-    settingsChangeConfirmation,
-    settingsChangeConfirmationReason,
-    shellShortcutsNeedConfirmation,
-} from "../../src/lib/confirmPolicy.ts";
+import { settingsChangeConfirmation, shellShortcutsConfirmationDetail } from "../../src/lib/confirmPolicy.ts";
 import { isAuthorizedTerminalClient, generateTerminalToken } from "../../src/lib/terminalAuth.ts";
 import fs from "node:fs";
 import { makeTree as makeHomeTree, tmpDir } from "./fsHelpers.mjs";
@@ -75,12 +71,12 @@ test("fs capabilities: mounts grant nothing until grantMount picks one", () => {
 
 test("settings confirmation: only shell/shellArgs/env changes prompt", () => {
     const current = { shell: "bash", shellArgs: "", env: {}, theme: "tron" };
-    assert.equal(settingsChangeConfirmationReason(current, { ...current, theme: "blade" }), null);
-    assert.equal(settingsChangeConfirmationReason(current, { ...current, env: "" }), null);
-    assert.equal(settingsChangeConfirmationReason(current, { ...current, shellArgs: [] }), null);
-    assert.match(settingsChangeConfirmationReason(current, { ...current, shell: "zsh" }), /shell/);
-    assert.match(settingsChangeConfirmationReason(current, { ...current, env: { FOO: "x" } }), /env/);
-    assert.match(settingsChangeConfirmationReason(current, { ...current, shellArgs: "--login" }), /shellArgs/);
+    assert.equal(settingsChangeConfirmation(current, { ...current, theme: "blade" }), null);
+    assert.equal(settingsChangeConfirmation(current, { ...current, env: "" }), null);
+    assert.equal(settingsChangeConfirmation(current, { ...current, shellArgs: [] }), null);
+    assert.match(settingsChangeConfirmation(current, { ...current, shell: "zsh" }).reason, /shell/);
+    assert.match(settingsChangeConfirmation(current, { ...current, env: { FOO: "x" } }).reason, /env/);
+    assert.match(settingsChangeConfirmation(current, { ...current, shellArgs: "--login" }).reason, /shellArgs/);
 });
 
 test("shell shortcut confirmation: on-disk set never prompts, additions do", () => {
@@ -88,13 +84,13 @@ test("shell shortcut confirmation: on-disk set never prompts, additions do", () 
         { type: "app", trigger: "Ctrl+Shift+C", action: "COPY", enabled: true },
         { type: "shell", trigger: "Ctrl+Shift+Alt+Space", action: "neofetch", linebreak: true, enabled: false },
     ];
-    assert.equal(shellShortcutsNeedConfirmation(onDisk, onDisk), false);
-    assert.equal(
-        shellShortcutsNeedConfirmation(onDisk, [
+    assert.equal(shellShortcutsConfirmationDetail(onDisk, onDisk), null);
+    assert.match(
+        shellShortcutsConfirmationDetail(onDisk, [
             ...onDisk,
             { type: "shell", trigger: "Ctrl+Alt+X", action: "id", enabled: true },
         ]),
-        true
+        /Ctrl\+Alt\+X -> id/
     );
 });
 

@@ -330,6 +330,37 @@ test("smoothie scheduler renders on one shared loop and dispose stops it", async
     assert.equal(renders, atDispose, "no renders after dispose");
 });
 
+test("smoothie scheduler isolates a throwing chart from the others", async () => {
+    let renders = 0;
+    const bad = {
+        streamTo() {},
+        stop() {},
+        render() {
+            throw new Error("chart boom");
+        },
+    };
+    const good = {
+        streamTo() {},
+        stop() {},
+        render() {
+            renders++;
+        },
+    };
+    const realWarn = console.warn;
+    let warnings = 0;
+    console.warn = () => warnings++;
+    const scheduledBad = bundle.scheduleSmoothieChart(bad, null, 500);
+    const scheduledGood = bundle.scheduleSmoothieChart(good, null, 500);
+    try {
+        await waitFor(() => renders >= 3, "good chart keeps rendering beside a throwing one");
+        assert.equal(warnings, 1, "throwing chart warns once, not per tick");
+    } finally {
+        scheduledBad.dispose();
+        scheduledGood.dispose();
+        console.warn = realWarn;
+    }
+});
+
 test("siProxy coalesces fsSize IPC within TTL", async () => {
     const w = dom.window;
     let calls = 0;
@@ -350,7 +381,7 @@ test("siProxy coalesces fsSize IPC within TTL", async () => {
     assert.equal(a, b);
 });
 
-test("SettingsEditor iface options do not duplicate the configured iface", async () => {
+test("SettingsEditor iface options include the detected iface once, after the configured one", async () => {
     const w = dom.window;
     const previousSettings = w.settings;
     const previousIface = w.mods.netstat.iface;
@@ -396,7 +427,7 @@ test("SettingsEditor iface options do not duplicate the configured iface", async
     });
     try {
         const options = [...document.querySelectorAll("#settingsEditor-iface option")].map((o) => o.textContent);
-        assert.deepEqual(options, ["wlan0", "lo"], "configured iface appears once, first");
+        assert.deepEqual(options, ["wlan0", "eth0", "lo"], "configured first, detected included, no duplicates");
     } finally {
         await unmountInto(mounted);
         w.settings = previousSettings;

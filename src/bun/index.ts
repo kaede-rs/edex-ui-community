@@ -140,8 +140,9 @@ await boot({
             }
             extraTtys = {};
             terminalRegistry.clear();
-            sysinfo?.dispose();
+            const disposing = sysinfo?.dispose();
             sysinfo = null;
+            return disposing;
         },
     },
 });

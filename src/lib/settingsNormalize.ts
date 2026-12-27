@@ -4,8 +4,7 @@
 // settings file carrying one keeps its other entries instead of losing env entirely.
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Loader/interpreter injection keys must never come from settings
-// env: they would execute code in the shell (or Electron) at the
-// next launch.
+// env: they would execute code in the shell at the next launch.
 const ENV_DENYLIST = new Set([
     "NODE_OPTIONS",
     "NODE_PATH",
@@ -282,7 +281,7 @@ const ENV_DENYLIST = new Set([
     "DENO_DIR",
 ]);
 
-function isDeniedEnvKey(key: string): boolean {
+export function isDeniedSettingsEnvKey(key: string): boolean {
     // Case-insensitive: Windows env names are, and a lowercase
     // "path" is never a legitimate distinct variable to set here.
     const upper = key.toUpperCase();
@@ -318,10 +317,6 @@ function isDeniedEnvKey(key: string): boolean {
     );
 }
 
-export function isDeniedSettingsEnvKey(key: string): boolean {
-    return isDeniedEnvKey(key);
-}
-
 // onDroppedKey reports each dropped denylisted key; injectable for tests/loggers, console.warn
 // by default (geoLookup precedent for lib code without a logger).
 export type EnvKeyDroppedWarning = (key: string) => void;
@@ -341,7 +336,7 @@ function validateEnvObject(env: Record<string, unknown>, onDroppedKey: EnvKeyDro
             const shown = key.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?").slice(0, 64);
             throw new Error(`settings.env key is not a valid environment variable name: ${shown}`);
         }
-        if (isDeniedEnvKey(key)) {
+        if (isDeniedSettingsEnvKey(key)) {
             // Drop just this key, whatever its value: the rest of
             // an existing settings.env survives (header note).
             onDroppedKey(key);

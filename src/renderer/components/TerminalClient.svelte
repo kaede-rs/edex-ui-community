@@ -45,9 +45,9 @@
     handle.oncwdchange = () => {};
 
     function sendSizeToServer(): void {
-        // Clamp to the bridge's 1-1000 range (parseTerminalResize):
-        // past 999 cols/rows the old unbounded string was dropped
-        // by bridge validation and the PTY kept a stale size.
+        // Clamp to the bridge's 1-1000 range
+        // (parseTerminalResize), or validation drops the resize
+        // and the PTY keeps a stale size.
         const clamp = (value: number): string => formatTerminalDimension(Math.trunc(value) || 1);
         w.edex.terminal.send(port, "Resize", clamp(term.cols), clamp(term.rows));
     }
@@ -113,10 +113,9 @@
     // page loads it sandboxed. Failure is a quiet
     // no-op, not a warning on every terminal creation.
     (async () => {
-        // Start both imports now (fetch/parse in parallel); the
-        // loadAddon order below stays ligatures-then-WebGL, and
-        // each failure keeps its old handling (ligatures quiet,
-        // WebGL warns) at the same point in the sequence.
+        // Start both imports now (fetch/parse in parallel);
+        // loadAddon order stays ligatures-then-WebGL, ligatures
+        // failure quiet, WebGL failure warned.
         // No-ligature fonts (Fira Mono default) skip the ~195KB
         // addon import; unknown fonts load it. Theme/font change
         // reloads the page (themeChanger), so the gate re-runs.
@@ -161,11 +160,9 @@
         if (w.keyboard) w.keyboard.keydownHandler(e);
         return true;
     });
-    // Prevent soft-keyboard on touch devices #733. Scoped to
-    // this terminal's own textarea: the old
-    // document-wide query hit every tab's textarea on each
-    // construction, and the F11 handler below only ever bound
-    // to the first tab's.
+    // Prevent soft-keyboard on touch devices #733, scoped to
+    // this terminal's own textarea (a document-wide query
+    // would hit every tab's).
     const parent = document.getElementById(opts.parentId) as HTMLElement;
     parent.querySelectorAll(".xterm-helper-textarea").forEach((textarea) => textarea.setAttribute("readonly", "readonly"));
     term.focus();

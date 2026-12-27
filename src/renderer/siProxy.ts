@@ -5,7 +5,7 @@ declare global {
 }
 
 // Panel polls answer from main-pushed values, falling back to
-// IPC invoke.
+// a bridge call.
 const SI_FALLBACKS: Record<string, () => unknown> = {
     processes: () => ({ list: [], all: 0, running: 0, blocked: 0, sleeping: 0, unknown: 0 }),
     processesTop: () => ({ list: [], all: 0 }),
@@ -28,7 +28,7 @@ const SI_FALLBACKS: Record<string, () => unknown> = {
     chassis: () => ({ type: "", manufacturer: "", model: "" }),
 };
 // Renderer-side dedupe: duplicate panel polls within the TTL share
-// one IPC invoke (main caches too, but the invoke itself costs).
+// one bridge call (main caches too, but the call itself costs).
 // cpu TTL is bounded at 1h like main's cache, not Infinity.
 const SI_PROXY_TTL_MS: Record<string, number> = {
     processes: 1500,
@@ -36,16 +36,16 @@ const SI_PROXY_TTL_MS: Record<string, number> = {
     processesAggTop: 1500,
     processesCount: 4000,
     // readFS recalcs disk usage on every listing/watcher tick;
-    // main already caches fsSize 10s, so coalesce the IPC too.
+    // main already caches fsSize 10s, so coalesce the call too.
     fsSize: 5000,
     battery: 14000,
     cpu: 3600000,
 };
 export function initSystemInformationProxy(): void {
     const proxyCache = new Map<string, { expires: number; promise: Promise<unknown> }>();
-    // Aggregated polling: main pushes changed values while visible; polls answer here, no IPC.
+    // Aggregated polling: main pushes changed values while visible; polls answer here, no bridge call.
     // Pushed value expires after max(3x interval, 45s) — main heartbeats unchanged every 30s, so
-    // expiry means the poller is gone and invoke fallback takes over.
+    // expiry means the poller is gone and the bridge-call fallback takes over.
     const pushedValues = new Map<string, { value: unknown; expires: number }>();
     let pushedIface: string | null = null;
     window.edex.sysinfo.onUpdate((updates: Record<string, { value: unknown; intervalMs: number }>) => {
@@ -75,16 +75,16 @@ export function initSystemInformationProxy(): void {
             // sysinfo method named "then"/Symbol.*.
             if (prop === "then" || typeof prop === "symbol") return undefined;
             return function (...args: unknown[]): Promise<unknown> {
-                // Trailing-callback compatibility: the callback is NOT
-                // sent over the bridge (functions cannot be cloned);
-                // it runs with the result after the invoke resolves.
+                // Trailing callback: functions cannot cross the
+                // bridge, so it stays here and runs with the result
+                // once the call resolves.
                 const callback =
                     typeof args[args.length - 1] === "function"
                         ? (args[args.length - 1] as (value: unknown) => void)
                         : null;
                 const callArgs = callback ? args.slice(0, -1) : args;
-                // Pushed value first, no invoke. networkStats is iface-keyed; a new iface is reported to main
-                // and this call falls through to invoke while the poller catches up.
+                // Pushed value first, no bridge call. networkStats is iface-keyed; a new iface is reported
+                // to main and this call falls through to the bridge while the poller catches up.
                 if (prop === "networkStats" && typeof callArgs[0] === "string" && callArgs[0] !== pushedIface) {
                     pushedIface = callArgs[0];
                     window.edex.sysinfo.setIface(pushedIface);

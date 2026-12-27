@@ -14,10 +14,9 @@
 
 eDEX-UI Community is a fullscreen terminal emulator and system
 monitor that looks and feels like a sci-fi computer interface.
-It is developed cross-platform, but only the Linux x64 build is
-verified on real hardware so far; the Windows x64, macOS arm64
-and Linux arm64 builds run in CI and are not yet verified on
-real hardware (see "Platform status" in the Q&A).
+It is developed cross-platform; which builds are verified on
+real hardware is stated once, under "Platform status" in the
+Q&A below.
 
 ---
 
@@ -212,9 +211,8 @@ welcome.
 
 #### Is this repo actively maintained?
 
-The upstream project was archived in 2021. This fork is maintained
-— dependency upgrades, security hardening, and fork/PR tooling —
-with the look kept unchanged.
+Yes — see the fork status at the top of this README (upstream
+archived, this fork maintained with the look kept unchanged).
 
 #### How was this made?
 

@@ -1,6 +1,5 @@
-// Contract between boot and bridge/RPC handlers: everything stateful they close over. Handlers
-// use these adapters (Electron-typed fields have no Electrobun equivalents); stateless deps
-// (node builtins, lib/) are imported directly by each handler module.
+// Contract between boot and bridge/RPC handlers: everything stateful they close over.
+// Stateless deps (node builtins, lib/) are imported directly by each handler module.
 import type { ConfirmResult } from "../lib/confirmQueue.js";
 import type { FsCapabilities } from "../lib/fsCapabilities.js";
 import type { DisplayGeometry, WindowBounds } from "../lib/windowGeometry.js";
@@ -43,9 +42,9 @@ export interface BootSettings {
     nocursor?: boolean;
 }
 
-// Electron Display shape the renderer/boot consume, adapted from
-// Electrobun Screen (which has bounds/workArea/scaleFactor but no
-// size/workAreaSize/isPrimary naming match).
+// Display shape the renderer/boot consume, adapted from
+// Electrobun Screen (bounds/workArea/scaleFactor, with
+// size/workAreaSize/isPrimary added).
 export interface DisplayInfo extends DisplayGeometry {
     id: number;
     size: { width: number; height: number };
@@ -116,8 +115,10 @@ export interface BootHooks {
     // page can subscribe.
     startSysinfo: (ctx: BootContext) => void;
     // Teardown on quit/crash: close terminals, stop workers,
-    // unregister shortcuts. Must be idempotent.
-    shutdown: () => void;
+    // unregister shortcuts. Must be idempotent. May return a
+    // promise (sysinfo dispose grace); quit awaits it, bounded,
+    // before exiting.
+    shutdown: () => void | Promise<void>;
 }
 
 export interface BootContext {
@@ -179,8 +180,9 @@ export interface BootContext {
     unregisterAllGlobalShortcuts: () => void;
     // OS association openers (Electrobun Utils) for the shell
     // bridge; injected so the bridge stays loadable/testable
-    // without the native host. False = OS refused.
-    openExternal: (url: string) => boolean;
+    // without the native host. False = OS refused, "cooldown" =
+    // rate-limited in main (distinct so the bridge can say so).
+    openExternal: (url: string) => boolean | "cooldown";
     openPath: (path: string) => boolean;
     quit: (code?: number) => void;
     relaunch: () => void;

@@ -2,10 +2,12 @@
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
 
-    type Proc = SiProcess;
+    // Modal rows after the runtime derivation below; the top
+    // strip only ever receives the trimmed SiProcessTop shape.
+    type Proc = SiProcess & { runtime: Date };
     const w = window;
 
-    let rows = $state<Proc[]>([]);
+    let rows = $state<SiProcessTop[]>([]);
 
     let currentlyUpdating = false;
     let listUpdater: PollHandle | undefined;
@@ -16,10 +18,9 @@
         if (currentlyUpdating) return;
 
         currentlyUpdating = true;
-        // excludeThreads merging happens in main now
-        // (processesAggTop): the full process list no
-        // longer crosses IPC every 2s just to be merged here. The
-        // process-list modal below still uses full processes().
+        // excludeThreads merging happens in main
+        // (processesAggTop), so the full list does not cross
+        // the bridge every 2s; the modal below uses processes().
         const method = w.settings.excludeThreadsFromToplist === true ? "processesAggTop" : "processesTop";
         w.si[method]()
             .then((data) => {
@@ -87,10 +88,10 @@
                     // accumulate into siProxy's shared process rows.
                     let procs = data.list.map((proc) => ({ ...proc }));
                     if (w.settings.excludeThreadsFromToplist === true) {
-                        // Merge same-name rows into the first (lowest
-                        // pid after sort) via Map: the findIndex
-                        // filter was O(n^2) on every 1s modal refresh.
-                        const firstByName = new Map<string, Proc>();
+                        // Merge same-name rows into the first
+                        // (lowest pid after sort) via Map, not an
+                        // O(n^2) findIndex filter per 1s refresh.
+                        const firstByName = new Map<string, SiProcess>();
                         procs = procs
                             .sort((a, b) => {
                                 return a.pid - b.pid;
@@ -107,12 +108,18 @@
                             });
                     }
 
+                    // Parse started once: the Started comparator
+                    // would otherwise re-parse both rows per compare.
+                    const startedMs = new Map<SiProcess, number>();
                     procs.forEach((proc) => {
-                        proc.runtime = new Date(Date.now() - Date.parse(proc.started));
+                        const started = Date.parse(proc.started);
+                        startedMs.set(proc, started);
+                        proc.runtime = new Date(Date.now() - started);
                     });
 
                     currentlyUpdating = false;
-                    const list = procs.sort((a, b) => {
+                    // runtime was assigned to every row just above.
+                    const list = (procs as Proc[]).sort((a, b) => {
                         switch (sortKey) {
                             case "PID":
                                 if (ascending) return a.pid - b.pid;
@@ -130,8 +137,8 @@
                             case "State":
                                 return ascending ? a.state.localeCompare(b.state) : b.state.localeCompare(a.state);
                             case "Started":
-                                if (ascending) return Date.parse(a.started) - Date.parse(b.started);
-                                else return Date.parse(b.started) - Date.parse(a.started);
+                                if (ascending) return (startedMs.get(a) as number) - (startedMs.get(b) as number);
+                                else return (startedMs.get(b) as number) - (startedMs.get(a) as number);
                             case "Runtime":
                                 if (ascending) return a.runtime.getTime() - b.runtime.getTime();
                                 else return b.runtime.getTime() - a.runtime.getTime();
@@ -235,6 +242,6 @@
     });
 </script>
 
-<!-- svelte-ignore a11y_click_events_have_key_events -- ported markup: click opens the process list, no keyboard equivalent upstream -->
-<!-- svelte-ignore a11y_no_static_element_interactions -- ported markup, see above -->
-<div id="mod_toplist" onclick={processList}><h1>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table as the class version did; no SSR --><table id="mod_toplist_table">{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>
+<!-- svelte-ignore a11y_click_events_have_key_events -- click opens the process list; no keyboard equivalent -->
+<!-- svelte-ignore a11y_no_static_element_interactions -- see above -->
+<div id="mod_toplist" onclick={processList}><h1>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table; no SSR --><table id="mod_toplist_table">{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>

@@ -1,8 +1,8 @@
-// Terminal server on Bun.Terminal + Bun.serve websockets, replacing node-pty + ws. Wire contract
-// (loopback, subprotocol token, single client, text frames) unchanged for AttachAddon.
+// Terminal server on Bun.Terminal + Bun.serve websockets. Wire
+// contract: loopback, subprotocol token, single client, text frames.
 import { execFile } from "node:child_process";
 import { existsSync, readlink } from "node:fs";
-import { constants, homedir, type } from "node:os";
+import { constants, homedir } from "node:os";
 import { normalizeWsMessage } from "../lib/normalizeWsMessage.js";
 import { sanitizeTerminalEnv } from "../lib/terminalEnv.js";
 import { generateTerminalToken, isAuthorizedTerminalClient } from "../lib/terminalAuth.js";
@@ -75,7 +75,7 @@ export interface TerminalServerOptions {
     // scheduleFlush returns its cancel function.
     now?: () => number;
     scheduleFlush?: (fn: () => void, ms: number) => () => void;
-    // Push to the renderer, replacing the old ipc sender capture.
+    // Push to the renderer.
     // Channels: "New cwd" | "New process" | "Fallback cwd".
     onPush: (channel: string, ...args: unknown[]) => void;
 }
@@ -124,8 +124,8 @@ const OUT_TRIM_SLACK = 1024 * 1024;
 // _outBuffer (existing cap/drop-oldest) once unacked output reaches
 // the cap. A client that never acks (broken/disposed xterm) must
 // not stall the terminal forever: after the timeout the unacked
-// count resets and output resumes at the old bufferedAmount-only
-// behaviour until the next ack window fills.
+// count resets and output resumes on bufferedAmount alone until
+// the next ack window fills.
 const TERMINAL_ACK_PREFIX = "\0edex-ack:";
 const UNACKED_CAP = 1024 * 1024;
 const ACK_TIMEOUT_MS = 3000;
@@ -620,13 +620,13 @@ export class TerminalServer {
                 try {
                     this._proc.terminal.close();
                 } catch {
-                    // Already closed.
+                    // Already closed/exited.
                 }
             } else {
                 this._proc.kill("SIGHUP");
             }
         } catch {
-            // Already exited.
+            // Already closed/exited.
         }
     }
 
@@ -662,7 +662,7 @@ export class TerminalServer {
             try {
                 this._client.close();
             } catch {
-                // Already closed.
+                // Already closed/exited.
             }
             this._client = null;
         }
@@ -676,7 +676,7 @@ export class TerminalServer {
         try {
             this._proc?.terminal.close();
         } catch {
-            // Already exited.
+            // Already closed/exited.
         }
     }
 
@@ -811,8 +811,8 @@ export class TerminalServer {
 
     private _tick(): void {
         // cwd/process probes spawn lsof/ps; run each at most every 2s, only after terminal data,
-        // and never overlapping: the 2s gate is start-based, so a probe slower than that used to
-        // stack a second lsof/ps behind the first. Results landing after close() are dropped:
+        // and never overlapping (the 2s gate is start-based, so the in-flight flags are what stop
+        // a slow probe stacking a second lsof/ps). Results landing after close() are dropped:
         // onCwdChange grants FS roots and onPush targets a dead tab.
         if (
             this._nextTickUpdateTtyCWD &&
@@ -877,14 +877,14 @@ export class TerminalServer {
 
     private _getTtyCWD(): Promise<string> {
         return new Promise((resolve, reject) => {
-            switch (type()) {
-                case "Linux":
+            switch (this._platform) {
+                case "linux":
                     readlink(`/proc/${this.pid}/cwd`, (e: Error | null, cwd: string) => {
                         if (e !== null) reject(e);
                         else resolve(cwd);
                     });
                     break;
-                case "Darwin":
+                case "darwin":
                     // execFile with an argv array: pid is a number
                     // from Bun.spawn, no shell parses this.
                     execFile(
@@ -913,9 +913,9 @@ export class TerminalServer {
 
     private _getTtyProcess(): Promise<string> {
         return new Promise((resolve, reject) => {
-            switch (type()) {
-                case "Linux":
-                case "Darwin": {
+            switch (this._platform) {
+                case "linux":
+                case "darwin": {
                     // -g selects the shell's process group (last
                     // line = foreground job) on procps; BSD/macOS
                     // ps takes -g as process-group selection too,
@@ -923,7 +923,7 @@ export class TerminalServer {
                     // an error or empty result falls back to -p
                     // (the shell itself, supported by both) rather
                     // than blanking the process display. Only a
-                    // fallback failure rejects, as before.
+                    // fallback failure rejects.
                     const run = (args: string[], fallback: boolean): void => {
                         execFile(psPath(), args, { timeout: PROBE_TIMEOUT_MS }, (e: Error | null, stdout: string) => {
                             const lines =
