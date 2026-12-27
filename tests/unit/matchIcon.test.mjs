@@ -206,6 +206,36 @@ test("sanitizeSvg style elements keep only .stN class-selector rules", () => {
     assert.equal(sanitizeSvg(benign), benign);
 });
 
+test("sanitizeSvg allowlists attributes and style declarations (no overlay/interaction)", () => {
+    // Layout CSS must not turn an icon into a fixed overlay, in
+    // style= or inside a surviving .stN rule; paint survives.
+    assert.equal(
+        sanitizeSvg('<path d="M0 0" style="position:fixed;inset:0;background:red;fill:#fff"/>'),
+        '<path d="M0 0" style="fill:#fff"/>'
+    );
+    assert.equal(
+        sanitizeSvg('<style>.st0{position:fixed;inset:0;fill:#fff}</style><path class="st0"/>'),
+        '<style>.st0{fill:#fff}</style><path class="st0"/>'
+    );
+    // Entity/CSS-escape spellings of a layout property drop too.
+    assert.equal(sanitizeSvg('<path d="M0" style="&#112;osition:fixed;fill:red"/>'), '<path d="M0" style="fill:red"/>');
+    assert.equal(sanitizeSvg('<path d="M0" style="p\\6fsition:fixed;fill:red"/>'), '<path d="M0" style="fill:red"/>');
+    // Interaction attributes are not on the attribute allowlist.
+    assert.equal(
+        sanitizeSvg('<path d="M0 0" accesskey="x" contenteditable tabindex="0" focusable="true"/>'),
+        '<path d="M0 0"/>'
+    );
+    // A host class name would restyle the icon with host layout
+    // rules; only the icon sets' own class shapes survive.
+    assert.equal(sanitizeSvg('<path d="M0 0" class="modal st0"/>'), '<path d="M0 0" class="st0"/>');
+    assert.equal(sanitizeSvg('<path d="M0 0" class="modal"/>'), '<path d="M0 0"/>');
+    // Benign paint declarations (incl. display:none subpaths)
+    // pass byte-identical.
+    const benign =
+        '<style>.st0{display:none;fill:#fff}</style><path class="st0" d="M0" style="fill-rule:evenodd;stroke:#000"/>';
+    assert.equal(sanitizeSvg(benign), benign);
+});
+
 test("sanitizeSvg keeps benign icons byte-identical, incl. shipped set", () => {
     const benign =
         '<style type="text/css">.st0{fill-rule:evenodd;clip-rule:evenodd;fill:#111418;}</style>' +

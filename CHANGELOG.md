@@ -17,7 +17,8 @@ v2.2.8 (GitSquared/edex-ui, archived Oct 18th, 2021); this file starts there.
   prefix, the exact `stable-*` set for that leg (update.json,
   payload, checksum.json, nothing else), that `SHA256SUMS`
   covers exactly the uploaded installer + `stable-*` files, and
-  the installer binary's arch (judged on `file`'s description
+  the installer binary's arch plus the bundled bun/CEF arch
+  inside the update payload (judged on `file`'s description
   after the path, so an arch token in the path cannot pass a
   wrong-arch binary), failing closed when `file`/`lipo` is
   missing on the runner. Cache saves (Bun install cache and
@@ -27,12 +28,12 @@ v2.2.8 (GitSquared/edex-ui, archived Oct 18th, 2021); this file starts there.
   stable installer, waiting for the frontend to connect, the
   launcher to still be alive after, and no renderer error
   (`Uncaught`/`TypeError`/`ReferenceError`-style lines) in the
-  log. It starts only after lint/unit/audit pass and is
-  non-gating (`continue-on-error`); a leg becomes a required
-  check only after 3 consecutive green runs of that leg on
-  main, decided before the next release. Green is defined by
-  step outcomes — both smoke steps succeeding in the same run
-  — not by the job conclusion, which reads "success" under
+  log. It starts only after lint/unit/audit pass; the Linux
+  x64 leg is a required check, the other legs are non-gating
+  (`continue-on-error`) until promoted after 3 consecutive
+  green runs of that leg on main (criteria in `ci.yml`).
+  Green is defined by step outcomes — both smoke steps
+  succeeding in the same run — not by the job conclusion, which reads "success" under
   `continue-on-error` even when a smoke step failed.
   Installer/launcher discovery prefers Setup/app-named
   binaries and never picks the bundled bun or a helper; any

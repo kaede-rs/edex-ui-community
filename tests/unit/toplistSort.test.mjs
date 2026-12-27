@@ -7,7 +7,7 @@
 // rendererStateBehavior's harness.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { createComponentHarness } from "./componentMount.mjs";
+import { createComponentHarness, stubEscapeHtml } from "./componentMount.mjs";
 import { waitFor } from "./waitFor.mjs";
 
 let dom;
@@ -26,7 +26,7 @@ const harness = createComponentHarness({
         w.theme = { r: 1, g: 2, b: 3, colors: { light_black: "#000" }, terminal: {} };
         w.settings = { excludeThreadsFromToplist: false, shell: "/bin/bash" };
         w.edexAppInfo = { platform: "linux", resolvedShell: "/bin/bash" };
-        w._escapeHtml = (text) => String(text);
+        stubEscapeHtml(w);
         w.audioManager = Object.fromEntries(
             ["folder", "info", "denied", "error", "alarm", "stdin", "granted"].map((name) => [name, { play() {} }])
         );

@@ -5,7 +5,7 @@
 // actually built).
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { createComponentHarness } from "./componentMount.mjs";
+import { createComponentHarness, stubEscapeHtml } from "./componentMount.mjs";
 import { attachFilesystem } from "./filesystemHarness.mjs";
 import { waitFor } from "./waitFor.mjs";
 
@@ -33,7 +33,7 @@ const harness = createComponentHarness({
         w.__matchCalls = [];
         w.edexAppInfo = { platform: "linux" };
         w.edexPaths = { userData: "/data", themesDir: "/data/themes", keyboardsDir: "/data/keyboards" };
-        w._escapeHtml = (text) => String(text);
+        stubEscapeHtml(w);
         w._delay = async () => {};
         w.audioManager = { folder: { play() {} } };
         w.keyboard = { detach() {}, attach() {}, container: { dataset: {} } };

@@ -2,7 +2,12 @@
 // removes listeners, blocks late connect, fires onclose once.
 import { test, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { createComponentHarness, stubWebSocket, restoreWebSocketStub } from "./componentMount.mjs";
+import {
+    createComponentHarness,
+    modalTerminalWindowSetup,
+    stubWebSocket,
+    restoreWebSocketStub,
+} from "./componentMount.mjs";
 import { waitFor, assertStays } from "./waitFor.mjs";
 
 let dom;
@@ -20,39 +25,7 @@ const harness = createComponentHarness({
         `export { default as TerminalClient } from ${component("TerminalClient.svelte")};`,
         `export { default as Clock } from ${component("Clock.svelte")};`,
     ],
-    setup(w) {
-        w.theme = { r: 1, g: 2, b: 3, colors: { light_black: "#000" }, terminal: {} };
-        w.settings = { hideDotfiles: false, fsListView: false, termFontSize: 15, allowWindowed: true };
-        w.edexAppInfo = { platform: "linux" };
-        w.edexPaths = { userData: "/data", themesDir: "/data/themes", keyboardsDir: "/data/keyboards" };
-        w._escapeHtml = (text) => String(text);
-        w._delay = async () => {};
-        w.audioManager = Object.fromEntries(
-            ["folder", "info", "denied", "error", "alarm", "stdout"].map((name) => [name, { play() {} }])
-        );
-        w.keyboard = { detach() {}, attach() {}, container: { dataset: {} } };
-        w.currentTerm = 0;
-        w.term = { 0: { term: { focus() {} }, cwd: "/home" } };
-        w.si = { fsSize: async () => [], blockDevices: async () => [] };
-        w.passwordMode = "true";
-        w.mods = { globe: { addTemporaryConnectedMarker() {} } };
-        w.edex = {
-            assets: {
-                getIcons: async (names) =>
-                    Object.fromEntries(names.map((name) => [name, { width: 24, height: 24, svg: "<path/>" }])),
-                matchIcons: async (names) => names.map(() => ""),
-            },
-            fs: {},
-            terminal: {},
-            app: { getAppInfo: async () => ({ terminalPort: 3001 }) },
-            clipboard: { readText: async () => "", writeText: async () => {} },
-            log: { log() {} },
-        };
-    },
-    afterSetup(w, loaded) {
-        // The file editor saves through this global, as panels.ts wires it.
-        w.writeFile = loaded.writeFile;
-    },
+    ...modalTerminalWindowSetup,
 });
 
 // Explicit timeout: the bundle build is the slow step and must

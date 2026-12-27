@@ -7,7 +7,7 @@ It is not legal advice; items marked **UNVERIFIED** have no
 recorded license grant and are kept with attribution, accepting
 the residual risk.
 
-SPDX note: both `package.json` manifests say
+SPDX note: the root `package.json` says
 `"license": "GPL-3.0-only"`. `LICENSE` is the unmodified GPLv3 text
 and no source file carries a per-file grant saying "version 3 only"
 or "version 3 or any later version", so upstream's only-vs-or-later

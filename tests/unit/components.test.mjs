@@ -3,7 +3,7 @@
 // CSS positional selectors depend on.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { createComponentHarness } from "./componentMount.mjs";
+import { createComponentHarness, stubEscapeHtml } from "./componentMount.mjs";
 import { waitFor } from "./waitFor.mjs";
 
 let dom;
@@ -52,7 +52,7 @@ const harness = createComponentHarness({
             processesAggTop: async () => ({ list: [] }),
             processes: async () => ({ list: [] }),
         };
-        w._escapeHtml = (text) => String(text);
+        stubEscapeHtml(w);
     },
 });
 

@@ -16,7 +16,7 @@ import { SysinfoService } from "../../src/main/sysinfo.ts";
 import { assertStays } from "./waitFor.mjs";
 import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
 import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
-import { minifyGridJson } from "../../tools/build-view.ts";
+import { minifyJson } from "../../tools/build-view.ts";
 
 // fileURLToPath, not URL.pathname: on Windows the latter
 // yields "/C:/..." which fs/path cannot open.
@@ -88,7 +88,7 @@ test("instance lock: stale and unparseable locks reclaimed, live holder untouche
 
 test("grid.json minification is deep-equal to the source value", () => {
     const source = read("src/assets/misc/grid.json");
-    const minified = minifyGridJson(source);
+    const minified = minifyJson(source);
     assert.deepEqual(JSON.parse(minified), JSON.parse(source));
     assert.ok(minified.length < source.length, "minified is smaller");
     assert.ok(!minified.includes("\n"), "single line");

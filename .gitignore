@@ -1,13 +1,10 @@
 *.log
-coverage
+/coverage/
 node_modules
 src/node_modules
-.idea
-dist
 
 # Secrets / local config copies (never commit)
 .env*
-!.env.example
 *.pem
 *.key
 # Anchored: a user's settings/shortcuts copied to the repo root.

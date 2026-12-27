@@ -90,9 +90,9 @@ with it. Check downloads against it for integrity, not for
 authenticity.
 
 Platform status, honestly: **Linux x64 is the CI-verified and
-real-machine-tested build.** CI also builds **Windows x64**,
-**macOS arm64** (Apple Silicon; no Intel build) and **Linux
-arm64** installers, and those legs have run green in CI
+real-machine-tested build.** CI also builds **Windows x64**
+(no Windows arm64 build), **macOS arm64** (Apple Silicon; no
+Intel build) and **Linux arm64** installers, and those legs have run green in CI
 (2026-12-20), but none of the three is verified on real
 hardware yet — expect rough edges and please report what
 breaks. Every build

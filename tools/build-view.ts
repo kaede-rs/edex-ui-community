@@ -9,6 +9,7 @@
 // time and pruning silently breaks CJK/legacy PDFs. augmented-ui CSS copied, link order kept.
 // encom-globe: Bun.build iife+minify, NO external (1.66MB -> ~500KB); external:["*"] caused the
 // v3.0.2 __require error by shimming its internal require. Everything else bundled from entry.
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { sveltePlugin } from "./svelte-plugin.ts";
@@ -109,7 +110,6 @@ export async function buildEncomGlobe(outdir: string): Promise<Bun.BuildOutput> 
 export function minifyJson(source: string): string {
     return JSON.stringify(JSON.parse(source) as unknown);
 }
-export const minifyGridJson = minifyJson;
 
 export function minifyClassicScript(source: string): string {
     assertSupportedBunVersion();
@@ -156,6 +156,77 @@ export function resolveLibCopies(roots: string[] = [path.join(root, "node_module
 
 let stagedBytes = 0;
 let stagedFiles = 0;
+
+// Incremental cache for the vendor minify + LIB_COPIES staging
+// (build/view-cache/, beside the wiped staging dir): keyed by
+// input content hash, so a hit stages byte-identical output and
+// any input change misses and takes the old path. Transform keys
+// also carry the Bun version (minifier output is version-shaped);
+// bump CACHE_VERSION when a transform or the staged shape changes
+// in a way the input hash cannot see. Staging hardlinks from the
+// cache (copy fallback where links are unavailable); build/ is
+// disposable, deleting it resets the cache.
+const cacheDir = path.join(root, "build/view-cache");
+const CACHE_VERSION = "1";
+
+function hashTree(hasher: ReturnType<typeof createHash>, from: string, rel: string): void {
+    if (fs.statSync(from).isDirectory()) {
+        for (const name of fs.readdirSync(from).sort()) hashTree(hasher, path.join(from, name), `${rel}/${name}`);
+    } else {
+        hasher.update(rel);
+        hasher.update(fs.readFileSync(from));
+    }
+}
+
+function cacheKey(kind: string, input: string, extra: string): string {
+    const hasher = createHash("sha256");
+    hasher.update(CACHE_VERSION);
+    hasher.update(kind);
+    hasher.update(extra);
+    hashTree(hasher, input, path.basename(input));
+    return hasher.digest("hex");
+}
+
+function linkTree(from: string, to: string): void {
+    const stat = fs.statSync(from);
+    if (stat.isDirectory()) {
+        fs.mkdirSync(to, { recursive: true });
+        for (const name of fs.readdirSync(from)) linkTree(path.join(from, name), path.join(to, name));
+        return;
+    }
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    try {
+        fs.linkSync(from, to);
+    } catch {
+        fs.copyFileSync(from, to);
+    }
+    stagedBytes += stat.size;
+    stagedFiles++;
+}
+
+// populate(tmp) must create the staged file/tree at tmp; it is
+// renamed into the cache whole, so a cache entry is never
+// half-written (a concurrent build that loses the rename race
+// links the winner's identical entry).
+async function stageCached(key: string, dest: string, populate: (tmp: string) => Promise<void>): Promise<void> {
+    const entry = path.join(cacheDir, key);
+    if (!fs.existsSync(entry)) {
+        fs.mkdirSync(cacheDir, { recursive: true });
+        const tmp = path.join(
+            cacheDir,
+            `.tmp-${process.pid}-${key.slice(0, 12)}-${Math.random().toString(36).slice(2)}`
+        );
+        try {
+            await populate(tmp);
+            fs.renameSync(tmp, entry);
+        } catch (err) {
+            fs.rmSync(tmp, { recursive: true, force: true });
+            if (!fs.existsSync(entry)) throw err;
+        }
+    }
+    linkTree(entry, dest);
+}
+
 async function copyTree(from: string, to: string): Promise<void> {
     const stat = fs.statSync(from);
     if (stat.isDirectory()) {
@@ -228,15 +299,25 @@ async function main(): Promise<void> {
         // encom-globe: iife + minify, nothing external (see header).
         // Transpiler alone drops the typeof require guard the
         // browserify bundle relies on.
-        const result = await buildEncomGlobe(path.join(outdir, "assets", "vendor"));
-        if (!result.success) {
-            for (const log of result.logs) console.error(log);
-            throw new Error("Bun.build failed: encom-globe");
-        }
-        for (const out of result.outputs) {
-            stagedBytes += out.size;
-            stagedFiles++;
-        }
+        const source = path.join(srcDir, "assets", "vendor", "encom-globe.js");
+        await stageCached(
+            cacheKey("encom-globe", source, Bun.version),
+            path.join(outdir, "assets", "vendor", "encom-globe.js"),
+            async (tmp) => {
+                const tmpDir = `${tmp}.out`;
+                fs.mkdirSync(tmpDir, { recursive: true });
+                try {
+                    const result = await buildEncomGlobe(tmpDir);
+                    if (!result.success) {
+                        for (const log of result.logs) console.error(log);
+                        throw new Error("Bun.build failed: encom-globe");
+                    }
+                    fs.renameSync(path.join(tmpDir, "encom-globe.js"), tmp);
+                } finally {
+                    fs.rmSync(tmpDir, { recursive: true, force: true });
+                }
+            }
+        );
     };
 
     const copies = async (): Promise<void> => {
@@ -246,7 +327,7 @@ async function main(): Promise<void> {
         await Promise.all(
             ["css", "audio"].map((rel) => copyTree(path.join(srcDir, "assets", rel), path.join(outdir, "assets", rel)))
         );
-        const gridMinified = minifyGridJson(fs.readFileSync(path.join(srcDir, "assets", "misc", "grid.json"), "utf8"));
+        const gridMinified = minifyJson(fs.readFileSync(path.join(srcDir, "assets", "misc", "grid.json"), "utf8"));
         const gridDest = path.join(outdir, "assets", "misc", "grid.json");
         fs.mkdirSync(path.dirname(gridDest), { recursive: true });
         fs.writeFileSync(gridDest, gridMinified);
@@ -265,15 +346,15 @@ async function main(): Promise<void> {
 
         await Promise.all(
             libCopies.map(async ([src, dest, found]) => {
+                const destPath = path.join(outdir, dest);
                 if (MINIFY_TRANSFORM.has(src)) {
-                    const minified = minifyClassicScript(fs.readFileSync(found, "utf8"));
-                    const destPath = path.join(outdir, dest);
-                    fs.mkdirSync(path.dirname(destPath), { recursive: true });
-                    fs.writeFileSync(destPath, minified);
-                    stagedBytes += Buffer.byteLength(minified);
-                    stagedFiles++;
+                    await stageCached(cacheKey("minify", found, Bun.version + src), destPath, async (tmp) => {
+                        fs.writeFileSync(tmp, minifyClassicScript(fs.readFileSync(found, "utf8")));
+                    });
                 } else {
-                    await copyTree(found, path.join(outdir, dest));
+                    await stageCached(cacheKey("copy", found, src), destPath, async (tmp) => {
+                        await fs.promises.cp(found, tmp, { recursive: true });
+                    });
                 }
             })
         );

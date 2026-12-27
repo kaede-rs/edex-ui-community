@@ -64,7 +64,7 @@ jobs:
             - run: bun test tests/unit
 
     audit:
-        name: Dependency audit (high+)
+        name: Dependency audit (moderate+)
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         steps:
@@ -75,10 +75,11 @@ jobs:
               with:
                   cache-mode: none
                   install: "false"
-            # Gate on high/critical advisories. bun audit reads
-            # bun.lock directly; no install step needed, but it
-            # errors out if bun.lock is missing (fail-closed).
-            - run: bun audit --audit-level=high
+            # Gate on moderate+ advisories (verified clean at
+            # moderate, 2026-12-27). bun audit reads bun.lock
+            # directly; no install step needed, but it errors
+            # out if bun.lock is missing (fail-closed).
+            - run: bun audit --audit-level=moderate
 
     build:
         name: Build ${{ matrix.label }} installer (Electrobun)
@@ -172,7 +173,8 @@ jobs:
             # (this leg's update.json, tar.zst payload and
             # checksum.json, nothing else), and the installer
             # binary's arch must match the leg (`file`, or
-            # `lipo -archs` in the mounted dmg). SHA256SUMS must
+            # `lipo -archs` in the mounted dmg), as must the
+            # bundled bun/CEF inside the payload. SHA256SUMS must
             # then cover exactly the uploaded installer + stable-*
             # files. Fail-closed throughout: a
             # missing arch tool or unexpected layout is a red,
@@ -318,6 +320,68 @@ jobs:
                       hdiutil detach "$arch_tmp/mnt" || true
                   fi
                   rm -rf "$arch_tmp"
+                  # Bundled bun/CEF arch: the installer is only a
+                  # self-extractor; the shipped bun + libcef live
+                  # in the update payload. Extract just those
+                  # members (exact names from the listing, so GNU
+                  # and BSD tar behave alike; file -L follows the
+                  # bin/libcef.so symlink) and judge them like
+                  # the installer above. Member names are verified
+                  # on the Linux payload (bin/bun,
+                  # bin/cef/libcef.so) and inferred for the other
+                  # legs (bun.exe/libcef.dll; .app bun + CEF
+                  # framework binary): a leg whose layout differs
+                  # fails here with the candidate listing, never
+                  # silently unverified.
+                  if ! command -v zstd > /dev/null 2>&1; then
+                      echo "::error::zstd not found on this runner; bundled bun/CEF arch cannot be verified (fail-closed)"
+                      echo "runner diagnostics: RUNNER_OS=$RUNNER_OS RUNNER_ARCH=${RUNNER_ARCH:-<unset>} uname=$(uname -a 2>/dev/null || echo unknown)"
+                      echo "PATH=$PATH"
+                      command -v zstd tar file lipo || true
+                      exit 1
+                  fi
+                  # pipefail: a truncated payload must not list or
+                  # extract as a short-but-valid tar.
+                  set -o pipefail
+                  payload_members="$(zstd -dc "artifacts/$payload_base" | tar -tf -)"
+                  bun_members=()
+                  cef_members=()
+                  while IFS= read -r member; do
+                      case "/$member" in
+                          */bun|*/bun.exe) bun_members+=("$member") ;;
+                          */libcef.so|*/libcef.dll|*/libcef.dylib|*/"Chromium Embedded Framework") cef_members+=("$member") ;;
+                      esac
+                  done <<< "$payload_members"
+                  if [ "${#bun_members[@]}" -eq 0 ] || [ "${#cef_members[@]}" -eq 0 ]; then
+                      echo "::error::payload $payload_base has no bundled bun (${#bun_members[@]} member(s)) or CEF (${#cef_members[@]} member(s)) to arch-check"
+                      echo "$payload_members" | grep -iE 'bun|cef' || true
+                      exit 1
+                  fi
+                  # RUNNER_TEMP, not /tmp: bun + libcef extract
+                  # to ~580MB and /tmp can be a small tmpfs.
+                  payload_tmp="$(mktemp -d "${RUNNER_TEMP:-/tmp}/edex-payload.XXXXXX")"
+                  zstd -dc "artifacts/$payload_base" | tar -xf - -C "$payload_tmp" "${bun_members[@]}" "${cef_members[@]}"
+                  for bundled in "${bun_members[@]}" "${cef_members[@]}"; do
+                      if [ "$RUNNER_OS" = "macOS" ]; then
+                          bundled_report="$(lipo -archs "$payload_tmp/$bundled" 2>&1 || true)"
+                      else
+                          bundled_report="$(file -L "$payload_tmp/$bundled")"
+                      fi
+                      echo "bundled binary arch-checked: $bundled"
+                      echo "bundled arch report: $bundled_report"
+                      # Same path-colon rule as the installer:
+                      # judge only file's description (lipo prints
+                      # bare archs), so an arch token in the member
+                      # path cannot pass a wrong-arch binary.
+                      case "${bundled_report#*:}" in
+                          *"${{ matrix.arch }}"*) ;;
+                          *)
+                              echo "::error::bundled binary $bundled arch does not contain expected ${{ matrix.arch }}: $bundled_report"
+                              exit 1
+                              ;;
+                      esac
+                  done
+                  rm -rf "$payload_tmp"
                   # SHA256SUMS via the same tool local builds use,
                   # then assert it covers exactly the files the
                   # upload ships (installer + the 3 stable-*
@@ -362,18 +426,25 @@ jobs:
     # on every leg (frontend connect + launcher alive + no
     # renderer errors; .github/scripts/launch-smoke.sh). Linux
     # under Xvfb; Windows/macOS runners have a desktop session.
-    # NOT a PR gate (continue-on-error): a leg is promoted only
-    # after 3 consecutive green runs on main. Green = both smoke
-    # STEP outcomes success in one run, not the job conclusion
-    # (always "success" under continue-on-error).
+    # Linux x64 is a PR gate (all legs ran green 2026-12-21 and
+    # the Linux x64 layout is real-machine verified); the other
+    # legs stay continue-on-error until promoted. Promotion, per
+    # leg, in the PR that flips its continue-on-error: cite 3
+    # consecutive green runs of that leg on main (run URLs +
+    # dates), with no fallback-launcher warning in those logs
+    # and both screenshots present in the artifacts. Green =
+    # both smoke STEP outcomes success in one run, not the job
+    # conclusion (always "success" under continue-on-error).
     launch-smoke:
-        name: Launch smoke ${{ matrix.label }} (non-gating)
+        name: Launch smoke ${{ matrix.label }}
         runs-on: ${{ matrix.os }}
         timeout-minutes: 45
         # Same prerequisites as build, but parallel with it so
         # one leg's build failure hides no smoke results.
         needs: [lint, test-unit, audit]
-        continue-on-error: true
+        # Only Linux x64 gates (see job comment); other legs
+        # report without blocking until promoted per leg.
+        continue-on-error: ${{ matrix.slug != 'linux-x64' }}
         strategy:
             fail-fast: false
             matrix:
@@ -561,7 +632,7 @@ jobs:
                   if [ "${{ steps.dev-smoke.outcome }}" = "success" ] && [ "${{ steps.stable-smoke.outcome }}" = "success" ]; then
                       echo "smoke verdict: GREEN (both smoke steps succeeded)"
                   else
-                      echo "smoke verdict: NOT GREEN (job conclusion is always success under continue-on-error; do not use it)"
+                      echo "smoke verdict: NOT GREEN (on continue-on-error legs the job conclusion still reads success; do not use it)"
                   fi
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               if: always()

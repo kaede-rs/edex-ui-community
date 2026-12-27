@@ -16,13 +16,13 @@ const suffixRegExp = (literal) => new RegExp(literal.replace(/\\/g, "\\\\").repl
 
 // Icon SVG is inlined into renderer DOM (innerHTML), so a compromised upstream icon must
 // not smuggle active content: drop script-capable elements (incl. SMIL animate/set, which
-// can retarget href), on* handlers however separated ("/onload=" is valid markup),
-// non-fragment href/src-style references (javascript:/data:/external), srcset/imagesrcset
-// and xml:base (the latter retargets even fragment hrefs to an external base), and
-// dangerous CSS in <style>/style=. A <style> element is global once inlined, so only the
-// shipped .stN class-selector rules survive it; any other selector could restyle the host
-// page. The tokenizer respects quoted attribute values; untouched tags pass through
-// byte-identical, so the current icon set is unchanged.
+// can retarget href), and allowlist attributes + style declarations (paint/geometry only),
+// so on* handlers however separated ("/onload=" is valid markup), accesskey/contenteditable/
+// tabindex, non-fragment references (javascript:/data:/external, srcset, xml:base) and
+// layout CSS (position:fixed;inset:0 overlays) all fail closed instead of needing a
+// denylist entry each. A <style> element is global once inlined, so only the shipped .stN
+// class-selector rules survive it; any other selector could restyle the host page. The
+// tokenizer respects quoted attribute values; untouched tags pass through byte-identical.
 const SVG_DROP_ELEMENTS = new Set([
     "script",
     "foreignobject",
@@ -56,28 +56,91 @@ const SVG_DROP_ELEMENTS = new Set([
     "set",
     "discard",
 ]);
-const SVG_REF_ATTRS = new Set([
+// Geometry/paint attributes only (lowercased names; viewBox etc.
+// match case-insensitively and keep their original spelling).
+// href/xlink:href survive only as fragment references (checked
+// below); everything else reference- or interaction-shaped
+// (src, srcset, xml:base, on*, accesskey, tabindex, ...) is
+// absent here and drops whatever its value.
+const SVG_ALLOWED_ATTRS = new Set([
+    "class",
+    "clip-path",
+    "clip-rule",
+    "color",
+    "cx",
+    "cy",
+    "d",
+    "display",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "gradienttransform",
+    "gradientunits",
+    "height",
     "href",
+    "id",
+    "maskcontentunits",
+    "maskunits",
+    "offset",
+    "opacity",
+    "patterntransform",
+    "patternunits",
+    "points",
+    "preserveaspectratio",
+    "r",
+    "rx",
+    "ry",
+    "spreadmethod",
+    "stop-color",
+    "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "style",
+    "transform",
+    "type",
+    "viewbox",
+    "visibility",
+    "width",
+    "x",
+    "x1",
+    "x2",
     "xlink:href",
-    "src",
-    "action",
-    "formaction",
-    "poster",
-    "data",
-    "background",
-    "cite",
-    "longdesc",
-    "ping",
-    "manifest",
-    "code",
-    "codebase",
-    "dynsrc",
-    "lowsrc",
+    "xmlns",
+    "xmlns:xlink",
+    "y",
+    "y1",
+    "y2",
 ]);
-// Dropped whatever the value: srcset/imagesrcset are URL lists (a
-// fragment-only check cannot vet them), and xml:base rebases every
-// relative/fragment reference in the subtree onto an external URL.
-const SVG_DROP_ATTRS = new Set(["srcset", "imagesrcset", "xml:base"]);
+// Paint-only style declarations: no position/inset/width/z-index
+// or other layout property can turn an icon into an overlay.
+// display/visibility stay (shipped icons hide subpaths with
+// display:none); they cannot move or resize anything.
+const SVG_ALLOWED_STYLE_PROPS = new Set([
+    "clip-rule",
+    "color",
+    "display",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "opacity",
+    "stop-color",
+    "stop-opacity",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "visibility",
+]);
 
 // Out-of-range numeric references decode to U+FFFD in browsers;
 // fromCodePoint would throw RangeError on them instead.
@@ -124,6 +187,61 @@ function cssIsDangerous(css) {
     return urls.some((m) => !m[2].trim().startsWith("#"));
 }
 
+// Split a declaration block on top-level ";" only: a ";" inside
+// url()/quotes/comments does not end a declaration in CSS either.
+function splitDeclarations(css) {
+    const decls = [];
+    let cur = "";
+    let depth = 0;
+    let quote = "";
+    for (let i = 0; i < css.length; i++) {
+        const c = css[i];
+        if (quote) {
+            cur += c;
+            if (c === quote && css[i - 1] !== "\\") quote = "";
+            continue;
+        }
+        if (c === "/" && css[i + 1] === "*") {
+            const end = css.indexOf("*/", i + 2);
+            if (end === -1) break;
+            cur += css.slice(i, end + 2);
+            i = end + 1;
+            continue;
+        }
+        if (c === '"' || c === "'") quote = c;
+        else if (c === "(") depth++;
+        else if (c === ")") depth = Math.max(0, depth - 1);
+        else if (c === ";" && depth === 0) {
+            decls.push(cur);
+            cur = "";
+            continue;
+        }
+        cur += c;
+    }
+    decls.push(cur);
+    return decls.map((decl) => decl.trim()).filter(Boolean);
+}
+
+// Keep only allowlisted paint declarations, verbatim. The
+// property must be spelled plainly (f\69ll, &#102;ill and
+// commented spellings drop: fail closed, shipped set is plain),
+// so the name judged here is the name the browser parses.
+function cleanDeclarations(css) {
+    const kept = [];
+    let dropped = false;
+    for (const decl of splitDeclarations(css)) {
+        const colon = decl.indexOf(":");
+        const prop = colon === -1 ? "" : decl.slice(0, colon).trim().toLowerCase();
+        const value = colon === -1 ? "" : decl.slice(colon + 1).trim();
+        if (!/^[a-z-]+$/.test(prop) || !SVG_ALLOWED_STYLE_PROPS.has(prop) || !value || cssIsDangerous(value)) {
+            dropped = true;
+            continue;
+        }
+        kept.push(decl);
+    }
+    return { kept, dropped };
+}
+
 function cleanStyleText(css) {
     // Inlined <style> is document-global: only .stN class-selector
     // rules (the shipped icons' fill/stroke rules, incl. comma
@@ -133,26 +251,56 @@ function cleanStyleText(css) {
     // those rules is bypass-prone, so a non-conforming or dangerous
     // block drops whole. Escaped/commented selector spellings fail
     // the allowlist and drop too (fail closed; shipped set is plain).
+    // Declarations inside a surviving rule are still allowlisted:
+    // .st0{position:fixed;inset:0} would overlay via the icon's
+    // own class, selector check notwithstanding.
     if (cssIsDangerous(css)) return "";
-    return /^\s*(?:\.st\d+\s*(?:,\s*\.st\d+\s*)*\{[^{}]*\}\s*)+$/.test(css) ? css : "";
+    if (!/^\s*(?:\.st\d+\s*(?:,\s*\.st\d+\s*)*\{[^{}]*\}\s*)+$/.test(css)) return "";
+    let changed = false;
+    const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => {
+        const { kept, dropped } = cleanDeclarations(body);
+        if (!dropped) return `${selector}{${body}}`;
+        changed = true;
+        return `${selector.trim()}{${kept.join(";")}}`;
+    });
+    return changed ? rules.join("") : css;
 }
 
-function svgAttrIsDangerous(name, value) {
+// Returns the attribute text to keep (raw, or rewritten for a
+// filtered class/style), or null to drop the attribute.
+function cleanSvgAttr(attr) {
+    const [raw, name, doubleQuoted, singleQuoted, unquoted] = attr;
     const lower = name.toLowerCase();
-    if (lower.startsWith("on") && lower.length > 2) return true;
-    if (SVG_DROP_ATTRS.has(lower)) return true;
-    if (value === undefined) return false;
+    if (!SVG_ALLOWED_ATTRS.has(lower)) return null;
+    const value = doubleQuoted ?? singleQuoted ?? unquoted;
+    if (value === undefined) return raw;
     // eslint-disable-next-line no-control-regex -- stripping controls is the point
     const decoded = decodeEntitiesForCheck(value).replace(/[\u0000-\u0020\u007f]/g, "");
-    if (/^(?:javascript|vbscript|data:text\/html)/i.test(decoded)) return true;
-    if (SVG_REF_ATTRS.has(lower) && !value.trim().startsWith("#")) return true;
-    // Any attribute can carry a CSS value (style=, fill/clip-path
-    // paint servers, ...), and the dangerous spellings hide behind
+    if (/^(?:javascript|vbscript|data:text\/html)/i.test(decoded)) return null;
+    if ((lower === "href" || lower === "xlink:href") && !value.trim().startsWith("#")) return null;
+    // Any attribute can carry a CSS value (fill/clip-path paint
+    // servers, ...), and the dangerous spellings hide behind
     // entities/CSS escapes a raw "url(" trigger would miss
     // (fill="url&#40;..." / fill="u\72l(..."), so judge every
     // value; benign icon attributes contain none of the constructs.
-    if (cssIsDangerous(value)) return true;
-    return false;
+    if (cssIsDangerous(value)) return null;
+    if (lower === "class") {
+        // Only the icon sets' own class shapes survive: a host
+        // class name (e.g. a modal/overlay class) would restyle
+        // the icon element with host layout rules.
+        const tokens = value.split(/\s+/).filter(Boolean);
+        const kept = tokens.filter((token) => /^(?:st\d+|cls-\d+)$/.test(token));
+        if (kept.length === tokens.length) return raw;
+        return kept.length ? `class="${kept.join(" ")}"` : null;
+    }
+    if (lower === "style") {
+        const { kept, dropped } = cleanDeclarations(value);
+        if (!dropped) return raw;
+        if (!kept.length) return null;
+        const escaped = kept.join(";").replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+        return `style="${escaped}"`;
+    }
+    return raw;
 }
 
 export function sanitizeSvg(svg) {
@@ -209,11 +357,9 @@ export function sanitizeSvg(svg) {
             continue;
         }
         const attrs = [...attrText.matchAll(/([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/g)];
-        const kept = attrs.filter((attr) => !svgAttrIsDangerous(attr[1], attr[2] ?? attr[3] ?? attr[4]));
-        out +=
-            kept.length === attrs.length
-                ? raw
-                : `<${name}${kept.map((attr) => ` ${attr[0]}`).join("")}${selfClose ? "/>" : ">"}`;
+        const kept = attrs.map(cleanSvgAttr).filter((attr) => attr !== null);
+        const unchanged = kept.length === attrs.length && kept.every((attr, i) => attr === attrs[i][0]);
+        out += unchanged ? raw : `<${name}${kept.map((attr) => ` ${attr}`).join("")}${selfClose ? "/>" : ">"}`;
     }
     return out;
 }

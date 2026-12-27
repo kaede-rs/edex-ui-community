@@ -1,6 +1,6 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { createComponentHarness } from "./componentMount.mjs";
+import { createComponentHarness, stubEscapeHtml } from "./componentMount.mjs";
 import { waitFor } from "./waitFor.mjs";
 
 const MOUNT_TIMEOUT = { timeout: 60000 };
@@ -71,7 +71,7 @@ const harness = createComponentHarness({
                 "theme",
             ].map((name) => [name, { play() {} }])
         );
-        w._escapeHtml = (text) => String(text);
+        stubEscapeHtml(w);
         w.shortcuts = [];
         w.term = [{ term: { focus() {} } }];
         w.currentTerm = 0;

@@ -1,6 +1,6 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { createComponentHarness } from "./componentMount.mjs";
+import { createComponentHarness, stubEscapeHtml } from "./componentMount.mjs";
 import { waitFor, sleep } from "./waitFor.mjs";
 
 let dom;
@@ -28,7 +28,7 @@ const harness = createComponentHarness({
         w.shortcuts = [{ trigger: "Ctrl+L", type: "shell", action: "ls", linebreak: true, enabled: true }];
         w.edexAppInfo = { platform: "linux", resolvedShell: "/bin/bash" };
         w.edexPaths = { userData: "/data", themesDir: "/data/themes", keyboardsDir: "/data/keyboards" };
-        w._escapeHtml = (text) => String(text);
+        stubEscapeHtml(w);
         w._delay = async () => {};
         w.audioManager = Object.fromEntries(
             ["folder", "info", "denied", "error", "alarm", "stdin", "granted"].map((name) => [name, { play() {} }])

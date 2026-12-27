@@ -182,6 +182,51 @@ export function createComponentHarness({ name, entry, setup, afterSetup, stubLaz
     return { ensure, cleanup };
 }
 
+// Identity _escapeHtml stub: component tests assert structure,
+// not escaping (the real escaper is covered where it is defined).
+export function stubEscapeHtml(w) {
+    w._escapeHtml = (text) => String(text);
+}
+
+// Window stub shared verbatim by modalFilesystem and
+// terminalClientTeardown (same Modal/Filesystem/TerminalClient
+// surface); spread into createComponentHarness options.
+export const modalTerminalWindowSetup = {
+    setup(w) {
+        w.theme = { r: 1, g: 2, b: 3, colors: { light_black: "#000" }, terminal: {} };
+        w.settings = { hideDotfiles: false, fsListView: false, termFontSize: 15, allowWindowed: true };
+        w.edexAppInfo = { platform: "linux" };
+        w.edexPaths = { userData: "/data", themesDir: "/data/themes", keyboardsDir: "/data/keyboards" };
+        stubEscapeHtml(w);
+        w._delay = async () => {};
+        w.audioManager = Object.fromEntries(
+            ["folder", "info", "denied", "error", "alarm", "stdout"].map((name) => [name, { play() {} }])
+        );
+        w.keyboard = { detach() {}, attach() {}, container: { dataset: {} } };
+        w.currentTerm = 0;
+        w.term = { 0: { term: { focus() {} }, cwd: "/home" } };
+        w.si = { fsSize: async () => [], blockDevices: async () => [] };
+        w.passwordMode = "true";
+        w.mods = { globe: { addTemporaryConnectedMarker() {} } };
+        w.edex = {
+            assets: {
+                getIcons: async (names) =>
+                    Object.fromEntries(names.map((name) => [name, { width: 24, height: 24, svg: "<path/>" }])),
+                matchIcons: async (names) => names.map(() => ""),
+            },
+            fs: {},
+            terminal: {},
+            app: { getAppInfo: async () => ({ terminalPort: 3001 }) },
+            clipboard: { readText: async () => "", writeText: async () => {} },
+            log: { log() {} },
+        };
+    },
+    afterSetup(w, loaded) {
+        // The file editor saves through this global, as panels.ts wires it.
+        w.writeFile = loaded.writeFile;
+    },
+};
+
 // Shared harness for panelsNetstat/crossPlatformRuntime. Full-suite: both share this instance and
 // after() fires after the first file, so the second re-inits fresh (exit backstop removes the outdir).
 const shared = createComponentHarness({
@@ -205,7 +250,7 @@ const shared = createComponentHarness({
         w.passwordMode = "true";
         w.audioManager = { stdout: { play() {} } };
         w.toggleFullScreen = () => {};
-        w._escapeHtml = (text) => String(text);
+        stubEscapeHtml(w);
         w.si = {};
         w.edex = {
             app: { getUptime: async () => 90061, getAppInfo: async () => ({ terminalPort: 3000 }) },

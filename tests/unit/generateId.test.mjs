@@ -15,6 +15,6 @@ test("generateId returns 1000 unique ids", () => {
     assert.equal(ids.size, 1000);
 });
 
-test("generateId output is safe as an IPC channel suffix", () => {
-    assert.match("systeminformation-reply-" + generateId(), /^systeminformation-reply-[0-9a-f]{32}$/);
+test("generateId output is safe as a DOM id suffix (Modal element ids)", () => {
+    assert.match("modal_" + generateId(), /^modal_[0-9a-f]{32}$/);
 });
