@@ -289,7 +289,11 @@ test(
             const dir = tmpDir("edex-win32-login-");
             const argsFile = path.join(dir, "args");
             const shell = path.join(dir, name);
-            fs.writeFileSync(shell, '#!/bin/sh\nprintf %s "$*" > "$EDEX_TEST_ARGS"\nexec sleep 30\n', {
+            // Trailing newline is the completion sentinel: the
+            // redirect creates the file before printf writes, so
+            // existence (or "" for flagless shells) is not proof
+            // the argv landed.
+            fs.writeFileSync(shell, '#!/bin/sh\nprintf \'%s\\n\' "$*" > "$EDEX_TEST_ARGS"\nexec sleep 30\n', {
                 mode: 0o755,
             });
             const server = new TerminalServer({
@@ -304,8 +308,12 @@ test(
             try {
                 await server.whenListening;
                 server.handleRendererMessage(["Resize", "80", "24"]);
-                await waitFor(() => fs.existsSync(argsFile), `${name} argv recorded`, 5000);
-                assert.equal(fs.readFileSync(argsFile, "utf8"), expected, name);
+                await waitFor(
+                    () => fs.existsSync(argsFile) && fs.readFileSync(argsFile, "utf8") === `${expected}\n`,
+                    `${name} argv recorded`,
+                    5000
+                );
+                assert.equal(fs.readFileSync(argsFile, "utf8"), `${expected}\n`, name);
             } finally {
                 server.close();
                 fs.rmSync(dir, { recursive: true, force: true });

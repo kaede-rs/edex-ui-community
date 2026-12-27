@@ -151,19 +151,29 @@ test("instanceLock: re-registering onFocusRequest does not leak the old watcher"
 });
 
 test("write confirmation: scripts, *.config.* and executable files prompt", () => {
-    const caps = new FsCapabilities({});
+    // Fake fs + POSIX path/platform: the exec-bit verdict must not
+    // depend on the host (Windows stat has no exec bit, chmod is a
+    // no-op there), only on the mode the judgement reads.
+    const modes = new Map([["/home/u/project/note.txt", 0o755]]);
+    const caps = new FsCapabilities({
+        platform: "linux",
+        pathImpl: path.posix,
+        fsImpl: {
+            realpathSync: (p) => p,
+            statSync: (p) => {
+                if (!modes.has(p)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+                return { mode: modes.get(p), dev: 1, ino: 1 };
+            },
+        },
+    });
     for (const name of ["run.sh", "deploy.ps1", "job.bat", "vite.config.ts", "app.config.json", "tool.desktop"]) {
         assert.equal(caps.requiresWriteConfirmation(`/home/u/project/${name}`), true, name);
     }
     assert.equal(caps.requiresWriteConfirmation("/home/u/project/index.ts"), false);
     assert.equal(caps.requiresWriteConfirmation("/home/u/project/notes.md"), false);
-    const dir = tmpDir("edex-refactor-");
-    const exe = path.join(dir, "note.txt");
-    fs.writeFileSync(exe, "x");
-    fs.chmodSync(exe, 0o755);
-    assert.equal(caps.requiresWriteConfirmation(exe), true);
-    fs.chmodSync(exe, 0o644);
-    assert.equal(caps.requiresWriteConfirmation(exe), false);
+    assert.equal(caps.requiresWriteConfirmation("/home/u/project/note.txt"), true, "exec bit prompts");
+    modes.set("/home/u/project/note.txt", 0o644);
+    assert.equal(caps.requiresWriteConfirmation("/home/u/project/note.txt"), false, "no exec bit, no prompt");
 });
 
 test("si poll: cpuTemperature is not polled on win32 (value discarded there)", () => {

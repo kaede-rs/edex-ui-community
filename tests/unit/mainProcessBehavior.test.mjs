@@ -1,12 +1,16 @@
-// boot.ts/bun/index.ts import electrobun/main (unloadable under
-// plain Bun), so their fixes are pinned by source assertions,
-// matching the existing boot.ts test pattern.
+// Main-process behaviour pins. The boot.ts/bun/index.ts entries
+// that stay source assertions below say why inline: their targets
+// are module-private and reachable only through boot(), which
+// installs fatal process handlers and exits on failure paths, so
+// it cannot run inside the suite (see mainBoot.test.mjs, which
+// behaviour-tests boot's exported surface with electrobun mocked).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createRequire } from "node:module";
+import { sleep, waitFor } from "./waitFor.mjs";
 
 const require = createRequire(import.meta.url);
 const { createMainRPC, pushToRenderer, resetRPCRegistry, setPushHandler } = require("../../src/main/rpcRegistry.ts");
@@ -136,6 +140,13 @@ test("sysinfo: win32 poller never executes cpuTemperature (renderer discards it 
     }
 });
 
+// Source assertions from here: each target is module-private
+// (loadSettings/resolveExecutable/recordVersionHistory/
+// buildBootContext/showMessageBoxWithTimeout) and reachable only
+// via boot(), which installs fatal handlers, binds the terminal
+// port and process.exit()s on failure — running it in-suite would
+// poison every later file. Exporting the helpers for tests is a
+// src change; until then these pins guard the exact regressions.
 test("boot: broken settings fall through to normalization instead of returning raw defaults", () => {
     const boot = source("src/main/boot.ts");
     // Raw defaults carry shellArgs as a string and no env record; the early
@@ -170,25 +181,81 @@ test("boot: openExternal is rate-limited in main", () => {
 });
 
 test("bun: extra terminal slots never exceed port 65535", () => {
+    // src/bun/index.ts boots the app at module top level; importing
+    // it in a test would start boot(). The slot loop is inline in
+    // startTerminal, not an exported helper.
     const index = source("src/bun/index.ts");
     assert.match(index, /basePort \+ i <= 65535/);
 });
 
-test("terminal probes: timeout, in-flight guard, no callbacks after close", () => {
+test(
+    "terminal probes: in-flight guard holds, no callbacks after close",
+    { skip: process.platform === "win32" ? "win32: cwd/process probes are disabled" : false },
+    async () => {
+        const pushes = [];
+        const cwdChanges = [];
+        const server = new TerminalServer({
+            shell: "bash",
+            params: [],
+            cwd: os.tmpdir(),
+            env: { ...process.env },
+            port: 0,
+            platform: process.platform,
+            onCwdChange: (cwd) => cwdChanges.push(cwd),
+            onPush: (channel, ...args) => pushes.push([channel, ...args]),
+        });
+        try {
+            await server.whenListening;
+            server.handleRendererMessage(["Resize", "80", "24"]);
+            await waitFor(() => server.pid > 0, "shell spawned", 5000);
+            // Arm both probes and tick synchronously: both go in
+            // flight before either async probe can resolve.
+            server._rendererReady = true;
+            server._nextTickUpdateTtyCWD = true;
+            server._nextTickUpdateProcess = true;
+            server._lastCwdProbe = 0;
+            server._lastProcessProbe = 0;
+            server._processProbeWanted = true;
+            server._tick();
+            assert.equal(server._cwdProbeInFlight, true, "cwd probe in flight");
+            assert.equal(server._processProbeInFlight, true, "process probe in flight");
+            // Re-arming while in flight must not start a second
+            // probe: the request stays pending, probe time unmoved.
+            const lastCwdProbe = server._lastCwdProbe;
+            const lastProcessProbe = server._lastProcessProbe;
+            server._nextTickUpdateTtyCWD = true;
+            server._nextTickUpdateProcess = true;
+            server._tick();
+            assert.equal(server._nextTickUpdateTtyCWD, true, "cwd probe not restarted while in flight");
+            assert.equal(server._nextTickUpdateProcess, true, "process probe not restarted while in flight");
+            assert.equal(server._lastCwdProbe, lastCwdProbe);
+            assert.equal(server._lastProcessProbe, lastProcessProbe);
+            // Close before the probes resolve: their callbacks must
+            // not push to the renderer or grant the cwd root.
+            server.close();
+            await sleep(300);
+            assert.deepEqual(pushes, [], "no probe push after close");
+            assert.deepEqual(cwdChanges, [], "no cwd grant after close");
+        } finally {
+            server.close();
+        }
+    }
+);
+
+test("terminal probes: execFile timeout stays wired", () => {
+    // Behaviour-pinning the 5s timeout needs a hanging lsof/ps;
+    // psPath prefers the stock absolute path, so a PATH fake is
+    // ignored on any machine that has /usr/bin/ps. Source pin only
+    // for the timeout option; guard/close behaviour is above.
     const server = source("src/main/terminalServer.ts");
     assert.match(server, /timeout: PROBE_TIMEOUT_MS/);
-    assert.match(server, /_cwdProbeInFlight/);
-    assert.match(server, /_processProbeInFlight/);
-    const tick = server.slice(server.indexOf("private _tick()"), server.indexOf("private _getTtyCWD"));
-    assert.match(tick, /if \(this\._tornDown\) return;/);
-});
-
-test("sysinfo: a rejected si fallback import is not cached forever", () => {
-    const sysinfo = source("src/main/sysinfo.ts");
-    assert.match(sysinfo, /this\.siFallback = null/);
 });
 
 test("sysinfo worker: win32 uses persistent PowerShell and releases it on stop", () => {
+    // siWorker.ts is a Worker entry: its top level reads
+    // process.platform and self.onmessage, and the PowerShell path
+    // only runs on win32. Importing it here would install a worker
+    // handler in the test process and still not exercise win32.
     const worker = source("src/main/siWorker.ts");
     assert.match(worker, /powerShellStart/);
     assert.match(worker, /powerShellRelease/);

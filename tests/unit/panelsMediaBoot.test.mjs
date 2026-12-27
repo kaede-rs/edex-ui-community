@@ -16,7 +16,8 @@ const harness = createComponentHarness({
         `export { default as Conninfo } from ${component("Conninfo.svelte")};`,
         `export { default as MediaPlayer } from ${component("MediaPlayer.svelte")};`,
         `export { UpdateChecker } from ${src("src/renderer/updateChecker.ts")};`,
-        `export { boot, reportBootFailure, waitForFonts, initGraphicalErrorHandling, prepareEarlyTerminal } from ${src("src/renderer/boot.ts")};`,
+        `export { boot, reportBootFailure, waitForFonts, initGraphicalErrorHandling } from ${src("src/renderer/boot.ts")};`,
+        `export { prepareEarlyTerminal } from ${src("src/renderer/initUI.ts")};`,
     ],
     setup(w) {
         // happy-dom has no FontFaceSet; boot waits on fonts.ready.

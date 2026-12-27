@@ -9,7 +9,7 @@ let mountInto;
 let unmountInto;
 
 const harness = createComponentHarness({
-    name: "renderer-audit",
+    name: "renderer-state",
     entry: ({ component, src }) => [
         'export { mount, unmount, flushSync } from "svelte";',
         `export { Modal } from ${component("modalApi.ts")};`,
@@ -17,7 +17,7 @@ const harness = createComponentHarness({
         `export { default as Keyboard } from ${component("Keyboard.svelte")};`,
         `export { keyboardApi } from ${component("keyboardState.ts")};`,
         `export { default as FuzzyFinder } from ${component("FuzzyFinder.svelte")};`,
-        `export { writeSettingsFile } from ${component("SettingsEditor.svelte")};`,
+        `export { writeSettingsFile, default as SettingsEditor } from ${component("SettingsEditor.svelte")};`,
         `export { FilesystemState } from ${component("filesystemState.ts")};`,
         `export { scheduleSmoothieChart } from ${src("src/renderer/smoothieScheduler.ts")};`,
         `export { initSystemInformationProxy } from ${src("src/renderer/siProxy.ts")};`,
@@ -160,7 +160,7 @@ test("Keyboard shell shortcut writes only the command, no trigger char", async (
     }
 });
 
-test("Settings save preserves unknown keys and failure leaves memory untouched", async () => {
+test("Settings save drops unknown/runtime keys and failure leaves memory untouched", async () => {
     const w = dom.window;
     const fields = [
         "shell",
@@ -198,7 +198,15 @@ test("Settings save preserves unknown keys and failure leaves memory untouched",
         fields.map((f) => `<input id="settingsEditor-${f}" value="">`).join("") + `<h6 id="settingsEditorStatus"></h6>`
     );
     document.getElementById("settingsEditor-shell").value = "/bin/zsh";
-    const beforeSettings = { shell: "/bin/bash", iface: false, futureKey: "keep-me" };
+    document.getElementById("settingsEditor-theme").value = "cyborg";
+    document.getElementById("settingsEditor-keyboard").value = "fr-FR";
+    const beforeSettings = {
+        shell: "/bin/bash",
+        iface: false,
+        futureKey: "keep-me",
+        nointroOverride: true,
+        nocursorOverride: true,
+    };
     w.settings = beforeSettings;
     let saved;
     w.edex.settings.saveSettings = async (draft) => {
@@ -207,14 +215,20 @@ test("Settings save preserves unknown keys and failure leaves memory untouched",
     };
     await bundle.writeSettingsFile();
     assert.equal(w.settings, beforeSettings, "failed save does not replace in-memory settings");
-    assert.equal(saved.futureKey, "keep-me", "unknown key carried into draft");
+    assert.equal("futureKey" in saved, false, "unknown key not sent (strict schema would reject the save)");
+    assert.equal("nointroOverride" in saved, false, "runtime override not persisted");
+    assert.equal("nocursorOverride" in saved, false, "runtime override not persisted");
+    assert.equal(saved.theme, "cyborg", "theme field is a save target");
+    assert.equal(saved.keyboard, "fr-FR", "keyboard field is a save target");
     assert.equal(saved.iface, false, "blank iface stays auto");
     w.edex.settings.saveSettings = async (draft) => {
         saved = draft;
     };
     await bundle.writeSettingsFile();
     assert.equal(w.settings.shell, "/bin/zsh");
-    assert.equal(w.settings.futureKey, "keep-me");
+    assert.equal("futureKey" in w.settings, false);
+    assert.equal(w.settings.nointroOverride, true, "override stays in force in memory after save");
+    assert.equal(w.settings.nocursorOverride, true, "override stays in force in memory after save");
     for (const f of fields) document.getElementById(`settingsEditor-${f}`)?.remove();
     document.getElementById("settingsEditorStatus")?.remove();
 });
@@ -334,4 +348,127 @@ test("siProxy coalesces fsSize IPC within TTL", async () => {
     const [a, b] = await Promise.all([w.si.fsSize(), w.si.fsSize()]);
     assert.equal(calls, 1, "duplicate fsSize polls share one IPC invoke");
     assert.equal(a, b);
+});
+
+test("SettingsEditor iface options do not duplicate the configured iface", async () => {
+    const w = dom.window;
+    const previousSettings = w.settings;
+    const previousIface = w.mods.netstat.iface;
+    w.settings = {
+        shell: "/bin/bash",
+        shellArgs: "",
+        cwd: "/home",
+        env: "",
+        username: "",
+        keyboard: "en-US",
+        theme: "tron",
+        termFontSize: 15,
+        audio: true,
+        audioVolume: 1,
+        disableFeedbackAudio: false,
+        port: 3000,
+        pingAddr: "1.1.1.1",
+        clockHours: 24,
+        monitor: 0,
+        nointro: false,
+        nocursor: false,
+        iface: "wlan0",
+        allowWindowed: false,
+        keepGeometry: true,
+        excludeThreadsFromToplist: true,
+        hideDotfiles: false,
+        fsListView: false,
+        experimentalGlobeFeatures: false,
+        externalIpLookup: true,
+        geoIpLookup: false,
+        maxmindAccountId: "",
+        maxmindLicenseKey: "",
+        experimentalFeatures: false,
+    };
+    // Detected iface differs from the configured one; the option
+    // list from openSettings excludes only the detected value.
+    w.mods.netstat.iface = "eth0";
+    const mounted = mountInto(bundle.SettingsEditor, {
+        keyboards: [],
+        themes: [],
+        monitors: [],
+        ifaces: ["wlan0", "lo"],
+    });
+    try {
+        const options = [...document.querySelectorAll("#settingsEditor-iface option")].map((o) => o.textContent);
+        assert.deepEqual(options, ["wlan0", "lo"], "configured iface appears once, first");
+    } finally {
+        await unmountInto(mounted);
+        w.settings = previousSettings;
+        w.mods.netstat.iface = previousIface;
+    }
+});
+
+test("Keyboard modifier release only clears its own hold", async () => {
+    const w = dom.window;
+    w.term = { 0: { term: { focus() {} }, write() {}, writelr() {} } };
+    const layout = {
+        row: [
+            { name: "CTRL", cmd: "ESCAPED|-- CTRL: LEFT" },
+            { name: "CTRL", cmd: "ESCAPED|-- CTRL: RIGHT" },
+            { name: "A", cmd: "a" },
+        ],
+    };
+    const mounted = mountInto(bundle.Keyboard, { layout });
+    try {
+        const container = bundle.keyboardApi.container;
+        const [ctrlLeft, ctrlRight] = [...mounted.target.querySelectorAll(".keyboard_key")];
+        const physical = (code) => ({ key: "Control", code, repeat: false, getModifierState: () => false });
+        const press = (el) => el.onmousedown({ preventDefault() {} });
+
+        // Physical hold survives a mouse crossing the on-screen key.
+        bundle.keyboardApi.keydownHandler(physical("ControlLeft"));
+        assert.equal(container.dataset.isCtrlOn, "true");
+        ctrlLeft.onmouseleave();
+        assert.equal(container.dataset.isCtrlOn, "true", "unpressed on-screen key clears nothing");
+        document.onkeyup(physical("ControlLeft"));
+        assert.equal(container.dataset.isCtrlOn, "false");
+
+        // On-screen hold + physical other side: releasing either
+        // one alone keeps the modifier.
+        press(ctrlLeft);
+        bundle.keyboardApi.keydownHandler(physical("ControlRight"));
+        ctrlLeft.onmouseleave();
+        assert.equal(container.dataset.isCtrlOn, "true", "physical right ctrl still held");
+        document.onkeyup(physical("ControlRight"));
+        assert.equal(container.dataset.isCtrlOn, "false");
+
+        // Two on-screen sides: one mouseup keeps the other hold.
+        press(ctrlLeft);
+        press(ctrlRight);
+        ctrlLeft.onmouseup();
+        assert.equal(container.dataset.isCtrlOn, "true", "right on-screen ctrl still held");
+        ctrlRight.onmouseleave();
+        assert.equal(container.dataset.isCtrlOn, "false");
+    } finally {
+        await unmountInto(mounted);
+    }
+});
+
+test("smoothie scheduler interval clears the charts' limitFPS gate", async () => {
+    const chart = { streamTo() {}, stop() {}, render() {} };
+    const realSetInterval = globalThis.setInterval;
+    const realClearInterval = globalThis.clearInterval;
+    let delay;
+    globalThis.setInterval = (fn, ms) => {
+        delay = ms;
+        return 1;
+    };
+    globalThis.clearInterval = () => {};
+    try {
+        const scheduled = bundle.scheduleSmoothieChart(chart, null, 500);
+        scheduled.dispose();
+    } finally {
+        globalThis.setInterval = realSetInterval;
+        globalThis.clearInterval = realClearInterval;
+    }
+    // render() skips when <1000/15ms since the last render
+    // (integer-ms clock): an equal interval can land at 66ms and
+    // drop a beat, so the tick must be just past the gate.
+    assert.ok(delay > 1000 / 15 && delay <= 68, `interval ${delay}ms clears the 1000/15 gate`);
 });

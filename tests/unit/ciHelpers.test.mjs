@@ -1,0 +1,86 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+// .github/scripts/ci-helpers.sh: candidate discovery extracted from
+// ci.yml. Fallback picks must warn with the real name; bun/helper
+// binaries must never be picked.
+const root = path.join(import.meta.dirname, "..", "..");
+const helpers = path.join(root, ".github", "scripts", "ci-helpers.sh");
+
+function run(script, env = {}) {
+    return execFileSync("/bin/bash", ["-c", `. ${JSON.stringify(helpers)}\n${script}`], {
+        encoding: "utf8",
+        env: { ...process.env, ...env },
+    });
+}
+
+function fixture(files) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-helpers-"));
+    for (const [name, mode] of Object.entries(files)) {
+        const file = path.join(dir, name);
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, "");
+        fs.chmodSync(file, mode);
+    }
+    return dir;
+}
+
+test("find_setup_exe prefers Setup, never bun/helper, warns on fallback", () => {
+    const dir = fixture({ "bun.exe": 0o755, "x-helper.exe": 0o755, "app.exe": 0o755 });
+    const fallback = run(`find_setup_exe ${JSON.stringify(dir)} "pre " " post"; echo "PICK:$FOUND_CANDIDATE"`);
+    assert.match(fallback, /::warning::pre .*app\.exe post/);
+    assert.match(fallback, new RegExp(`PICK:${dir}/app\\.exe`));
+
+    fs.writeFileSync(path.join(dir, "eDEX-Setup.exe"), "");
+    const preferred = run(`find_setup_exe ${JSON.stringify(dir)} "pre " " post"; echo "PICK:$FOUND_CANDIDATE"`);
+    assert.doesNotMatch(preferred, /::warning::/);
+    assert.match(preferred, /PICK:.*eDEX-Setup\.exe/);
+});
+
+test("find_app_binary prefers app-named executable, warns on fallback, any skips exec filter", () => {
+    const dir = fixture({ bun: 0o755, "x-helper": 0o755, other: 0o755, launcher: 0o644 });
+    const fallback = run(`find_app_binary ${JSON.stringify(dir)} MyApp "pre " " post"; echo "PICK:$FOUND_CANDIDATE"`);
+    assert.match(fallback, /::warning::pre .*other post/);
+    assert.match(fallback, new RegExp(`PICK:${dir}/other`));
+
+    const any = run(`find_app_binary ${JSON.stringify(dir)} MyApp "pre " " post" "" any; echo "PICK:$FOUND_CANDIDATE"`);
+    assert.doesNotMatch(any, /::warning::/);
+    assert.match(any, new RegExp(`PICK:${dir}/launcher`));
+});
+
+test("expand_archive_zip fails closed with caller error + diagnostics when tools are missing", () => {
+    const out = run(`expand_archive_zip a.zip dest "::error::cannot extract" || echo "EXIT:$?"`, {
+        PATH: "/nonexistent",
+    });
+    assert.match(out, /::error::cannot extract/);
+    assert.match(out, /PATH=\/nonexistent/);
+    assert.match(out, /EXIT:1/);
+});
+
+test("install_linux_deps puts extras before the shared package set", () => {
+    const dir = fixture({ sudo: 0o755 });
+    fs.writeFileSync(path.join(dir, "sudo"), '#!/bin/sh\necho "SUDO:$@"\n');
+    const out = run("install_linux_deps xvfb imagemagick", { PATH: `${dir}:${process.env.PATH}` });
+    assert.match(out, /SUDO:apt-get update/);
+    assert.match(
+        out,
+        /SUDO:apt-get install -y xvfb imagemagick libgtk-3-dev libwebkit2gtk-4\.1-dev libayatana-appindicator3-dev librsvg2-dev/
+    );
+});
+
+test("CI config pins: installer hashes in hutch cache key, main-only save, payload count is an error", () => {
+    const hutch = fs.readFileSync(path.join(root, ".github", "actions", "setup-hutch", "action.yml"), "utf8");
+    assert.equal(hutch.match(/inputs\.install-sh-sha256 \}\}-\$\{\{ inputs\.install-ps1-sha256/g)?.length, 2);
+    assert.match(hutch, /cache-mode == 'save' && github\.ref == 'refs\/heads\/main'/);
+
+    const project = fs.readFileSync(path.join(root, ".github", "actions", "setup-project", "action.yml"), "utf8");
+    assert.equal(project.match(/hashFiles\('bun\.lock', '\.bun-version'\)/g)?.length, 2);
+
+    const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
+    assert.match(ci, /::error::expected exactly 1 update payload/);
+    assert.doesNotMatch(ci, /Expand-Archive|apt-get/);
+});

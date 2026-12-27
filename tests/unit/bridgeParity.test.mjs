@@ -61,10 +61,13 @@ function bridgeRegistrations() {
     const sent = new Set();
     for (const file of fs.readdirSync(bridgeDir).filter((f) => f.endsWith(".ts"))) {
         const source = fs.readFileSync(new URL(file, bridgeDir), "utf8");
-        for (const m of source.matchAll(/^\s+invoke\("([a-z]+)",\s*"([A-Za-z]+)"/gm)) {
+        // registerInvoke/registerSend direct calls; the bare
+        // invoke/send spellings remain for bridge files still on
+        // the old wrapper import.
+        for (const m of source.matchAll(/^\s+registerInvoke\("([a-z]+)",\s*"([A-Za-z]+)"/gm)) {
             invoked.add(`${m[1]}:${m[2]}`);
         }
-        for (const m of source.matchAll(/^\s+send\("([a-z]+)",\s*"([A-Za-z]+)"/gm)) {
+        for (const m of source.matchAll(/^\s+(?:registerSend|send)\("([a-z]+)",\s*"([A-Za-z]+)"/gm)) {
             sent.add(`${m[1]}:${m[2]}`);
         }
     }

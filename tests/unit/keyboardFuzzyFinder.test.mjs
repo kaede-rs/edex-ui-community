@@ -156,3 +156,38 @@ test("FuzzyFinder stops walking the listing at five matches and keeps order", as
         delete dom.window.activeFuzzyFinder;
     }
 });
+
+test("FuzzyFinder ArrowUp wraps first->last and ArrowDown wraps last->first", async () => {
+    const { mount, unmount, flushSync, FuzzyFinder } = bundle;
+    dom.window.fsDisp = {
+        cwd: [
+            { name: "alpha.txt", type: "file" },
+            { name: "beta.txt", type: "file" },
+            { name: "gamma.txt", type: "file" },
+        ],
+        dirpath: "/home",
+    };
+    const handle = {};
+    dom.window.activeFuzzyFinder = handle;
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    const instance = flushSync(() => mount(FuzzyFinder, { target, props: { handle } }));
+    try {
+        const input = document.getElementById("fuzzyFinder");
+        assert.ok(input, "fuzzy input mounted");
+        const selected = () => document.querySelector("li.fuzzyFinderMatchSelected")?.textContent;
+        await waitFor(() => selected() === "alpha.txt", "first row selected initially");
+        const press = async (key, expected) => {
+            input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true }));
+            await waitFor(() => selected() === expected, `${key} selects ${expected}`);
+        };
+        await press("ArrowUp", "gamma.txt");
+        await press("ArrowDown", "alpha.txt");
+        await press("ArrowDown", "beta.txt");
+        await press("ArrowUp", "alpha.txt");
+    } finally {
+        await unmount(instance);
+        target.remove();
+        delete dom.window.activeFuzzyFinder;
+    }
+});
