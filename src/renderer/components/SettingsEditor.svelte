@@ -35,7 +35,11 @@
     export const writeSettingsFile = async (): Promise<void> => {
         const w = window as EditorWindow;
         const fieldValue = (id: string): string => (document.getElementById(id) as HTMLInputElement).value;
-        w.settings = {
+        // Draft first, spread over current settings: unknown keys
+        // (newer/CLI-only) survive a save, and a failed save leaves
+        // in-memory settings matching the file instead of diverging.
+        const draft: SettingsDraft = {
+            ...w.settings,
             shell: fieldValue("settingsEditor-shell"),
             shellArgs: fieldValue("settingsEditor-shellArgs"),
             cwd: fieldValue("settingsEditor-cwd"),
@@ -75,13 +79,14 @@
                     ? MAXMIND_UNCHANGED
                     : fieldValue("settingsEditor-maxmindLicenseKey").trim(),
         };
-        Object.keys(w.settings).forEach((key) => {
-            if (w.settings[key] === "undefined" || w.settings[key] === undefined) {
-                delete w.settings[key];
+        Object.keys(draft).forEach((key) => {
+            if (draft[key] === "undefined" || draft[key] === undefined) {
+                delete draft[key];
             }
         });
         try {
-            await w.edex.settings.saveSettings(w.settings);
+            await w.edex.settings.saveSettings(draft);
+            w.settings = draft;
             (document.getElementById("settingsEditorStatus") as HTMLElement).innerText =
                 "New values written to settings.json file at " + new Date().toTimeString();
         } catch (err) {
@@ -209,7 +214,14 @@
             key: "iface",
             desc: "Override the interface used for network monitoring",
             kind: "select",
-            options: [w.mods.netstat.iface || "", ...ifaces],
+            // Configured value first (blank = auto-detect): showing
+            // the detected iface here pinned it into settings on
+            // every save, even when the user never touched the row.
+            options: [
+                typeof s.iface === "string" ? s.iface : "",
+                ...(typeof s.iface === "string" || !w.mods.netstat.iface ? [] : [w.mods.netstat.iface]),
+                ...ifaces,
+            ],
         },
         {
             key: "allowWindowed",

@@ -1,13 +1,4 @@
 <script lang="ts">
-    // Svelte port of src/classes/keyboard.class.ts. Markup, class
-    // strings, dataset attributes, handler-property assignment and
-    // press logic are kept identical to the class version; global
-    // CSS (assets/css/keyboard.css) is untouched and there is no
-    // style block. The parent fetches the layout first (see
-    // loadKeyboardLayout in keyboardState.ts, en-US fallback) and
-    // passes it in, preserving the old Keyboard.create await
-    // semantics before the reveal animation. window.keyboard
-    // should point at keyboardApi from keyboardState.ts.
     import { onDestroy } from "svelte";
     import {
         attachKeyboard,
@@ -68,7 +59,6 @@
         return keyboardApi.linkedToTerm;
     }
 
-    // Build arrays for enabling keyboard shortcuts
     const _shortcuts: Record<string, Shortcut[]> = {
         CtrlAltShift: [],
         CtrlAlt: [],
@@ -233,6 +223,22 @@
     // Handler-property assignment identical to the class version:
     // touch/blur handlers invoke key.onmousedown/onmouseup
     // directly, so these must stay properties, not listeners.
+    function clearHold(el: KeyElement): void {
+        clearTimeout(el.holdTimeout);
+        clearInterval(el.holdInterval);
+        el.holdTimeout = undefined;
+        el.holdInterval = undefined;
+    }
+    // A modifier released off-element (drag off, blur) never gets
+    // mouseup: reset it wherever the press ends, or it sticks on.
+    function resetModifier(el: KeyElement): boolean {
+        const match = /^ESCAPED\|-- (CTRL|SHIFT|ALT)/.exec(el.dataset.cmd ?? "");
+        if (!match) return false;
+        if (match[1] === "CTRL") container.dataset.isCtrlOn = "false";
+        if (match[1] === "SHIFT") container.dataset.isShiftOn = "false";
+        if (match[1] === "ALT") container.dataset.isAltOn = "false";
+        return true;
+    }
     function bindKey(node: HTMLElement, key: PreparedKey) {
         const el = node as KeyElement;
         registerKey(el, key.kind);
@@ -241,6 +247,7 @@
             // bind their animations together via the cache above.
             const enterElements = () => enterKeyElements;
             el.onmousedown = (e) => {
+                clearHold(el);
                 pressKey(el);
                 el.holdTimeout = setTimeout(() => {
                     el.holdInterval = setInterval(() => {
@@ -284,6 +291,7 @@
                         container.dataset.isAltOn = "true";
                     }
                 } else {
+                    clearHold(el);
                     el.holdTimeout = setTimeout(() => {
                         el.holdInterval = setInterval(() => {
                             pressKey(el);
@@ -323,15 +331,14 @@
 
         // See #229
         el.onmouseleave = () => {
-            clearTimeout(el.holdTimeout);
-            clearInterval(el.holdInterval);
+            clearHold(el);
+            resetModifier(el);
         };
 
         return {
             destroy() {
                 unregisterKey(el);
-                clearTimeout(el.holdTimeout);
-                clearInterval(el.holdInterval);
+                clearHold(el);
                 el.onmousedown = null;
                 el.onmouseup = null;
                 el.onmouseleave = null;
@@ -425,12 +432,15 @@
         // See #330
         if (e.key === "Control" && e.getModifierState("AltGraph")) return;
 
-        // See #440
+        // See #440. getModifierState reflects the other side
+        // still held; a plain "false" dropped it early.
+        const held = (name: string): string =>
+            typeof e.getModifierState === "function" ? String(e.getModifierState(name)) : "false";
         if (e.code === "ControlLeft" || e.code === "ControlRight")
-            container.dataset.isCtrlOn = "false";
+            container.dataset.isCtrlOn = held("Control");
         if (e.code === "ShiftLeft" || e.code === "ShiftRight")
-            container.dataset.isShiftOn = "false";
-        if (e.code === "AltLeft" || e.code === "AltRight") container.dataset.isAltOn = "false";
+            container.dataset.isShiftOn = held("Shift");
+        if (e.code === "AltLeft" || e.code === "AltRight") container.dataset.isAltOn = held("Alt");
 
         const key = findKey(e);
         if (key === null) return;
@@ -454,6 +464,13 @@
     }
 
     function blurHandler(): void {
+        // keyup/mouseup can be lost with focus: no modifier or
+        // hold-repeat may survive a blur.
+        container.dataset.isCtrlOn = "false";
+        container.dataset.isShiftOn = "false";
+        container.dataset.isAltOn = "false";
+        for (const el of new Set(keyElements.values())) clearHold(el as KeyElement);
+        for (const el of enterKeyElements) clearHold(el as KeyElement);
         document.querySelectorAll("div.keyboard_key.active").forEach((key) => {
             key.setAttribute("class", (key.getAttribute("class") as string).replace("active", ""));
             (key as KeyElement).onmouseup!({
@@ -559,7 +576,6 @@
     export function pressKey(key: KeyElement): boolean | undefined {
         let cmd = key.dataset.cmd || "";
 
-        // Keyboard shortcuts
         let shortcutsCat = "";
         if (container.dataset.isCtrlOn === "true") shortcutsCat += "Ctrl";
         if (container.dataset.isAltOn === "true") shortcutsCat += "Alt";
@@ -583,11 +599,14 @@
                 if (cmd !== trig) return;
 
                 if (cut.type === "app") {
-                    w.useAppShortcut(cut.action);
+                    Promise.resolve(w.useAppShortcut(cut.action)).catch((err: unknown) => console.warn(err));
                     shortcutsTriggered = true;
                 } else if (cut.type === "shell") {
                     const fn = cut.linebreak ? "writelr" : "write";
-                    w.term[w.currentTerm]![fn](cut.action);
+                    w.term[w.currentTerm]?.[fn](cut.action);
+                    // Without this the trigger character itself was
+                    // typed after the shell command.
+                    shortcutsTriggered = true;
                 } else {
                     console.warn(`${cut.trigger} has unknown type`);
                 }
@@ -596,7 +615,6 @@
 
         if (shortcutsTriggered) return;
 
-        // Modifiers
         if (
             (container.dataset.isShiftOn === "true" && key.dataset.shift_cmd) ||
             (container.dataset.isCapsLckOn === "true" && key.dataset.shift_cmd)
@@ -651,9 +669,7 @@
         }
         if (container.dataset.isNextCedilla === "true") {
             cmd = compose("addCedilla", cmd);
-            // Preserved from the class version: this stays "true"
-            // (every other composition flag resets to "false").
-            container.dataset.isNextCedilla = "true";
+            container.dataset.isNextCedilla = "false";
         }
         if (container.dataset.isNextOverring === "true") {
             cmd = compose("addOverring", cmd);
@@ -668,7 +684,6 @@
             container.dataset.isNextIotasub = "false";
         }
 
-        // Escaped commands
         if (cmd.startsWith("ESCAPED|-- ")) {
             cmd = cmd.slice(11);
             switch (cmd) {

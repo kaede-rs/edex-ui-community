@@ -3,6 +3,7 @@
     import { formatNetworkBytes } from "../../lib/formatBytes.js";
     import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
     import { pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import { scheduleSmoothieChart, type ScheduledChart } from "../smoothieScheduler.js";
 
     // Minimal shapes of the lazily loaded smoothie.js objects.
     type TimeSeriesLike = {
@@ -14,7 +15,7 @@
         addTimeSeries: (series: TimeSeriesLike, options: { lineWidth: number; strokeStyle: string }) => void;
         streamTo: (canvas: HTMLElement | null, delay: number) => void;
         stop: () => void;
-        start: () => void;
+        render?: () => void;
     };
     type ChartOptions = {
         limitFPS: number;
@@ -47,7 +48,7 @@
     const _pb = formatNetworkBytes;
 
     let series: TimeSeriesLike[] = [];
-    let charts: SmoothieChartLike[] = [];
+    let charts: ScheduledChart[] = [];
     let stopChartsCleanup: (() => void) | undefined;
     let infoUpdater: PollHandle | undefined;
     let destroyed = false;
@@ -56,7 +57,6 @@
         const TimeSeries = w.TimeSeries;
         const SmoothieChart = w.SmoothieChart;
 
-        // Set chart options
         const chartOptions: ChartOptions[] = [
             {
                 limitFPS: 15,
@@ -81,24 +81,27 @@
         (chartOptions[0] as ChartOptions).minValue = 0;
         (chartOptions[1] as ChartOptions).maxValue = 0;
 
-        // Create chart
         series = [new TimeSeries(), new TimeSeries()];
-        charts = [new SmoothieChart(chartOptions[0] as ChartOptions), new SmoothieChart(chartOptions[1] as ChartOptions)];
+        const rawCharts = [
+            new SmoothieChart(chartOptions[0] as ChartOptions),
+            new SmoothieChart(chartOptions[1] as ChartOptions),
+        ] as SmoothieChartLike[];
 
-        (charts[0] as SmoothieChartLike).addTimeSeries(series[0] as TimeSeriesLike, {
+        (rawCharts[0] as SmoothieChartLike).addTimeSeries(series[0] as TimeSeriesLike, {
             lineWidth: 1.7,
             strokeStyle: `rgb(${w.theme.r},${w.theme.g},${w.theme.b})`,
         });
-        (charts[1] as SmoothieChartLike).addTimeSeries(series[1] as TimeSeriesLike, {
+        (rawCharts[1] as SmoothieChartLike).addTimeSeries(series[1] as TimeSeriesLike, {
             lineWidth: 1.7,
             strokeStyle: `rgb(${w.theme.r},${w.theme.g},${w.theme.b})`,
         });
 
-        (charts[0] as SmoothieChartLike).streamTo(document.getElementById("mod_conninfo_canvas_top"), 1000);
-        (charts[1] as SmoothieChartLike).streamTo(document.getElementById("mod_conninfo_canvas_bottom"), 1000);
+        charts = [
+            scheduleSmoothieChart(rawCharts[0] as SmoothieChartLike, document.getElementById("mod_conninfo_canvas_top"), 1000),
+            scheduleSmoothieChart(rawCharts[1] as SmoothieChartLike, document.getElementById("mod_conninfo_canvas_bottom"), 1000),
+        ];
         stopChartsCleanup = stopChartsWhenHidden(charts);
 
-        // Init updater
         updateInfo();
         infoUpdater = pollWhileVisible(() => {
             updateInfo();
@@ -117,9 +120,11 @@
         } else {
             offline = false;
             w.si.networkStats(w.mods.netstat.iface).then((data) => {
+                if (destroyed) return;
                 const series0 = series[0] as TimeSeriesLike;
                 const series1 = series[1] as TimeSeriesLike;
-                const stat = data[0] as NetworkStat;
+                const stat = data[0] as NetworkStat | undefined;
+                if (!stat || typeof stat.tx_sec !== "number") return;
                 const max0 = series0.maxValue;
                 const max1 = -series1.minValue;
                 if (max0 > max1) {
@@ -151,7 +156,7 @@
         destroyed = true;
         infoUpdater?.clear();
         stopChartsCleanup?.();
-        charts.forEach((chart) => chart.stop());
+        charts.forEach((chart) => chart.dispose());
     });
 </script>
 

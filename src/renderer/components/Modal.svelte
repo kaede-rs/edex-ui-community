@@ -83,7 +83,9 @@
         case "custom":
             classes += " info custom";
             zindex = 500;
-            buttons = options.buttons || [];
+            // Copy: pushing Close into the caller's array added
+            // another Close button on every reopen with it.
+            buttons = [...(options.buttons || [])];
             buttons.push({ label: "Close", action: () => close() });
             augs.push("tr-clip", "bl-clip");
             break;
@@ -118,11 +120,12 @@
         if (closed) return;
         closed = true;
         handle.closed = true;
-        const el = modalElement();
-        el.setAttribute("class", "modal_popup " + type + " blink");
-        w.audioManager.denied!.play();
+        modalElement()?.setAttribute("class", "modal_popup " + type + " blink");
+        // Audio is decoration: a missing/failed sound must not
+        // wedge the modal open (closed is already latched).
+        w.audioManager?.denied?.play();
         setTimeout(() => {
-            modalElement().remove();
+            modalElement()?.remove();
             delete w.modals[id];
             if (onRemoved) onRemoved();
         }, 100);
@@ -137,10 +140,11 @@
 
     function focus(): void {
         if (closed) return;
-        modalElement().setAttribute("class", classes + " focus");
+        modalElement()?.setAttribute("class", classes + " focus");
         Object.keys(w.modals).forEach((otherId) => {
             if (otherId === id) return;
-            w.modals[otherId]!.unfocus();
+            // A still-constructing modal is a placeholder {} here.
+            w.modals[otherId]?.unfocus?.();
         });
     }
 
@@ -148,7 +152,7 @@
         // A closing modal keeps its blink class until removal;
         // another modal's focus sweep must not strip it.
         if (closed) return;
-        modalElement().setAttribute("class", classes);
+        modalElement()?.setAttribute("class", classes);
     }
 
     // Publish the imperative handle before insertion so focus()
@@ -165,15 +169,17 @@
     handle.focus = focus;
     handle.unfocus = unfocus;
 
+    // Optional: throwing here would leave the w.modals placeholder
+    // registered with no element and no handle to close it.
     switch (type) {
         case "error":
-            w.audioManager.error!.play();
+            w.audioManager?.error?.play();
             break;
         case "warning":
-            w.audioManager.alarm!.play();
+            w.audioManager?.alarm?.play();
             break;
         default:
-            w.audioManager.info!.play();
+            w.audioManager?.info?.play();
             break;
     }
     w.modals[id] = handle;
@@ -227,7 +233,6 @@
             draggedModal.posY = rect.top;
         }, 500);
 
-        // Mouse
         function modalMousedownHandler(e: MouseEvent): void {
             draggedModal.lastMouseX = e.clientX;
             draggedModal.lastMouseY = e.clientY;
@@ -262,7 +267,6 @@
         }
         dragTarget.addEventListener("mousedown", modalMousedownHandler);
 
-        // Touch
         function modalTouchstartHandler(e: TouchEvent): void {
             draggedModal.lastMouseX = (e.changedTouches[0] as Touch).clientX;
             draggedModal.lastMouseY = (e.changedTouches[0] as Touch).clientY;

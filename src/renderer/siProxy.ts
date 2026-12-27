@@ -35,6 +35,9 @@ const SI_PROXY_TTL_MS: Record<string, number> = {
     processesTop: 1500,
     processesAggTop: 1500,
     processesCount: 4000,
+    // readFS recalcs disk usage on every listing/watcher tick;
+    // main already caches fsSize 10s, so coalesce the IPC too.
+    fsSize: 5000,
     battery: 14000,
     cpu: 3600000,
 };

@@ -1,9 +1,4 @@
 <script lang="ts">
-    // Svelte port of classes/docReader.class.ts plus the modal markup
-    // filesystem.class.ts used to inject as an HTML string. Markup,
-    // classes and control wiring are identical; no <style> (global
-    // CSS untouched). pdf.js is still lazy dynamic-imported and the
-    // file bytes still come from main via edex.fs.readFileBytes.
     import { onDestroy, onMount } from "svelte";
 
     type Icon = { width: number; height: number; svg: string };
@@ -74,7 +69,7 @@
         pdfDoc = await loadingTask.promise;
         if (destroyed) return;
         pageCountEl.textContent = String(pdfDoc.numPages);
-        renderPage(pageNum);
+        void renderPage(pageNum);
     }
 
     export async function destroy(): Promise<void> {
@@ -93,6 +88,7 @@
         pageRendering = true;
         try {
             const page = await pdfDoc.getPage(num);
+            if (destroyed) return;
             const fullViewport = page.getViewport({ scale });
             if (
                 !Number.isFinite(fullViewport.width) ||
@@ -125,6 +121,7 @@
         } finally {
             pageRendering = false;
         }
+        if (destroyed) return;
         if (pageNumEl) pageNumEl.textContent = String(num);
         if (pageNumPending !== null) {
             const pending = pageNumPending;
@@ -134,8 +131,9 @@
     }
 
     function queueRenderPage(num: number): void {
+        if (destroyed) return;
         if (pageRendering) pageNumPending = num;
-        else renderPage(num);
+        else void renderPage(num);
     }
 
     function onPrevPage(): void {

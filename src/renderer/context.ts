@@ -47,7 +47,7 @@ export interface Mods {
         geoLookup: (ip: string) => Promise<unknown>;
         updateInfo: () => Promise<void>;
     };
-    globe: { addTemporaryConnectedMarker: (ip: string) => void; _animate: () => void };
+    globe: { addTemporaryConnectedMarker: (ip: string) => Promise<void>; _animate: () => void };
     conninfo: unknown;
 }
 
@@ -112,12 +112,12 @@ declare global {
         mods: Mods;
         fsDisp: typeof filesystem;
         updateCheck: InstanceType<typeof UpdateChecker>;
-        themeChanger: (name: string) => void;
-        remakeKeyboard: (name: string) => void;
+        themeChanger: (name: string) => Promise<void>;
+        remakeKeyboard: (name: string) => Promise<void>;
         focusShellTab: (tabIndex: number) => Promise<void>;
         toggleFullScreen: () => Promise<void>;
         openShortcutsHelp: () => void;
-        useAppShortcut: (action: string) => void;
+        useAppShortcut: (action: string) => Promise<boolean>;
         activeFuzzyFinder: FuzzyFinderHandle;
         registerKeyboardShortcuts: () => Promise<string[]>;
         resizeTimeout: ReturnType<typeof setTimeout> | null;
@@ -151,7 +151,6 @@ window.edexState = window.edexState || { skipAnimation: false };
 window.eval = function () {
     throw new Error("eval() is disabled for security reasons.");
 };
-// Security helper :)
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
 window._escapeHtml = (text: unknown): string => {
     const map: Record<string, string> = {

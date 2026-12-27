@@ -1,0 +1,70 @@
+// Shared render loop for smoothie charts. Each chart's own
+// streamTo() RAF wakes at vsync (60/s) only to be gated by
+// limitFPS 15 inside render(): four charts = 240 wakeups/s for
+// 60 renders. One 15Hz interval renders every registered chart;
+// appearance and effective frame rate are unchanged.
+export interface SmoothieChartLike {
+    streamTo: (canvas: HTMLElement | null, delay: number) => void;
+    stop: () => void;
+    render?: () => void;
+}
+
+export interface ScheduledChart {
+    start: () => void;
+    stop: () => void;
+    dispose: () => void;
+}
+
+const entries = new Set<{ chart: SmoothieChartLike; active: boolean }>();
+let timer: ReturnType<typeof setInterval> | undefined;
+
+function syncTimer(): void {
+    const shouldRun = !document.hidden && [...entries].some((entry) => entry.active);
+    if (shouldRun && timer === undefined) {
+        timer = setInterval(() => {
+            for (const entry of entries) {
+                if (entry.active) entry.chart.render?.();
+            }
+        }, 1000 / 15);
+    } else if (!shouldRun && timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+    }
+}
+
+let visibilityBound = false;
+
+export function scheduleSmoothieChart(
+    chart: SmoothieChartLike,
+    canvas: HTMLElement | null,
+    delay: number
+): ScheduledChart {
+    // streamTo binds canvas/delay and starts the chart's RAF;
+    // stop() cancels that RAF immediately, leaving render()
+    // for the shared loop. (Tooltip listeners go with it;
+    // tooltips are disabled in both chart configs.)
+    chart.streamTo(canvas, delay);
+    chart.stop();
+    const entry = { chart, active: true };
+    entries.add(entry);
+    if (!visibilityBound) {
+        visibilityBound = true;
+        document.addEventListener("visibilitychange", syncTimer);
+    }
+    syncTimer();
+    entry.chart.render?.();
+    return {
+        start: () => {
+            entry.active = true;
+            syncTimer();
+        },
+        stop: () => {
+            entry.active = false;
+            syncTimer();
+        },
+        dispose: () => {
+            entries.delete(entry);
+            syncTimer();
+        },
+    };
+}

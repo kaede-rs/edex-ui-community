@@ -11,8 +11,8 @@ export type Shortcut = {
     linebreak?: boolean;
 };
 export type KeyElement = Omit<HTMLElement, "onmousedown" | "onmouseup"> & {
-    holdTimeout?: ReturnType<typeof setTimeout>;
-    holdInterval?: ReturnType<typeof setInterval>;
+    holdTimeout?: ReturnType<typeof setTimeout> | undefined;
+    holdInterval?: ReturnType<typeof setInterval> | undefined;
     onmousedown: ((e: { preventDefault: () => unknown }) => void) | null;
     onmouseup: ((e: { preventDefault: () => unknown }) => void) | null;
 };

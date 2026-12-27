@@ -1,18 +1,4 @@
 <script lang="ts">
-    // Svelte shell for the filesystem display. Markup is the exact
-    // skeleton classes/filesystem.class.ts built via innerHTML into
-    // section#filesystem (which initUI buildShell created with
-    // the same id/style/classes); all row rendering, watcher, tick
-    // and click dispatch stay imperative in filesystemState.ts
-    // (see its header for why). No <style>: assets/css/filesystem.css
-    // is global and unchanged.
-    //
-    // Integration: mount at buildShell time with deferred, then call
-    // start() (or filesystem.start()) at the old
-    // `new FilesystemDisplay({parentId:"filesystem"})` point in
-    // initUI, and assign window.fsDisp = filesystem. Mounting
-    // without deferred starts immediately on mount, matching the
-    // class constructor.
     import { onDestroy, onMount } from "svelte";
     import { filesystem } from "./filesystemState.js";
 
@@ -28,18 +14,16 @@
     let spaceBarEl: HTMLElement;
     let spaceBarText: HTMLElement;
     let spaceBarProgress: HTMLProgressElement;
-    let started = false;
 
     onMount(() => {
         filesystem.attach({ container, filesContainer, spaceBarEl, spaceBarText, spaceBarProgress }, deferred);
-        started = !deferred;
     });
     onDestroy(() => {
-        if (started) filesystem.destroy();
+        // Even deferred/never-started: attach bound listeners.
+        filesystem.destroy();
     });
 
     export function start(): void {
-        started = true;
         filesystem.start();
     }
     export function followTab(): boolean | undefined {

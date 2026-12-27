@@ -323,6 +323,7 @@
     }
 
     let lastSoundFX = Date.now();
+    const recentMarkerIps = new Map<string, number>();
     let lastRefit = Number.NaN; // unset until first fit(), as in the class
     let lastFitSize: WindowSize | null = null;
     function onSocketMessage(e: MessageEvent): void {
@@ -361,12 +362,25 @@
             /((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)/g
         );
         if (ips !== null && ips.length >= 1) {
-            ips = ips.filter((val, index, self) => {
-                return self.indexOf(val) === index;
-            });
-            ips.forEach((ip) => {
-                w.mods.globe.addTemporaryConnectedMarker(ip);
-            });
+            // Bounded: output repeating IPs (logs, ping) must not
+            // spawn a geo lookup + pin per chunk. Per-IP cooldown
+            // covers the marker's 3s life and then some.
+            const now = Date.now();
+            let added = 0;
+            for (const ip of new Set(ips)) {
+                if (added >= 8) break;
+                if (now - (recentMarkerIps.get(ip) ?? 0) < 10000) continue;
+                recentMarkerIps.set(ip, now);
+                added++;
+                w.mods.globe
+                    .addTemporaryConnectedMarker(ip)
+                    .catch((err: unknown) => console.warn(err));
+            }
+            if (recentMarkerIps.size > 256) {
+                for (const [ip, at] of recentMarkerIps) {
+                    if (now - at >= 10000) recentMarkerIps.delete(ip);
+                }
+            }
         }
     }
     connectSocket().catch((e) => {
@@ -387,7 +401,7 @@
         lastTouchY = e.targetTouches[0]!.screenY;
     };
     const onTouchMove = (e: TouchEvent): void => {
-        if (lastTouchY) {
+        if (lastTouchY !== null) {
             const y = e.changedTouches[0]!.screenY;
             const deltaY = y - lastTouchY;
             lastTouchY = y;

@@ -2,6 +2,7 @@
     import { onDestroy, onMount, tick } from "svelte";
     import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
     import { pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import { scheduleSmoothieChart, type ScheduledChart } from "../smoothieScheduler.js";
 
     // Minimal shapes of the lazily loaded smoothie.js objects.
     type TimeSeriesLike = { append: (time: number, value: number) => void };
@@ -9,7 +10,7 @@
         addTimeSeries: (series: TimeSeriesLike, options: { lineWidth: number; strokeStyle: string }) => void;
         streamTo: (canvas: HTMLElement | null, delay: number) => void;
         stop: () => void;
-        start: () => void;
+        render?: () => void;
     };
     const w = window;
 
@@ -27,7 +28,8 @@
     let tasks = $state("---");
 
     let series: TimeSeriesLike[] = [];
-    let charts: SmoothieChartLike[] = [];
+    let rawCharts: SmoothieChartLike[] = [];
+    let charts: ScheduledChart[] = [];
     let stopChartsCleanup: (() => void) | undefined;
     let updatingCPUload = false;
     let updatingCPUspeed = false;
@@ -118,7 +120,7 @@
         };
         Promise.all([loadCpu(), loadScriptOnce("node_modules/smoothie/smoothie.js")]).then(async ([data]) => {
             if (destroyed) return;
-            const TimeSeries = w.TimeSeries;
+            const TimeSeries = w.TimeSeries as new (options?: { resetBounds?: boolean }) => TimeSeriesLike;
             const SmoothieChart = w.SmoothieChart;
             divide = Math.floor(data.cores / 2);
             cores = data.cores;
@@ -134,7 +136,7 @@
             if (destroyed) return;
 
             for (let i = 0; i < 2; i++) {
-                charts.push(
+                rawCharts.push(
                     new SmoothieChart({
                         limitFPS: 15,
                         responsive: true,
@@ -156,8 +158,9 @@
             }
 
             for (let i = 0; i < data.cores; i++) {
-                // Create TimeSeries
-                series.push(new TimeSeries());
+                // yRangeFunction pins 0-100, so bounds are never
+                // read: resetBounds:false drops one interval per core.
+                series.push(new TimeSeries({ resetBounds: false }));
 
                 const serie = series[i] as TimeSeriesLike;
                 const options = {
@@ -166,18 +169,23 @@
                 };
 
                 if (i < divide) {
-                    (charts[0] as SmoothieChartLike).addTimeSeries(serie, options);
+                    (rawCharts[0] as SmoothieChartLike).addTimeSeries(serie, options);
                 } else {
-                    (charts[1] as SmoothieChartLike).addTimeSeries(serie, options);
+                    (rawCharts[1] as SmoothieChartLike).addTimeSeries(serie, options);
                 }
             }
 
             for (let i = 0; i < 2; i++) {
-                (charts[i] as SmoothieChartLike).streamTo(document.getElementById(`mod_cpuinfo_canvas_${i}`), 500);
+                charts.push(
+                    scheduleSmoothieChart(
+                        rawCharts[i] as SmoothieChartLike,
+                        document.getElementById(`mod_cpuinfo_canvas_${i}`),
+                        500
+                    )
+                );
             }
             stopChartsCleanup = stopChartsWhenHidden(charts);
 
-            // Init updater
             updatingCPUload = false;
             updateCPUload();
             if (!isWin) {
@@ -213,7 +221,7 @@
         speedUpdater?.clear();
         tasksUpdater?.clear();
         stopChartsCleanup?.();
-        charts.forEach((chart) => chart.stop());
+        charts.forEach((chart) => chart.dispose());
     });
 </script>
 

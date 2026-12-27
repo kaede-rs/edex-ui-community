@@ -51,7 +51,6 @@ export async function boot(): Promise<void> {
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.edexPaths = runtime.paths;
 
-    // Load config
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.settings = settings;
     window.edexState.settings = settings;
@@ -60,11 +59,9 @@ export async function boot(): Promise<void> {
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.lastWindowState = lastWindowState;
 
-    // Load CLI parameters
     window.settings.nointroOverride = runtime.appInfo.argv.nointro;
     window.settings.nocursorOverride = runtime.appInfo.argv.nocursor;
 
-    // Retrieve theme override (hotswitch)
     if (themeOverride !== null) {
         window.settings.theme = themeOverride;
         window.settings.nointroOverride = true;
@@ -79,7 +76,6 @@ export async function boot(): Promise<void> {
         await window._loadTheme(await window.edex.assets.getTheme("tron"));
     }
 
-    // Same for keyboard override/hotswitch
     if (kbOverride !== null) {
         window.settings.keyboard = kbOverride;
         window.settings.nointroOverride = true;
@@ -88,7 +84,6 @@ export async function boot(): Promise<void> {
     // Register global shortcuts (main owns registration now).
     window.registerKeyboardShortcuts();
 
-    // Init audio
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.audioManager = new AudioManager() as InstanceType<typeof AudioManager> & AudioManagerSounds;
 
@@ -292,7 +287,6 @@ window.themeChanger = async (theme: string): Promise<void> => {
 window.toggleFullScreen = async (): Promise<void> => {
     const useFullscreen = await window.edex.window.toggleFullscreen();
 
-    //Update settings
     window.lastWindowState["useFullscreen"] = useFullscreen;
 };
 

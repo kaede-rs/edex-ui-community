@@ -1,8 +1,4 @@
 <script lang="ts">
-    // Svelte port of classes/mediaPlayer.class.ts plus the modal
-    // markup filesystem.class.ts used to inject (audio/video
-    // variants). Markup, classes, data-state attributes and control
-    // behavior are identical; no <style> (media_player.css global).
     import { onDestroy, onMount } from "svelte";
 
     type Icon = { width: number; height: number; svg: string };
@@ -35,6 +31,7 @@
     let mediaTime: HTMLElement;
 
     let volumeDrag = false;
+    let destroyed = false;
     let fsControlsVisible = true;
     let fullscreenTimeout: ReturnType<typeof setTimeout> | null = null;
     let handleFullscreenControlsBound: (() => void) | null = null;
@@ -63,7 +60,7 @@
 
     function handleFullscreen(): void {
         if (document.fullscreenElement) {
-            document.exitFullscreen();
+            document.exitFullscreen().catch((err: unknown) => console.warn(err));
             setFullscreenData(false);
             if (handleFullscreenControlsBound) {
                 mediaContainer.removeEventListener("mousemove", handleFullscreenControlsBound);
@@ -72,7 +69,7 @@
             if (fullscreenTimeout) clearTimeout(fullscreenTimeout);
             fullscreenVisible();
         } else {
-            mediaContainer.requestFullscreen();
+            mediaContainer.requestFullscreen().catch((err: unknown) => console.warn(err));
             setFullscreenData(true);
             fsControlsVisible = false;
             fullscreenHidden();
@@ -84,15 +81,17 @@
     }
 
     function handleFullscreenControls(): void {
+        // Every move extends the window; arming only on the
+        // hidden->visible edge hid controls mid-activity.
         if (!fsControlsVisible) {
             fsControlsVisible = true;
             fullscreenVisible();
-            if (fullscreenTimeout) clearTimeout(fullscreenTimeout);
-            fullscreenTimeout = setTimeout(() => {
-                fsControlsVisible = false;
-                fullscreenHidden();
-            }, 2000);
         }
+        if (fullscreenTimeout) clearTimeout(fullscreenTimeout);
+        fullscreenTimeout = setTimeout(() => {
+            fsControlsVisible = false;
+            fullscreenHidden();
+        }, 2000);
     }
 
     function fullscreenHidden(): void {
@@ -120,7 +119,7 @@
 
     function updateVolume(x: number): void {
         let vol =
-            (x - (volumeBar.offsetLeft + (volumeBar.offsetParent as HTMLElement).offsetLeft)) /
+            (x - (volumeBar.offsetLeft + ((volumeBar.offsetParent as HTMLElement | null)?.offsetLeft ?? 0))) /
             volumeBar.clientWidth;
         if (vol > 1) vol = 1;
         if (vol < 0) vol = 0;
@@ -148,6 +147,7 @@
         w.edex.fs
             .mediaUrl(path)
             .then((url: string) => {
+                if (destroyed) return;
                 src = url;
                 media.load();
             })
@@ -160,6 +160,7 @@
         media.addEventListener("play", () => changeButtonState(), false);
         media.addEventListener("pause", () => changeButtonState(), false);
         media.addEventListener("timeupdate", () => {
+            if (!Number.isFinite(media.duration) || media.duration <= 0) return;
             progressBar.style.width = Math.floor((media.currentTime / media.duration) * 100) + "%";
             mediaTime.textContent = mediaTimeToHMS(media.currentTime);
         });
@@ -169,6 +170,7 @@
     });
 
     onDestroy(() => {
+        destroyed = true;
         document.removeEventListener("fullscreenchange", onFullscreenChange);
         document.removeEventListener("mouseup", onDocMouseUp);
         document.removeEventListener("mousemove", onDocMouseMove);
@@ -186,4 +188,4 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -- ported markup: controls are mouse/touch targets, keyboard control is the terminal's -->
 <!-- svelte-ignore a11y_no_static_element_interactions -- ported markup, see above -->
-<div><div class="media_container" data-fullscreen="false" bind:this={mediaContainer}>{#if type === "audio"}<audio class="media fsDisp_mediaDisp" preload="auto" bind:this={media}><source src={src} />Unsupported audio format!</audio>{:else}<video class="media fsDisp_mediaDisp" preload="auto" bind:this={media}><source src={src} />Unsupported video format!</video>{/if}<div class="media_controls" data-state="hidden" bind:this={mediaControls}><div class="playpause media_button" data-state="play" bind:this={playpause} onclick={() => (media.paused || media.ended ? media.play() : media.pause())}><svg viewBox="0 0 {icons['play']!.width} {icons['play']!.height}" fill={iconcolor}>{@html icons['play']!.svg}</svg></div><div class="progress_container"><div class="progress" bind:this={progress} onclick={(e) => { const pos = (e.pageX - (progress.offsetLeft + (progress.offsetParent as HTMLElement).offsetLeft)) / progress.offsetWidth; media.currentTime = pos * media.duration; }}><span class="progress_bar" bind:this={progressBar}></span></div></div><div class="media_time" bind:this={mediaTime}>00:00:00</div><div class="volume_icon" bind:this={volumeIcon} onclick={() => { media.muted = !media.muted; if (media.muted) volumeIcon.innerHTML = iconHtml("mute"); else updateVolumeIcon(media.volume); }}><svg viewBox="0 0 {icons['volume']!.width} {icons['volume']!.height}" fill={iconcolor}>{@html icons['volume']!.svg}</svg></div><div class="volume" bind:this={volume} onmousedown={(e) => { volumeDrag = true; media.muted = false; updateVolume(e.pageX); }}><div class="volume_bkg"></div><div class="volume_bar" bind:this={volumeBar}></div></div>{#if type === "video"}<div class="fs media_button" data-state="go-fullscreen" bind:this={fullscreenBtn} onclick={handleFullscreen}><svg viewBox="0 0 {icons['fullscreen']!.width} {icons['fullscreen']!.height}" fill={iconcolor}>{@html icons['fullscreen']!.svg}</svg></div>{/if}</div></div></div>
+<div><div class="media_container" data-fullscreen="false" bind:this={mediaContainer}>{#if type === "audio"}<audio class="media fsDisp_mediaDisp" preload="auto" bind:this={media}><source src={src} />Unsupported audio format!</audio>{:else}<video class="media fsDisp_mediaDisp" preload="auto" bind:this={media}><source src={src} />Unsupported video format!</video>{/if}<div class="media_controls" data-state="hidden" bind:this={mediaControls}><div class="playpause media_button" data-state="play" bind:this={playpause} onclick={() => (media.paused || media.ended ? media.play().catch((err: unknown) => console.warn(err)) : media.pause())}><svg viewBox="0 0 {icons['play']!.width} {icons['play']!.height}" fill={iconcolor}>{@html icons['play']!.svg}</svg></div><div class="progress_container"><div class="progress" bind:this={progress} onclick={(e) => { if (!Number.isFinite(media.duration)) return; const pos = Math.min(1, Math.max(0, (e.pageX - (progress.offsetLeft + ((progress.offsetParent as HTMLElement | null)?.offsetLeft ?? 0))) / progress.offsetWidth)); media.currentTime = pos * media.duration; }}><span class="progress_bar" bind:this={progressBar}></span></div></div><div class="media_time" bind:this={mediaTime}>00:00:00</div><div class="volume_icon" bind:this={volumeIcon} onclick={() => { media.muted = !media.muted; if (media.muted) volumeIcon.innerHTML = iconHtml("mute"); else updateVolumeIcon(media.volume); }}><svg viewBox="0 0 {icons['volume']!.width} {icons['volume']!.height}" fill={iconcolor}>{@html icons['volume']!.svg}</svg></div><div class="volume" bind:this={volume} onmousedown={(e) => { volumeDrag = true; media.muted = false; updateVolume(e.pageX); }}><div class="volume_bkg"></div><div class="volume_bar" bind:this={volumeBar}></div></div>{#if type === "video"}<div class="fs media_button" data-state="go-fullscreen" bind:this={fullscreenBtn} onclick={handleFullscreen}><svg viewBox="0 0 {icons['fullscreen']!.width} {icons['fullscreen']!.height}" fill={iconcolor}>{@html icons['fullscreen']!.svg}</svg></div>{/if}</div></div></div>

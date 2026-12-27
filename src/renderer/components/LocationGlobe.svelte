@@ -48,6 +48,11 @@
     let updaterTimer: ReturnType<typeof setTimeout> | undefined;
     let animateTimer: ReturnType<typeof setTimeout> | undefined;
     let rafId = 0;
+    let lastTickAt = 0;
+    // Pin generation: bumped whenever pins are cleared, so a
+    // geo lookup resolving afterwards cannot revive a stale pin.
+    let pinEpoch = 0;
+    const pendingConns = new Map<string, number>();
 
     // Via loadScriptOnce: a failed/hung load is evicted, so the
     // build retry below re-fetches instead of re-awaiting a
@@ -61,33 +66,48 @@
 
     function animate(): void {
         if (destroyed) return;
+        rafId = 0;
         if (document.hidden || !globeVisible) {
+            // RAF does not fire while hidden; poll visibility at
+            // 2Hz instead of spinning a frame loop off-screen.
             animateTimer = setTimeout(() => {
+                animateTimer = undefined;
                 rafId = requestAnimationFrame(animate);
             }, 500);
             return;
         }
-        if (globe) globe.tick();
-        animateTimer = setTimeout(() => {
-            try {
-                rafId = requestAnimationFrame(animate);
-            } catch (e) {
-                console.warn(e);
-            }
-        }, 1000 / 30);
+        // One RAF loop gated to the old ~30fps tick rate: the
+        // setTimeout+RAF pair woke the renderer twice per frame.
+        const now = performance.now();
+        if (globe && now - lastTickAt >= 1000 / 30) {
+            lastTickAt = now;
+            globe.tick();
+        }
+        rafId = requestAnimationFrame(animate);
+    }
+    function startAnimate(): void {
+        if (rafId || animateTimer) return;
+        rafId = requestAnimationFrame(animate);
     }
 
     async function addConn(ip: string, count = 1): Promise<void> {
+        const epoch = pinEpoch;
+        const forGlobe = globe;
+        pendingConns.set(ip, (pendingConns.get(ip) ?? 0) + count);
         let geo: { latitude?: number | string; longitude?: number | string } | null = null;
         try {
             geo = (await w.mods.netstat.geoLookup(ip)) as { latitude?: number | string; longitude?: number | string } | null;
         } catch {
             // do nothing
+        } finally {
+            const left = (pendingConns.get(ip) ?? count) - count;
+            if (left > 0) pendingConns.set(ip, left);
+            else pendingConns.delete(ip);
         }
-        // Offline/destroy may have landed during the lookup;
-        // updateLoc already removed every pin, do not revive one.
-        if (destroyed || offlineShown || w.mods.netstat.offline) return;
-        if (geo && geo.latitude && geo.longitude && globe) {
+        // Offline/destroy/pin-clear may have landed during the
+        // lookup; do not revive a pin they already removed.
+        if (destroyed || offlineShown || w.mods.netstat.offline || epoch !== pinEpoch || globe !== forGlobe) return;
+        if (geo && geo.latitude != null && geo.longitude != null && globe) {
             // One lookup per IP per update, however many
             // connections share it; pin count is unchanged.
             for (let i = 0; i < count; i++) {
@@ -112,9 +132,15 @@
     }
 
     export async function addTemporaryConnectedMarker(ip: string): Promise<void> {
-        const geo = ((await w.mods.netstat.geoLookup(ip)) || {}) as { latitude?: number | string; longitude?: number | string };
-        if (destroyed || offlineShown || w.mods.netstat.offline) return;
-        if (geo.latitude && geo.longitude && globe) {
+        const epoch = pinEpoch;
+        let geo: { latitude?: number | string; longitude?: number | string } = {};
+        try {
+            geo = ((await w.mods.netstat.geoLookup(ip)) || {}) as typeof geo;
+        } catch {
+            return;
+        }
+        if (destroyed || offlineShown || w.mods.netstat.offline || epoch !== pinEpoch) return;
+        if (geo.latitude != null && geo.longitude != null && globe) {
             const lat = Number(geo.latitude);
             const lon = Number(geo.longitude);
             conns.push({ ip, pin: globe.addPin(lat, lon, "", 1.2) });
@@ -145,6 +171,7 @@
                 offlineShown = true;
                 rootEl.setAttribute("class", "offline");
                 headerInfo.innerText = "(OFFLINE)";
+                pinEpoch++;
                 removePins();
                 removeMarkers();
                 conns = [];
@@ -169,6 +196,7 @@
         newgeo.longitude = Math.round(newgeo.longitude * 10000) / 10000;
         if (newgeo.latitude !== lastgeo.latitude || newgeo.longitude !== lastgeo.longitude) {
             headerInfo.innerText = `${newgeo.latitude}, ${newgeo.longitude}`;
+            pinEpoch++;
             removePins();
             removeMarkers();
             conns = [];
@@ -212,7 +240,10 @@
                 }
                 conns = kept;
                 for (const [ip, count] of wanted) {
-                    if (count > 0) void addConn(ip, count);
+                    // Pins already in flight count toward wanted:
+                    // a slow lookup must not duplicate next poll.
+                    const missing = count - (pendingConns.get(ip) ?? 0);
+                    if (missing > 0) void addConn(ip, missing);
                 }
             })
             .catch(() => {
@@ -230,7 +261,7 @@
         get conns() {
             return conns;
         },
-        _animate: animate,
+        _animate: startAnimate,
         addConn,
         removeConn,
         addRandomConnectedMarkers,
@@ -299,7 +330,7 @@
                 observer.observe(container);
             }
             globe.init(w.theme.colors.light_black, () => {
-                animate();
+                startAnimate();
                 w.audioManager.scan.play();
             });
 
@@ -344,6 +375,7 @@
 
     onDestroy(() => {
         destroyed = true;
+        pinEpoch++;
         clearTimeout(buildTimer);
         clearTimeout(updaterTimer);
         clearTimeout(animateTimer);

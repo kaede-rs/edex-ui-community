@@ -17,7 +17,6 @@
         const array: [number, number, number] = [now.getHours(), now.getMinutes(), now.getSeconds()];
         let ampm = "";
 
-        // 12-hour mode translation
         if (twelveHours) {
             ampm = array[0] >= 12 ? "PM" : "AM";
             if (array[0] > 12) array[0] = array[0] - 12;

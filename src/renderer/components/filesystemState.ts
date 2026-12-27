@@ -15,14 +15,6 @@ import { FS_ENTRY_KIND } from "../../shared/rpcSchema.js";
 // DocReader/MediaPlayer are dynamic-imported at open time
 // (modal-only surfaces; keeps pdf/media UI out of the boot bundle).
 
-declare global {
-    interface Window {
-        themeChanger: (name: string) => void;
-        remakeKeyboard: (name: string) => void;
-        openShortcutsHelp: () => void;
-    }
-}
-
 export type Icon = { width: number; height: number; svg: string };
 export type FsEntry = {
     name: string;
@@ -197,6 +189,8 @@ export class FilesystemState {
     private _timer!: PollHandle;
     private _deferred = false;
     private _started = false;
+    private _destroyed = false;
+    private _listenersBound = false;
     private _unsubscribeFsChanged: (() => void) | null = null;
 
     // refs: Filesystem.svelte elements. deferred=true mounts the skeleton early (buildShell) but
@@ -211,6 +205,8 @@ export class FilesystemState {
         },
         deferred = false
     ): void {
+        this._unbindListeners();
+        this._destroyed = false;
         this.container = refs.container;
         this.filesContainer = refs.filesContainer;
         this.spaceBarEl = refs.spaceBarEl;
@@ -278,8 +274,7 @@ export class FilesystemState {
 
         // One delegated click listener (no onclick strings; no eval after the bridge flip): blocks carry
         // data-fs-index + data-fs-action from render(). Space bar re-renders the list in disk view.
-        this.filesContainer.addEventListener("click", this._onFilesClick);
-        this.spaceBarEl.addEventListener("click", this._onSpaceBarClick);
+        this._bindListeners();
         // Skip/nointro: the first listing can beat main's 1500ms
         // warm-up (fileIconsLoader) and pay matcher require +
         // icons parse (~35ms) on the listing path. Fire both
@@ -350,8 +345,21 @@ export class FilesystemState {
     };
 
     private _onSpaceBarClick = (): void => {
-        if (this._isDiskView) this.render(this.cwd);
+        if (this._isDiskView) this.render(this.cwd).catch((err: unknown) => console.warn(err));
     };
+
+    private _bindListeners(): void {
+        if (this._listenersBound) return;
+        this._listenersBound = true;
+        this.filesContainer.addEventListener("click", this._onFilesClick);
+        this.spaceBarEl.addEventListener("click", this._onSpaceBarClick);
+    }
+    private _unbindListeners(): void {
+        if (!this._listenersBound) return;
+        this._listenersBound = false;
+        this.filesContainer.removeEventListener("click", this._onFilesClick);
+        this.spaceBarEl.removeEventListener("click", this._onSpaceBarClick);
+    }
 
     // Watcher lives in main (edex.fs.watchDir); changes set the 1s refresh flag. Deferred until
     // start() when mounted early, so no listing/sound happens during intro.
@@ -404,6 +412,7 @@ export class FilesystemState {
     }
 
     followTab(): boolean | undefined {
+        if (this._destroyed) return false;
         // Don't follow tabs when running in detached mode, see #432
         if (this._noTracking) return false;
 
@@ -413,7 +422,7 @@ export class FilesystemState {
             // See #501
             if (this._noTracking) return false;
 
-            if (cwd && cwd !== this.cwd_path && window.currentTerm === num) {
+            if (!this._destroyed && cwd && cwd !== this.cwd_path && window.currentTerm === num) {
                 this.cwd_path = cwd;
                 if (cwd.startsWith("FALLBACK |-- ")) {
                     this.readFS(cwd.slice(13));
@@ -452,7 +461,7 @@ export class FilesystemState {
         // the two differ exactly when quoting rules would too.
         const quoteShell = window.edexAppInfo.resolvedShell ?? window.settings.shell;
         if (action === "show-disks") {
-            this.readDevices();
+            this.readDevices().catch((err: unknown) => console.warn(err));
             return;
         }
         if (action === "up") {
@@ -509,19 +518,23 @@ export class FilesystemState {
                 );
                 break;
             case "open-file":
-                this.openFile(blockIndex);
+                this.openFile(blockIndex).catch((err: unknown) => console.warn(err));
                 break;
             case "open-media":
-                this.openMedia(blockIndex);
+                this.openMedia(blockIndex).catch((err: unknown) => console.warn(err));
                 break;
             case "theme":
-                window.themeChanger(entry.name.slice(0, -5));
+                Promise.resolve(window.themeChanger(entry.name.slice(0, -5))).catch((err: unknown) =>
+                    console.warn(err)
+                );
                 break;
             case "kblayout":
-                window.remakeKeyboard(entry.name.slice(0, -5));
+                Promise.resolve(window.remakeKeyboard(entry.name.slice(0, -5))).catch((err: unknown) =>
+                    console.warn(err)
+                );
                 break;
             case "settings":
-                window.openSettings();
+                Promise.resolve(window.openSettings()).catch((err: unknown) => console.warn(err));
                 break;
             case "shortcuts":
                 window.openShortcutsHelp();
@@ -553,6 +566,7 @@ export class FilesystemState {
     }
 
     async readFS(dir: string): Promise<boolean | undefined> {
+        if (this._destroyed) return false;
         // No failed guard: a retry (cwd change, detached timer, disk pick) is how the panel recovers.
         // A call during an in-flight read is not dropped: remember the latest dir and re-run for it
         // when the current read finishes, so fast cd cd cannot leave the panel on the older dir.
@@ -701,11 +715,12 @@ export class FilesystemState {
             this._reading = false;
             const pendingDir = this._pendingReadDir;
             this._pendingReadDir = null;
-            if (pendingDir !== null) void this.readFS(pendingDir);
+            if (pendingDir !== null && !this._destroyed) void this.readFS(pendingDir);
         }
     }
 
     async readDevices(): Promise<boolean | undefined> {
+        if (this._destroyed) return false;
         // Disk view is a recovery path out of failed state, so no failed guard. Serialized latest-wins
         // with readFS/setFailedState via _readToken: a probe predating a newer read/failure must not
         // clear/overwrite it; overlapping probes resolve in favour of the last started.
@@ -765,7 +780,7 @@ export class FilesystemState {
         // fsDisp.cwd entries are not altered (media type aside,
         // which openMedia reads back off cwd).
 
-        if (this.failed === true) return false;
+        if (this.failed === true || this._destroyed) return false;
 
         // Overlapping renders (watcher + cd) must not interleave
         // their DOM reconciliation/animation.
@@ -1175,6 +1190,7 @@ export class FilesystemState {
     }
 
     async reCalculateDiskUsage(path: string): Promise<void> {
+        if (this._destroyed) return;
         // Generation token: fsSize resolutions can arrive out
         // of order after a fast cd; only the latest path's
         // result (or failure) may paint the space bar.
@@ -1203,7 +1219,7 @@ export class FilesystemState {
     }
 
     async renderDiskUsage(fsBlock: FsBlock | null): Promise<void> {
-        if (this._isDiskView || this.failed) return;
+        if (this._isDiskView || this.failed || this._destroyed) return;
         // No matching mount — including siProxy's shape-safe
         // fsSize fallback [] on a sysinfo failure — is the
         // old failure display, not a stuck "Calculating...".
@@ -1225,8 +1241,8 @@ export class FilesystemState {
             // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
             this.space_bar.text.innerHTML = `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${Math.round(fsBlock.use)}%</strong>`;
             this.space_bar.bar.value = Math.round(fsBlock.use);
-        } else if (!isNaN((fsBlock.size / fsBlock.used) * 100)) {
-            const usage = Math.round((fsBlock.size / fsBlock.used) * 100);
+        } else if (fsBlock.size > 0 && !isNaN((fsBlock.used / fsBlock.size) * 100)) {
+            const usage = Math.round((fsBlock.used / fsBlock.size) * 100);
 
             // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
             this.space_bar.text.innerHTML = `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${usage}%</strong>`;
@@ -1398,9 +1414,12 @@ export class FilesystemState {
     }
 
     start(): void {
-        if (this._started) return;
+        if (this._started && !this._destroyed) return;
+        // Restart after destroy() rebinds what destroy removed.
+        this._destroyed = false;
         this._started = true;
         this._deferred = false;
+        this._bindListeners();
         this._subscribeAndPoll();
         this.followTab();
         // Automatically start indexing supposed beginning CWD
@@ -1411,21 +1430,23 @@ export class FilesystemState {
     }
 
     destroy(): void {
-        // Stop any in-flight reveal loop, tick, watcher and listeners.
-        // The class version had no teardown (app-lifetime singleton);
-        // this only runs on component unmount.
+        // Stop in-flight work painting after teardown, and reset
+        // started so a later start()/attach() revives the panel.
+        this._destroyed = true;
+        this._started = false;
         this._renderToken++;
+        this._readToken++;
         this._diskUsageToken++;
         this._pendingReadDir = null;
+        this._pendingReveal = false;
         if (this._detachedRetryTimer) clearTimeout(this._detachedRetryTimer);
         this._detachedRetryTimer = null;
         this._timer?.clear();
         if (this._unsubscribeFsChanged) this._unsubscribeFsChanged();
         this._unsubscribeFsChanged = null;
         window.edex.fs.unwatch();
-        this.filesContainer.removeEventListener("click", this._onFilesClick);
-        this.spaceBarEl.removeEventListener("click", this._onSpaceBarClick);
-        const term = window.term[window.currentTerm];
+        this._unbindListeners();
+        const term = window.term?.[window.currentTerm];
         if (term) term.oncwdchange = () => {};
     }
 }

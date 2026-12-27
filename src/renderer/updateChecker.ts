@@ -5,7 +5,7 @@ export class UpdateChecker {
         // The GitHub check lives in main now (edex.update): it fetches
         // the latest release, compares it against the running version
         // and returns {status, tag, url} (or {status: "failed"}).
-        this._check();
+        this._check().catch((e: unknown) => this._fail(e));
     }
 
     async _check(): Promise<void> {
@@ -35,7 +35,7 @@ export class UpdateChecker {
                 });
                 document.querySelector(`#modal_${modal.id} a[data-update-url]`)?.addEventListener("click", (e) => {
                     e.preventDefault();
-                    window.edex.shell.openExternal(result.url as string);
+                    window.edex.shell.openExternal(result.url as string).catch((err: unknown) => console.warn(err));
                 });
                 window.edex.log.log("info", `UpdateChecker: New version ${result.tag} available.`);
                 break;

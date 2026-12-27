@@ -213,7 +213,6 @@ async function openSettingsModal(claim: object): Promise<void> {
 }
 
 export function initPanels(): void {
-    // Initialize modules
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.mods = {} as Mods;
     window.edexState.mods = window.mods;
@@ -237,7 +236,6 @@ export function initPanels(): void {
     flushSync(() => mount(LocationGlobe, { target: rightCol }));
     window.mods.conninfo = flushSync(() => mount(Conninfo, { target: rightCol }));
 
-    // Fade-in animations
     document.querySelectorAll(".mod_column").forEach((e) => {
         e.setAttribute("class", "mod_column activated");
     });

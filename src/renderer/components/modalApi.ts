@@ -43,19 +43,27 @@ export class Modal {
         // flushSync(mount): handle fields, registry, DOM, focus and listeners in place before the
         // constructor returns, as with the class (callers query modal DOM immediately, e.g. FuzzyFinder
         // input; Svelte actions otherwise flush on a microtask).
-        const instance = flushSync(() =>
-            mount(ModalComponent, {
-                target: document.body,
-                props: {
-                    options,
-                    ...(onclose !== undefined ? { onclose } : {}),
-                    handle,
-                    onRemoved: () => {
-                        void unmount(instance);
+        let instance: ReturnType<typeof mount>;
+        try {
+            instance = flushSync(() =>
+                mount(ModalComponent, {
+                    target: document.body,
+                    props: {
+                        options,
+                        ...(onclose !== undefined ? { onclose } : {}),
+                        handle,
+                        onRemoved: () => {
+                            void unmount(instance);
+                        },
                     },
-                },
-            })
-        );
+                })
+            );
+        } catch (err) {
+            // A failed mount must not leave its placeholder in
+            // the registry (focus sweeps would trip over it).
+            if (handle.id) delete window.modals[handle.id];
+            throw err;
+        }
 
         this.type = handle.type;
         this.id = handle.id;

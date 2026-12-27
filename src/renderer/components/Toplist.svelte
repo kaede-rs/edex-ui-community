@@ -23,11 +23,14 @@
         const method = w.settings.excludeThreadsFromToplist === true ? "processesAggTop" : "processesTop";
         w.si[method]()
             .then((data) => {
-                rows = data.list
+                // siProxy hands every caller the same cached/pushed
+                // object: copy before sort/slice or the shared list
+                // shrinks to five rows for every later poll.
+                rows = [...data.list]
                     .sort((a, b) => {
                         return (b.cpu - a.cpu) * 100 + b.mem - a.mem;
                     })
-                    .splice(0, 5);
+                    .slice(0, 5);
                 currentlyUpdating = false;
             })
             .catch(() => {
@@ -40,6 +43,7 @@
         let ascending = false;
         let removed = false;
         let currentlyUpdating = false;
+        let updateInterval: PollHandle | undefined;
 
         function setSortKey(fieldName: string | null): void {
             if (sortKey === fieldName) {
@@ -79,12 +83,15 @@
             w.si
                 .processes()
                 .then((data) => {
+                    // Work on copies: merging/runtime below must not
+                    // accumulate into siProxy's shared process rows.
+                    let procs = data.list.map((proc) => ({ ...proc }));
                     if (w.settings.excludeThreadsFromToplist === true) {
                         // Merge same-name rows into the first (lowest
                         // pid after sort) via Map: the findIndex
                         // filter was O(n^2) on every 1s modal refresh.
                         const firstByName = new Map<string, Proc>();
-                        data.list = data.list
+                        procs = procs
                             .sort((a, b) => {
                                 return a.pid - b.pid;
                             })
@@ -100,36 +107,20 @@
                             });
                     }
 
-                    data.list.forEach((proc) => {
+                    procs.forEach((proc) => {
                         proc.runtime = new Date(Date.now() - Date.parse(proc.started));
                     });
 
                     currentlyUpdating = false;
-                    const list = data.list.sort((a, b) => {
+                    const list = procs.sort((a, b) => {
                         switch (sortKey) {
                             case "PID":
                                 if (ascending) return a.pid - b.pid;
                                 else return b.pid - a.pid;
                             case "Name":
-                                if (ascending) {
-                                    if (a.name > b.name) return -1;
-                                    if (a.name < b.name) return 1;
-                                    return 0;
-                                } else {
-                                    if (a.name < b.name) return -1;
-                                    if (a.name > b.name) return 1;
-                                    return 0;
-                                }
+                                return ascending ? a.name.localeCompare(b.name) : b.name.localeCompare(a.name);
                             case "User":
-                                if (ascending) {
-                                    if (a.user > b.user) return -1;
-                                    if (a.user < b.user) return 1;
-                                    return 0;
-                                } else {
-                                    if (a.user < b.user) return -1;
-                                    if (a.user > b.user) return 1;
-                                    return 0;
-                                }
+                                return ascending ? a.user.localeCompare(b.user) : b.user.localeCompare(a.user);
                             case "CPU":
                                 if (ascending) return a.cpu - b.cpu;
                                 else return b.cpu - a.cpu;
@@ -137,9 +128,7 @@
                                 if (ascending) return a.mem - b.mem;
                                 else return b.mem - a.mem;
                             case "State":
-                                if (a.state < b.state) return -1;
-                                if (a.state > b.state) return 1;
-                                return 0;
+                                return ascending ? a.state.localeCompare(b.state) : b.state.localeCompare(a.state);
                             case "Started":
                                 if (ascending) return Date.parse(a.started) - Date.parse(b.started);
                                 else return Date.parse(b.started) - Date.parse(a.started);
@@ -152,7 +141,7 @@
                         }
                     });
 
-                    if (removed) updateInterval.clear();
+                    if (removed) updateInterval?.clear();
                     else {
                         // One fragment append + one replaceChildren:
                         // per-row append/remove forced a layout pass
@@ -172,7 +161,7 @@
                             <td class="runtime">${formatRuntime(proc.runtime.getTime())}</td>`;
                             fragment.append(el);
                         });
-                        (document.getElementById("processList") as HTMLElement).replaceChildren(fragment);
+                        document.getElementById("processList")?.replaceChildren(fragment);
                     }
                 })
                 .catch(() => {
@@ -205,14 +194,14 @@
             },
             () => {
                 removed = true;
-                //updateInterval.clear();
+                updateInterval?.clear();
             }
         );
         modalRemoved = () => {
             removed = true;
         };
 
-        const headers = document.getElementsByClassName("header");
+        const headers = document.querySelectorAll("#processContainer .header");
         for (const header of headers) {
             const title = header.textContent;
             header.addEventListener("click", () => {
@@ -229,7 +218,7 @@
         updateProcessList();
         w.keyboard.attach();
         w.term[w.currentTerm]!.term.focus();
-        const updateInterval = pollWhileVisible(updateProcessList, 1000);
+        updateInterval = pollWhileVisible(updateProcessList, 1000);
         modalUpdater = updateInterval;
     }
 

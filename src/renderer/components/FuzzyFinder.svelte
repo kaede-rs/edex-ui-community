@@ -9,12 +9,6 @@
     import { quoteShellArg } from "../../lib/shellQuote.js";
     // ModalHandle type comes from the module script import above.
 
-    // Svelte port of classes/fuzzyFinder.class.ts. The modal content
-    // markup is identical to the old html template (input#fuzzyFinder
-    // + ul#fuzzyFinder-results with five li rows); results render
-    // reactively into the same li structure. No <style>:
-    // mod_fuzzyFinder.css stays global and untouched.
-    // Props are read once at creation, as in the class constructor.
     let props: { handle: FuzzyFinderHandle } = $props();
     // svelte-ignore state_referenced_locally -- handle/props settled at mount, never reassigned
     const { handle } = props;
@@ -87,18 +81,19 @@
     }
 
     async function submit(): Promise<void> {
-        const file = (document.querySelector("li.fuzzyFinderMatchSelected") as HTMLElement).innerText;
+        const file = document.querySelector("li.fuzzyFinderMatchSelected")?.textContent ?? "";
         if (file === "No results" || file.length <= 0) {
             disp.close();
             return;
         }
-
-        const filePath = await w.edex.fs.resolvePath(w.fsDisp.dirpath, file);
-
         try {
-            w.term[w.currentTerm]!.write(quoteShellArg(filePath, w.edexAppInfo.platform, w.edexAppInfo.resolvedShell ?? w.settings.shell));
+            const filePath = await w.edex.fs.resolvePath(w.fsDisp.dirpath, file);
+            w.term[w.currentTerm]?.write(
+                quoteShellArg(filePath, w.edexAppInfo.platform, w.edexAppInfo.resolvedShell ?? w.settings.shell)
+            );
         } catch (err) {
-            // Control-char filename: refuse to type it.
+            // Control-char filename / resolve failure: refuse to
+            // type it, but never leave the modal wedged open.
             console.warn(err);
         }
         disp.close();
@@ -138,19 +133,21 @@
                 e.preventDefault();
                 break;
             case "ArrowDown":
+            case "ArrowUp": {
                 selectedEl = document.querySelector("li.fuzzyFinderMatchSelected") as HTMLElement;
+                // "No results" row has no match id: arrows are a
+                // no-op, not a deselect-everything NaN selection.
+                if (!selectedEl?.id.startsWith("fuzzyFinderMatch-")) break;
                 selected = Number(selectedEl.id.slice(17));
-                next = document.getElementById(`fuzzyFinderMatch-${selected + 1}`) ? selected + 1 : 0;
+                const count = rows.filter((row) => row.id).length;
+                next =
+                    e.key === "ArrowDown"
+                        ? (selected + 1) % count
+                        : (selected - 1 + count) % count;
                 selectRow(`fuzzyFinderMatch-${next}`);
                 e.preventDefault();
                 break;
-            case "ArrowUp":
-                selectedEl = document.querySelector("li.fuzzyFinderMatchSelected") as HTMLElement;
-                selected = Number(selectedEl.id.slice(17));
-                next = document.getElementById(`fuzzyFinderMatch-${selected - 1}`) ? selected - 1 : 0;
-                selectRow(`fuzzyFinderMatch-${next}`);
-                e.preventDefault();
-                break;
+            }
             default:
             // Do nothing, input event will be triggered
         }

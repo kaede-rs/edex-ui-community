@@ -85,11 +85,11 @@ export function createUseAppShortcut(deps: { openFuzzyFinder: () => Promise<void
         switch (action) {
             case "COPY":
                 if (!isTerminalHandle(term)) return false;
-                term.clipboard.copy();
+                await term.clipboard.copy();
                 return true;
             case "PASTE":
                 if (!isTerminalHandle(term)) return false;
-                term.clipboard.paste();
+                await term.clipboard.paste();
                 return true;
             case "NEXT_TAB": {
                 let next = 0;
@@ -99,7 +99,7 @@ export function createUseAppShortcut(deps: { openFuzzyFinder: () => Promise<void
                         break;
                     }
                 }
-                w.focusShellTab(next);
+                await w.focusShellTab(next);
                 return true;
             }
             case "PREVIOUS_TAB": {
@@ -108,29 +108,29 @@ export function createUseAppShortcut(deps: { openFuzzyFinder: () => Promise<void
                 const i = w.currentTerm || 4;
                 for (let index = i; index >= i - 4; index--) {
                     if (w.term?.[index] && (index !== w.currentTerm || index === i - 4)) {
-                        w.focusShellTab(index);
+                        await w.focusShellTab(index);
                         break;
                     }
                 }
                 return true;
             }
             case "TAB_1":
-                w.focusShellTab(0);
+                await w.focusShellTab(0);
                 return true;
             case "TAB_2":
-                w.focusShellTab(1);
+                await w.focusShellTab(1);
                 return true;
             case "TAB_3":
-                w.focusShellTab(2);
+                await w.focusShellTab(2);
                 return true;
             case "TAB_4":
-                w.focusShellTab(3);
+                await w.focusShellTab(3);
                 return true;
             case "TAB_5":
-                w.focusShellTab(4);
+                await w.focusShellTab(4);
                 return true;
             case "SETTINGS":
-                w.openSettings();
+                await w.openSettings();
                 return true;
             case "SHORTCUTS":
                 w.openShortcutsHelp();
@@ -170,16 +170,19 @@ export interface ShortcutTrigger {
 // Trigger dispatch: app actions go through useAppShortcut;
 // shell commands are written into the active terminal by the
 // renderer, exactly as before (main never executes them).
-export function handleShortcutTrigger(shortcut: ShortcutTrigger, useAppShortcut: (action: string) => unknown): void {
+export function handleShortcutTrigger(
+    shortcut: ShortcutTrigger,
+    useAppShortcut: (action: string) => Promise<boolean>
+): void {
     const w: ShortcutWindow = window;
     if (shortcut.type === "app") {
-        useAppShortcut(shortcut.action);
+        Promise.resolve(useAppShortcut(shortcut.action)).catch((err: unknown) => console.warn(err));
     } else if (shortcut.type === "shell") {
-        // Same intro window as useAppShortcut: no terminal yet,
-        // drop the trigger instead of throwing.
+        // Same intro window as useAppShortcut: no terminal yet
+        // (or only a placeholder), drop instead of throwing.
         const term = w.term?.[w.currentTerm];
-        if (!term) return;
         const fn = shortcut.linebreak ? "writelr" : "write";
+        if (!term || typeof term[fn] !== "function") return;
         term[fn](shortcut.action);
     } else {
         console.warn(`${shortcut.trigger} has unknown type`);

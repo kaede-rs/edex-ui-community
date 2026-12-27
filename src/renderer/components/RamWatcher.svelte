@@ -70,12 +70,10 @@
                     activeCount = active;
                     availableCount = available;
 
-                    // Update info text
                     const totalGiB = Math.round((data.total / 1073742000) * 10) / 10; // 1073742000 bytes = 1 Gibibyte (GiB), the *10 is to round to .1 decimal
                     const usedGiB = Math.round((data.active / 1073742000) * 10) / 10;
                     infoText = `USING ${usedGiB} OUT OF ${totalGiB} GiB`;
 
-                    // Update swap indicator
                     const usedSwap = Math.round((100 * data.swapused) / data.swaptotal);
                     swapPercent = usedSwap || 0;
 

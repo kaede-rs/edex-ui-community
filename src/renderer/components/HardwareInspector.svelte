@@ -2,23 +2,16 @@
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
 
-    // Svelte port of classes/hardwareInspector.class.ts. Markup,
-    // ids, child order and the 20s poll identical; global CSS
-    // untouched.
     let manufacturer = $state("NONE");
     let model = $state("NONE");
     let chassis = $state("NONE");
     let infoUpdater: PollHandle | undefined;
 
-    function trimDataString(str: string, ...filters: string[]): string {
-        return str
+    function trimDataString(str: string | undefined, ...filters: string[]): string {
+        return (str ?? "")
             .trim()
             .split(" ")
-            .filter((word) => {
-                if (typeof filters !== "object") return true;
-
-                return !filters.includes(word);
-            })
+            .filter((word) => !filters.includes(word))
             .slice(0, 2)
             .join(" ");
     }

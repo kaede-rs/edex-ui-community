@@ -73,7 +73,7 @@ export function createMainTerminal(): void {
     );
     (document.getElementById("main_shell_tabs") as HTMLElement).addEventListener("click", (e) => {
         const tab = (e.target as HTMLElement).closest<HTMLElement>("[data-shell-tab]");
-        if (tab) window.focusShellTab(Number(tab.dataset.shellTab));
+        if (tab) window.focusShellTab(Number(tab.dataset.shellTab)).catch((err: unknown) => console.warn(err));
     });
     const mainTerm = {} as TerminalClientHandle;
     // flushSync mount: handle.term must be usable on return
@@ -159,8 +159,7 @@ export function revealTerminal(): void {
     window.edex.app.bootTiming("terminal visible + focused", performance.now(), performance.timeOrigin);
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.onmouseup = () => {
-        if (window.keyboard && window.keyboard.linkedToTerm)
-            (window.term[window.currentTerm] as TerminalClientHandle).term.focus();
+        if (window.keyboard && window.keyboard.linkedToTerm) window.term[window.currentTerm]?.term.focus();
     };
     removeIntroSkip();
 }
@@ -198,14 +197,16 @@ export async function initUI(): Promise<void> {
 
     const greeter = document.getElementById("main_shell_greeting") as HTMLElement;
 
-    getDisplayName().then((user: string | null) => {
-        greeter.append(document.createTextNode(user ? "Welcome back, " : "Welcome back"));
-        if (user) {
-            const em = document.createElement("em");
-            em.textContent = user;
-            greeter.appendChild(em);
-        }
-    });
+    getDisplayName()
+        .catch(() => null)
+        .then((user: string | null) => {
+            greeter.append(document.createTextNode(user ? "Welcome back, " : "Welcome back"));
+            if (user) {
+                const em = document.createElement("em");
+                em.textContent = user;
+                greeter.appendChild(em);
+            }
+        });
 
     greeter.setAttribute("style", "opacity: 1;");
 
@@ -305,19 +306,28 @@ window.focusShellTab = async (tabIndex: number): Promise<void> => {
             const port = res.port;
 
             const extraTerm = {} as TerminalClientHandle;
-            flushSync(() =>
-                mount(TerminalClient, {
-                    target: document.getElementById("terminal" + tabIndex) as HTMLElement,
-                    props: {
-                        handle: extraTerm,
-                        options: {
-                            role: "client",
-                            parentId: "terminal" + tabIndex,
-                            ...(port !== undefined ? { port } : {}),
+            try {
+                flushSync(() =>
+                    mount(TerminalClient, {
+                        target: document.getElementById("terminal" + tabIndex) as HTMLElement,
+                        props: {
+                            handle: extraTerm,
+                            options: {
+                                role: "client",
+                                parentId: "terminal" + tabIndex,
+                                ...(port !== undefined ? { port } : {}),
+                            },
                         },
-                    },
-                })
-            );
+                    })
+                );
+            } catch (err) {
+                // Mount failure must not pin the tab at LOADING/null.
+                console.warn("Extra terminal mount failed", err);
+                // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
+                (document.getElementById("shell_tab" + tabIndex) as HTMLElement).innerHTML = "<p>ERROR</p>";
+                delete window.term[tabIndex];
+                return;
+            }
             window.term[tabIndex] = extraTerm;
             extraTerm.onclose = () => {
                 // Double-fire / stale-tab guard: only the terminal
@@ -333,7 +343,8 @@ window.focusShellTab = async (tabIndex: number): Promise<void> => {
                 // Only a visible tab's disconnect moves focus; a
                 // background tab dying must not yank the user away
                 // from the tab they are looking at.
-                if (window.currentTerm === tabIndex) window.useAppShortcut("PREVIOUS_TAB");
+                if (window.currentTerm === tabIndex)
+                    Promise.resolve(window.useAppShortcut("PREVIOUS_TAB")).catch((err: unknown) => console.warn(err));
             };
 
             extraTerm.onprocesschange = (p: string) => {
@@ -345,7 +356,9 @@ window.focusShellTab = async (tabIndex: number): Promise<void> => {
             // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
             (document.getElementById("shell_tab" + tabIndex) as HTMLElement).innerHTML = `<p>::${port}</p>`;
             setTimeout(() => {
-                window.focusShellTab(tabIndex);
+                // Closed/replaced meanwhile: focusing would respawn it.
+                if (window.term[tabIndex] === extraTerm)
+                    window.focusShellTab(tabIndex).catch((err: unknown) => console.warn(err));
             }, 500);
         }
     }
