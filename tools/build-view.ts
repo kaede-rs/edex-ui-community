@@ -159,8 +159,9 @@ let stagedFiles = 0;
 
 // Incremental cache for the vendor minify + LIB_COPIES staging
 // (build/view-cache/, beside the wiped staging dir): keyed by
-// input content hash, so a hit stages byte-identical output and
-// any input change misses and takes the old path. Transform keys
+// input content hash (stat-short-circuited, see cacheKey), so a
+// hit stages byte-identical output and any input change misses
+// and takes the old path. Transform keys
 // also carry the Bun version (minifier output is version-shaped);
 // bump CACHE_VERSION when a transform or the staged shape changes
 // in a way the input hash cannot see. Staging hardlinks from the
@@ -178,13 +179,76 @@ function hashTree(hasher: ReturnType<typeof createHash>, from: string, rel: stri
     }
 }
 
+// Stat fingerprint of an input tree: rel path + size + mtime +
+// ctime + inode per file, no content reads. ctime cannot be
+// reset by utimes and the inode changes on replace, so the
+// only stale-hit window left is an in-place rewrite that also
+// preserves size and mtime within the same ctime tick — the
+// make-style tradeoff that keeps warm builds from re-reading
+// ~9MB of LIB_COPIES payloads (pdfjs cmaps/wasm) every run.
+function statFingerprint(from: string, rel: string, parts: string[]): void {
+    const stat = fs.statSync(from);
+    if (stat.isDirectory()) {
+        for (const name of fs.readdirSync(from).sort()) {
+            statFingerprint(path.join(from, name), `${rel}/${name}`, parts);
+        }
+    } else {
+        parts.push(`${rel}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.ino}`);
+    }
+}
+
+// cacheKey short-circuit index (cacheDir/cache-key-index.json):
+// kind+extra+input -> { stat fingerprint, content key }. A stat
+// match reuses the recorded content key without hashing the
+// tree; any stat change falls back to the full content hash
+// below, so keys stay content-addressed and a changed input
+// still misses. The index is advisory: a missing/corrupt index
+// or a vanished cache entry only costs a re-hash/repopulate.
+interface CacheKeyIndexEntry {
+    stat: string;
+    key: string;
+}
+
+let cacheKeyIndex: Record<string, CacheKeyIndexEntry> | null = null;
+let cacheKeyIndexDirty = false;
+
+function readCacheKeyIndex(): Record<string, CacheKeyIndexEntry> {
+    if (cacheKeyIndex) return cacheKeyIndex;
+    try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(cacheDir, "cache-key-index.json"), "utf8")) as unknown;
+        cacheKeyIndex = parsed && typeof parsed === "object" ? (parsed as Record<string, CacheKeyIndexEntry>) : {};
+    } catch {
+        cacheKeyIndex = {};
+    }
+    return cacheKeyIndex;
+}
+
+function writeCacheKeyIndex(): void {
+    if (!cacheKeyIndexDirty || !cacheKeyIndex) return;
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const tmp = path.join(cacheDir, `.cache-key-index-${process.pid}.tmp`);
+    fs.writeFileSync(tmp, JSON.stringify(cacheKeyIndex));
+    fs.renameSync(tmp, path.join(cacheDir, "cache-key-index.json"));
+    cacheKeyIndexDirty = false;
+}
+
 function cacheKey(kind: string, input: string, extra: string): string {
+    const parts: string[] = [];
+    statFingerprint(input, path.basename(input), parts);
+    const stat = parts.join("\n");
+    const index = readCacheKeyIndex();
+    const indexKey = `${CACHE_VERSION}\0${kind}\0${extra}\0${input}`;
+    const recorded = index[indexKey];
+    if (recorded && recorded.stat === stat && typeof recorded.key === "string") return recorded.key;
     const hasher = createHash("sha256");
     hasher.update(CACHE_VERSION);
     hasher.update(kind);
     hasher.update(extra);
     hashTree(hasher, input, path.basename(input));
-    return hasher.digest("hex");
+    const key = hasher.digest("hex");
+    index[indexKey] = { stat, key };
+    cacheKeyIndexDirty = true;
+    return key;
 }
 
 function linkTree(from: string, to: string): void {
@@ -260,8 +324,18 @@ function hashNames(hasher: ReturnType<typeof createHash>, dir: string, rel: stri
         return;
     }
     for (const name of fs.readdirSync(dir).sort()) {
+        // src/node_modules is gitignored install residue (absent
+        // in a fresh checkout/CI) and walking it cost ~1000
+        // entries per fingerprint. Excluding it is sound the
+        // same way the root node_modules listing is not hashed:
+        // bun.lock in the fingerprint pins dependency versions,
+        // and any file there that actually enters the bundle is
+        // a metafile input whose content hash is checked. Only
+        // a resolution change caused purely by adding a file
+        // there is unseen — identical to root node_modules.
+        if (rel === "src" && name === "node_modules") continue;
         const child = path.join(dir, name);
-        // lstat: broken symlinks (src/node_modules/.bin) must not throw.
+        // lstat: a broken symlink must not throw.
         if (fs.lstatSync(child).isDirectory()) hashNames(hasher, child, `${rel}/${name}`);
         else hasher.update(`${rel}/${name}\n`);
     }
@@ -502,6 +576,7 @@ async function main(): Promise<void> {
     };
 
     await Promise.all([bundle(), globe(), copies()]);
+    writeCacheKeyIndex();
     const html = indexHtml();
     fs.writeFileSync(path.join(outdir, "index.html"), html);
     stagedBytes += Buffer.byteLength(html);

@@ -335,8 +335,30 @@ alive=1
 if ! kill -0 "$APP_PID" 2>/dev/null; then
     alive=0
 fi
-if [ "$alive" = "1" ] && [ "$RUNNER_OS" = "Linux" ] && [ -n "$SCREENSHOT" ]; then
-    import -window root "$SCREENSHOT" || true
+# Screenshot for the promotion evidence (see ci.yml): best
+# effort on every OS, never a smoke failure — a missing/black
+# capture is judged by a human at promotion time, the log
+# verdict above is the gate. Windows capture is time-bounded
+# so a stuck PowerShell cannot eat the step timeout.
+if [ "$alive" = "1" ] && [ -n "$SCREENSHOT" ]; then
+    case "$RUNNER_OS" in
+        Linux)
+            import -window root "$SCREENSHOT" || true
+            ;;
+        macOS)
+            screencapture -x "$SCREENSHOT" || true
+            ;;
+        Windows)
+            EDEX_SCREENSHOT="$(cygpath -w "$SCREENSHOT")" timeout 20 powershell.exe -NoProfile -Command \
+                'Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save($env:EDEX_SCREENSHOT); $g.Dispose(); $bmp.Dispose()' \
+                >> "$LOG" 2>&1 || true
+            ;;
+    esac
+    if [ -s "$SCREENSHOT" ]; then
+        phase "screenshot captured: $SCREENSHOT"
+    else
+        phase "screenshot missing or empty: $SCREENSHOT (best effort, not a smoke failure)"
+    fi
 fi
 # Best effort: on Windows this kills the Git Bash job, which
 # may or may not take the app's child processes with it; the

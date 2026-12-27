@@ -16,6 +16,11 @@ bun run build:dev            # Svelte view (Bun.build) + worker + Electrobun dev
 build-output/dev-linux-x64/eDEX-UICommunity-dev/bin/launcher --nointro
 ```
 
+For day-to-day development, `bun run start` is the shortcut:
+it rebuilds the view/worker bundles in dev mode and launches
+through `hutch electrobun dev` instead of the packaged
+dev-build launcher above.
+
 Prerequisites: Bun (see `.bun-version`), `git`, and Hutch,
 Electrobun's build CLI
 (`curl -fsSL https://hutch.blackboard.sh/hutch/install.sh | sh` on

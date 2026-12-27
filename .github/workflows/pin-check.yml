@@ -1,0 +1,36 @@
+name: Pin check
+
+# Toolchain pin staleness (Bun / Electrobun / Hutch vs upstream
+# latest stable), checked by .github/scripts/check-pins.sh.
+# Deliberately separate from ci.yml: a stale pin or a GitHub
+# API outage turns this scheduled run red for visibility and
+# never blocks a PR or a release build. Bumping a pin stays a
+# deliberate change (Hutch installer hashes, @types/bun).
+permissions:
+    contents: read
+
+on:
+    schedule:
+        # Weekly, Monday 03:17 UTC (off the top of the hour,
+        # when scheduled runs queue up).
+        - cron: "17 3 * * 1"
+    workflow_dispatch:
+
+concurrency:
+    group: ${{ github.workflow }}
+    cancel-in-progress: true
+
+jobs:
+    pin-check:
+        name: Toolchain pins vs upstream latest
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - name: Compare pins with upstream latest stable
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: bash .github/scripts/check-pins.sh

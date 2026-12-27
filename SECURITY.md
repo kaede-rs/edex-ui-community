@@ -59,7 +59,7 @@ caps); they do not make a compromised renderer safe, and reports
 that only re-derive "renderer code can run commands / read files
 the user can read" are describing the product, not a vulnerability.
 
-Within that model, two behaviours are deliberate and unconfirmed:
+Within that model, these behaviours are deliberate and unconfirmed:
 
 - **Clipboard read/write** (`clipboard.readText` / `writeText`)
   has no confirmation dialog and no user-gesture proof: main
@@ -75,3 +75,25 @@ Within that model, two behaviours are deliberate and unconfirmed:
   on by default; set `"updateCheck": false` in `settings.json`
   to opt out. (Turning it back on from settings asks for
   confirmation, like the other network-lookup settings.)
+- **External IP lookup**: the network panel asks
+  `https://myexternalip.com/json` (from the main process, per
+  local interface) what the machine's external IP address is,
+  for the IPv4/GeoIP display. It is on by default; the request
+  necessarily reveals the source IP to that service, and
+  results are cached (10 minutes on success, 60-second cooldown
+  on failure) so it is not queried per panel refresh. Set
+  `"externalIpLookup": false` in `settings.json` to disable it
+  (turning it back on from settings asks for confirmation).
+  GeoIP location lookup is separate and off by default: it
+  downloads the GeoLite2-City database from MaxMind with the
+  user's own account ID and license key only after opt-in.
+- **Connectivity ping**: the network panel measures latency
+  with a TCP connect to `pingAddr` port 80 (default
+  `1.1.1.1:80`), roughly every 4 seconds while the panel is
+  polling. It sends no payload beyond the TCP handshake, and
+  the bridge refuses any target other than the configured
+  `pingAddr` (or the `1.1.1.1` default) and any port other
+  than 80, so it cannot be used as a LAN probe. There is no
+  separate off switch; `pingAddr` can be pointed at another
+  host in `settings.json` (changing it from settings asks for
+  confirmation).
