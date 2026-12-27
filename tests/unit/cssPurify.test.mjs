@@ -1,0 +1,59 @@
+// Pure theme-CSS validation (src/renderer/cssPurify.ts),
+// extracted from context.ts: no window needed to test it.
+import test from "node:test";
+import assert from "node:assert/strict";
+import { purifyCSS, safeCssColor, safeFontName, safeRgbComponent } from "../../src/renderer/cssPurify.ts";
+
+test("purifyCSS: remote-resource and breakout constructs are stripped", () => {
+    for (const css of [
+        '@import "https://evil.example/x.css";',
+        '@\\69mport "https://evil.example/x.css";',
+        '@\\000069mport "https://evil.example/x.css";',
+        "a { background: u\\72l(https://evil.example/x.png); }",
+        "a { background: \\75 rl(https://evil.example/x.png); }",
+        "a { background: \\url(https://evil.example/x.png); }",
+        "a { background: image-set('https://evil.example/x.png' 1x); }",
+        "a { width: expression(alert(1)); }",
+        "a { background: javascript:alert(1); }",
+        "</style><script>alert(1)</script>",
+        // Re-forming token: one pass would leave "<style" behind.
+        "<st<styleyle",
+    ]) {
+        const out = purifyCSS(css);
+        assert.ok(!out.includes("evil.example"), `${css} -> ${out}`);
+        assert.ok(!out.includes("expression"), `${css} -> ${out}`);
+        assert.ok(!out.includes("<"), `${css} -> ${out}`);
+    }
+});
+
+test("purifyCSS: benign CSS and non-string inputs", () => {
+    const benign = "body { color: #abc; content: '\\201C'; }";
+    assert.equal(purifyCSS(benign), benign);
+    assert.equal(purifyCSS(undefined), "");
+    assert.equal(purifyCSS(42), "42");
+    assert.equal(purifyCSS({ toString: () => "a { color: red; }" }), "a { color: red; }");
+});
+
+test("safeCssColor: hex/rgb/named pass, everything else falls back", () => {
+    assert.equal(safeCssColor("#a1b2c3", "red"), "#a1b2c3");
+    assert.equal(safeCssColor(" rgb(1, 2, 3) ", "red"), "rgb(1, 2, 3)");
+    assert.equal(safeCssColor("rgba(1,2,3,0.5)", "red"), "rgba(1,2,3,0.5)");
+    assert.equal(safeCssColor("rebeccapurple", "red"), "rebeccapurple");
+    assert.equal(safeCssColor("red; } body { display:none", "blue"), "blue");
+    assert.equal(safeCssColor("url(evil)", "blue"), "blue");
+    assert.equal(safeCssColor(123, "blue"), "blue");
+    assert.equal(safeCssColor(undefined, undefined), undefined);
+});
+
+test("safeFontName / safeRgbComponent: strict shapes only", () => {
+    assert.equal(safeFontName("IBM Plex Sans", "Fira Mono"), "IBM Plex Sans");
+    assert.equal(safeFontName('x"; } evil', "Fira Mono"), "Fira Mono");
+    assert.equal(safeFontName("", "Fira Mono"), "Fira Mono");
+    assert.equal(safeFontName(null, "Fira Mono"), "Fira Mono");
+    assert.equal(safeRgbComponent(170, 0), 170);
+    assert.equal(safeRgbComponent("207", 0), 207);
+    assert.equal(safeRgbComponent(256, 9), 9);
+    assert.equal(safeRgbComponent(-1, 9), 9);
+    assert.equal(safeRgbComponent(1.5, 9), 9);
+    assert.equal(safeRgbComponent("nope", 9), 9);
+});

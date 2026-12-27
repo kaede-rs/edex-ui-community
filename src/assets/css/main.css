@@ -51,10 +51,17 @@ section > h3.title:first-child > p {
     display: inline-block;
     margin: 0vh;
     width: 49.4%;
+    /* Top, not baseline: overflow:hidden below changes the
+       right cell's baseline to its bottom edge, which would
+       shift it against the left cell. Same-size single lines
+       align identically under top. */
+    vertical-align: top;
 }
 section > h3.title:first-child > p:last-child {
     text-align: right;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 section > h3.title:first-child::before {
     content: "";
@@ -94,7 +101,12 @@ body.skip-animation *::after {
         animation-iteration-count: 1 !important;
     }
 
-    /* Glitch copies only exist mid-animation; hide them outright. */
+    /* Glitch copies only exist mid-animation; hide them outright.
+       The h1 itself is color:transparent (only the copies paint),
+       so restore its color or the title is invisible. */
+    section#boot_screen h1.glitch {
+        color: inherit;
+    }
     section#boot_screen h1.glitch::before,
     section#boot_screen h1.glitch::after {
         opacity: 0 !important;

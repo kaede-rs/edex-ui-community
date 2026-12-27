@@ -77,7 +77,10 @@
         // The GeoIP DB loads lazily in main; poll its readiness
         // until the first successful check.
         if (!lastconn.finished) {
-            const ready = await window.edex.geo.ready();
+            // A rejected readiness probe is "not ready yet":
+            // retry next poll instead of rejecting updateInfo
+            // and skipping the interface/ping update below.
+            const ready = await window.edex.geo.ready().catch(() => false);
             if (!isCurrent()) return;
             lastconn.finished = ready;
         }

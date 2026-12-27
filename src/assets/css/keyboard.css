@@ -84,24 +84,31 @@ section#keyboard:not([data-password-mode="true"]) div.keyboard_key:active,
 section#keyboard:not([data-password-mode="true"]) div.keyboard_key.active {
     border: 0.18vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0);
     background-color: rgba(var(--color_r), var(--color_g), var(--color_b), 1);
+    /* Same text inversion as caps/fn: theme-on-theme is unreadable. */
+    color: var(--color_black);
 }
 
 section#keyboard:not([data-password-mode="true"]) div.keyboard_key.blink {
-    animation-name: blink;
+    /* Own keyframes, not the shared blink (filesystem/modal):
+       the label inverts with the background. */
+    animation-name: keyboardBlink;
     animation-duration: 0.5s;
     animation-iteration-count: infinite;
     animation-timing-function: linear;
 }
 
-@keyframes blink {
+@keyframes keyboardBlink {
     0% {
         background-color: rgba(var(--color_r), var(--color_g), var(--color_b), 0);
+        color: rgb(var(--color_r), var(--color_g), var(--color_b));
     }
     50% {
         background-color: rgba(var(--color_r), var(--color_g), var(--color_b), 1);
+        color: var(--color_black);
     }
     100% {
         background-color: rgba(var(--color_r), var(--color_g), var(--color_b), 0);
+        color: rgb(var(--color_r), var(--color_g), var(--color_b));
     }
 }
 

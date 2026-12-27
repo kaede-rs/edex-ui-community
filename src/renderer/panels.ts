@@ -1,7 +1,7 @@
 // Panel CSS load order and the 500ms fade stagger are visual contract.
 import { flushSync, mount, unmount } from "svelte";
 import { loadCssOnce } from "../lib/lazyAssetLoader.js";
-import { publish, runtime, type Mods } from "./context.js";
+import { currentTerm, publish, runtime, type Mods } from "./context.js";
 import { Modal } from "./components/modalApi.js";
 import Clock from "./components/Clock.svelte";
 import Sysinfo from "./components/Sysinfo.svelte";
@@ -12,7 +12,6 @@ import Toplist from "./components/Toplist.svelte";
 import Netstat from "./components/Netstat.svelte";
 import LocationGlobe from "./components/LocationGlobe.svelte";
 import Conninfo from "./components/Conninfo.svelte";
-import type { TerminalClientHandle } from "./components/TerminalClient.svelte";
 // SettingsEditor is dynamic-imported at first use (modal-only
 // surface; parse cost stays out of the boot bundle). The chunk
 // load overlaps the option-list bridge calls at the use site.
@@ -175,7 +174,7 @@ async function openSettingsModal(claim: object): Promise<void> {
                 settingsModalLive = false;
                 releaseExclusiveModal(claim);
                 window.keyboard.attach();
-                (window.term[window.currentTerm] as TerminalClientHandle).term.focus();
+                currentTerm()?.term.focus();
             }
         );
     } catch (err) {
@@ -213,19 +212,18 @@ export function initPanels(): void {
     window.edexState.mods = window.mods;
 
     // flushSync mounts: panel DOM must exist synchronously
-    // for the fade query below. Casts: mount's return is the
-    // component exports, untyped outside svelte-check.
+    // for the fade query below. Mount returns are discarded:
+    // these panels poll themselves, nobody calls them through
+    // mods (netstat/globe/conninfo below are the exceptions).
     // Left column, fixed construction order.
     const leftCol = document.getElementById("mod_column_left") as HTMLElement;
     const rightCol = document.getElementById("mod_column_right") as HTMLElement;
-    window.mods.clock = flushSync(() => mount(Clock, { target: leftCol })) as Mods["clock"];
-    window.mods.sysinfo = flushSync(() => mount(Sysinfo, { target: leftCol })) as Mods["sysinfo"];
-    window.mods.hardwareInspector = flushSync(() =>
-        mount(HardwareInspector, { target: leftCol })
-    ) as Mods["hardwareInspector"];
-    window.mods.cpuinfo = flushSync(() => mount(Cpuinfo, { target: leftCol })) as Mods["cpuinfo"];
-    window.mods.ramwatcher = flushSync(() => mount(RamWatcher, { target: leftCol })) as Mods["ramwatcher"];
-    window.mods.toplist = flushSync(() => mount(Toplist, { target: leftCol })) as Mods["toplist"];
+    flushSync(() => mount(Clock, { target: leftCol }));
+    flushSync(() => mount(Sysinfo, { target: leftCol }));
+    flushSync(() => mount(HardwareInspector, { target: leftCol }));
+    flushSync(() => mount(Cpuinfo, { target: leftCol }));
+    flushSync(() => mount(RamWatcher, { target: leftCol }));
+    flushSync(() => mount(Toplist, { target: leftCol }));
 
     // Netstat/LocationGlobe publish their live-getter object into window.mods from onMount (flushSync
     // runs it before mount() returns); assigning mount's return would overwrite it with component

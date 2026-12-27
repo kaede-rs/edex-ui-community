@@ -1,6 +1,13 @@
 div.modal_popup {
     position: absolute;
-    min-width: 38vh;
+    /* min() keeps the usual 38vh floor but never wider than
+       the viewport; max + overflow scroll long content
+       (shortcuts table, editor, error text) inside instead
+       of pushing buttons off-screen. */
+    min-width: min(38vh, 92vw);
+    max-width: 92vw;
+    max-height: 92vh;
+    overflow: auto;
     background: var(--color_light_black);
     border-color: rgb(var(--color_r), var(--color_g), var(--color_b));
     padding: 2vh;
@@ -113,6 +120,15 @@ div.modal_popup button:hover {
     background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);
 }
 
+/* Keyboard focus must be visible on buttons/selects too,
+   same inversion as textarea/summary below. */
+div.modal_popup button:focus-visible,
+div.modal_popup td select:focus-visible {
+    background: rgb(var(--color_r), var(--color_g), var(--color_b));
+    color: var(--color_light_black);
+    outline: none;
+}
+
 div.modal_popup table,
 div.modal_popup table th,
 div.modal_popup table td {
@@ -152,6 +168,8 @@ div.modal_popup table:not(#settingsEditor) td:first-child {
 }
 
 div.modal_popup textarea {
+    max-width: 100%;
+    box-sizing: border-box;
     background: var(--color_light_black);
     color: rgb(var(--color_r), var(--color_g), var(--color_b));
     border: 0.15vh solid rgb(var(--color_r), var(--color_g), var(--color_b));

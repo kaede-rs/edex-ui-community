@@ -1,6 +1,6 @@
 import { flushSync, mount } from "svelte";
 import { loadScriptOnce } from "../lib/lazyAssetLoader.js";
-import { _delay, publish, removeIntroSkip, runtime } from "./context.js";
+import { _delay, currentTerm, publish, removeIntroSkip, runtime } from "./context.js";
 import { initPanels } from "./panels.js";
 import { initKeyboard } from "./keyboard.js";
 import { UpdateChecker } from "./updateChecker.js";
@@ -250,7 +250,7 @@ export async function initUI(): Promise<void> {
     // Sync fsDisp with the terminal cwd (early terminal creation
     // may have reported it before fsDisp existed; also covers
     // hot reload).
-    (window.term[window.currentTerm] as TerminalClientHandle).resendCWD();
+    currentTerm()?.resendCWD();
 
     await _delay(200);
 
@@ -259,8 +259,7 @@ export async function initUI(): Promise<void> {
     if (window.term && window.term[0]) window.term[0].fit();
 }
 
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.focusShellTab = async (tabIndex: number): Promise<void> => {
+publish("focusShellTab", async (tabIndex: number): Promise<void> => {
     window.audioManager.folder.play();
 
     const tabTerm = window.term[tabIndex];
@@ -363,4 +362,4 @@ window.focusShellTab = async (tabIndex: number): Promise<void> => {
             }, 500);
         }
     }
-};
+});

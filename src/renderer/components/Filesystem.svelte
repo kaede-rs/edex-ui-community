@@ -25,7 +25,7 @@
     export function start(): void {
         filesystem.start();
     }
-    export function followTab(): boolean | undefined {
+    export function followTab(): boolean {
         return filesystem.followTab();
     }
     export function toggleFsListView(): void {

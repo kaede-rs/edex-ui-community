@@ -179,6 +179,9 @@
         new w.Modal(
             {
                 type: "custom",
+                // Non-blocking: terminal keeps focus (refocused
+                // below); no initial focus move / restore.
+                focus: false,
                 title: "Active Processes",
                 html: `
 <table id="processContainer">

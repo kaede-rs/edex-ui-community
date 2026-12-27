@@ -12,6 +12,7 @@ import { cdShellCommand, quoteShellArg, relativeCdCommand } from "../../lib/shel
 import { ICON_CACHE_MAX, pruneIconCache } from "../../lib/fileIcons.js";
 import { isAbsoluteMountPath, longestMountMatch } from "../../lib/diskMount.js";
 import { Modal } from "./modalApi.js";
+import { currentTerm } from "../windowGlobals.js";
 import { FS_ENTRY_KIND } from "../../shared/rpcSchema.js";
 // DocReader/MediaPlayer are dynamic-imported at open time
 // (modal-only surfaces; keeps pdf/media UI out of the boot bundle).
@@ -42,6 +43,15 @@ type FsRow = {
     size: number | string | undefined;
     lastAccessed: number | string | undefined;
     blockIndex: number;
+};
+
+// Shared frame-slice budget for one render: rows/diff/reveal
+// phases share the 8ms budget instead of stacking 8ms each.
+// yield() resolves true when the render was superseded.
+type SliceBudget = {
+    start: number;
+    sinceCheck: number;
+    yield: () => Promise<boolean>;
 };
 
 // Reused across listings: constructing Intl objects per entry
@@ -182,6 +192,9 @@ export class FilesystemState {
     // render can leave some): JS-side so the identical-listing early
     // return needs no querySelector scan to know reveal is pending.
     private _pendingReveal = false;
+    // Roving tabindex: exactly one row is Tab-reachable
+    // (tabindex 0), arrows move it; 20000 rows stay one stop.
+    private _rovingIndex = 0;
     private _detachedRetryTimer: ReturnType<typeof setTimeout> | null = null;
     private _iconNamesCache: { names: string[] | null; iconNames: Array<string | undefined> | null } = {
         names: null,
@@ -270,6 +283,7 @@ export class FilesystemState {
         this._renderToken = 0;
         this._readToken = 0;
         this._pendingReveal = false;
+        this._rovingIndex = 0;
         this._detachedRetryTimer = null;
         this._iconNamesCache = { names: null, iconNames: null };
 
@@ -301,7 +315,7 @@ export class FilesystemState {
             !this._deferred &&
             ((window.performance.getEntriesByType("navigation")[0] || {}) as { type?: string }).type !== "reload"
         ) {
-            this.readFS((window.term[window.currentTerm]!.cwd || window.settings.cwd) as string);
+            this.readFS((currentTerm()?.cwd || window.settings.cwd) as string);
         }
     }
 
@@ -342,7 +356,69 @@ export class FilesystemState {
     private _onFilesClick = (e: Event): void => {
         const block = (e.target as HTMLElement).closest("[data-fs-index]") as HTMLElement | null;
         if (!block) return;
+        // Tab returns to the last clicked row, not the first.
+        this._setRovingIndex(Number(block.dataset.fsIndex));
         this._handleFsClick(Number(block.dataset.fsIndex), block.dataset.fsAction);
+    };
+
+    private _isRowHidden(entry: FsEntry): boolean {
+        return entry.hidden === true && window.settings.hideDotfiles === true;
+    }
+
+    // Nearest visible row index to the current roving index
+    // (clamped into the list), for render placement/toggles.
+    private _clampRovingIndex(list: FsEntry[]): number {
+        if (list.length === 0) return 0;
+        const index = Math.min(Math.max(this._rovingIndex, 0), list.length - 1);
+        if (!this._isRowHidden(list[index] as FsEntry)) return index;
+        for (let i = index + 1; i < list.length; i++) {
+            if (!this._isRowHidden(list[i] as FsEntry)) return i;
+        }
+        for (let i = index - 1; i >= 0; i--) {
+            if (!this._isRowHidden(list[i] as FsEntry)) return i;
+        }
+        return index;
+    }
+
+    private _setRovingIndex(index: number, focus = false): void {
+        const previous = this.filesContainer.children[this._rovingIndex] as HTMLElement | undefined;
+        if (previous && previous.dataset.fsIndex === String(this._rovingIndex) && index !== this._rovingIndex) {
+            previous.tabIndex = -1;
+        }
+        this._rovingIndex = index;
+        const el = this.filesContainer.children[index] as HTMLElement | undefined;
+        if (el && el.dataset.fsIndex === String(index)) {
+            el.tabIndex = 0;
+            if (focus) el.focus();
+        }
+    }
+
+    // Enter/Space activate through the same dispatch as click
+    // (Ctrl/Shift on-screen-keyboard prefixes included);
+    // arrows/Home/End move the roving tabindex, skipping
+    // dotfile rows hidden by the hideDotfiles class.
+    private _onFilesKeydown = (e: KeyboardEvent): void => {
+        const block = (e.target as HTMLElement).closest("[data-fs-index]") as HTMLElement | null;
+        if (!block) return;
+        const index = Number(block.dataset.fsIndex);
+        if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            this._setRovingIndex(index);
+            void this._handleFsClick(index, block.dataset.fsAction);
+            return;
+        }
+        const step =
+            e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
+        if (step === 0 && e.key !== "Home" && e.key !== "End") return;
+        e.preventDefault();
+        const list = this._renderedList;
+        let next = e.key === "Home" ? 0 : e.key === "End" ? list.length - 1 : index + step;
+        const direction = e.key === "End" ? -1 : step === 0 ? 1 : step;
+        while (next >= 0 && next < list.length && this._isRowHidden(list[next] as FsEntry)) {
+            next += direction;
+        }
+        if (next < 0 || next >= list.length) return;
+        this._setRovingIndex(next, true);
     };
 
     private _onSpaceBarClick = (): void => {
@@ -360,6 +436,7 @@ export class FilesystemState {
         if (this._listenersBound) return;
         this._listenersBound = true;
         this.filesContainer.addEventListener("click", this._onFilesClick);
+        this.filesContainer.addEventListener("keydown", this._onFilesKeydown);
         this.spaceBarEl.addEventListener("click", this._onSpaceBarClick);
         this.spaceBarEl.addEventListener("keydown", this._onSpaceBarKeydown);
     }
@@ -367,6 +444,7 @@ export class FilesystemState {
         if (!this._listenersBound) return;
         this._listenersBound = false;
         this.filesContainer.removeEventListener("click", this._onFilesClick);
+        this.filesContainer.removeEventListener("keydown", this._onFilesKeydown);
         this.spaceBarEl.removeEventListener("click", this._onSpaceBarClick);
         this.spaceBarEl.removeEventListener("keydown", this._onSpaceBarKeydown);
     }
@@ -406,6 +484,7 @@ export class FilesystemState {
         this._rowSigs.clear();
         this._renderedList = [];
         this._pendingReveal = false;
+        this._rovingIndex = 0;
         this.filesContainer.setAttribute("class", "");
         // Full-width error block (h2 padding-top:12vh), no space bar. In the grid container it would
         // clip into one 8.5vh cell, so container goes block and the h2 un-clips inline (CSS
@@ -421,15 +500,18 @@ export class FilesystemState {
             `CANNOT ACCESS CURRENT WORKING DIRECTORY</h2>`;
     }
 
-    followTab(): boolean | undefined {
+    // True when the cwd subscription was installed.
+    followTab(): boolean {
         if (this._destroyed) return false;
         // Don't follow tabs when running in detached mode, see #432
         if (this._noTracking) return false;
 
         const num = window.currentTerm;
+        const term = window.term?.[num];
+        if (!term) return false;
 
-        window.term[num]!.oncwdchange = (cwd: string | null) => {
-            if (this._noTracking) return false;
+        term.oncwdchange = (cwd: string | null) => {
+            if (this._noTracking) return;
 
             if (!this._destroyed && cwd && cwd !== this.cwd_path && window.currentTerm === num) {
                 this.cwd_path = cwd;
@@ -443,6 +525,7 @@ export class FilesystemState {
                 }
             }
         };
+        return true;
     }
 
     // Main replaces any previous watcher when watching a new dir.
@@ -477,7 +560,7 @@ export class FilesystemState {
             if (this._noTracking) {
                 this.readFS(await window.edex.fs.getParentDir(this.dirpath));
             } else {
-                window.term[window.currentTerm]!.writelr("cd ..");
+                currentTerm()?.writelr("cd ..");
             }
             return;
         }
@@ -487,9 +570,7 @@ export class FilesystemState {
             return;
         }
         if (window.keyboard.container.dataset.isShiftOn === "true") {
-            window.term[window.currentTerm]!.write(
-                quoteShellArg(entry.path as string, window.edexAppInfo.platform, quoteShell)
-            );
+            currentTerm()?.write(quoteShellArg(entry.path as string, window.edexAppInfo.platform, quoteShell));
             return;
         }
         switch (action) {
@@ -497,9 +578,7 @@ export class FilesystemState {
                 if (this._noTracking) {
                     this.readFS(entry.path as string);
                 } else {
-                    window.term[window.currentTerm]!.writelr(
-                        relativeCdCommand(entry.name, window.edexAppInfo.platform, quoteShell)
-                    );
+                    currentTerm()?.writelr(relativeCdCommand(entry.name, window.edexAppInfo.platform, quoteShell));
                 }
                 break;
             case "cd-disk":
@@ -516,15 +595,13 @@ export class FilesystemState {
                     // quoteShell is the resolved shell main
                     // spawned, so cdShellCommand can branch on
                     // cmd vs PowerShell for drive roots.
-                    window.term[window.currentTerm]!.writelr(
+                    currentTerm()?.writelr(
                         cdShellCommand(entry.path as string, window.edexAppInfo.platform, quoteShell)
                     );
                 }
                 break;
             case "write-path":
-                window.term[window.currentTerm]!.write(
-                    quoteShellArg(entry.path as string, window.edexAppInfo.platform, quoteShell)
-                );
+                currentTerm()?.write(quoteShellArg(entry.path as string, window.edexAppInfo.platform, quoteShell));
                 break;
             case "open-file":
                 this.openFile(blockIndex).catch((err: unknown) => console.warn(err));
@@ -562,6 +639,11 @@ export class FilesystemState {
             this.container.classList.add("hideDotfiles");
             window.settings.hideDotfiles = true;
         }
+        // The roving row may just have become display:none;
+        // move the Tab stop to a visible row (keeping focus
+        // inside the list if it was there).
+        const hadFocus = this.filesContainer.contains(document.activeElement);
+        this._setRovingIndex(this._clampRovingIndex(this._renderedList), hadFocus);
     }
 
     toggleFsListView(): void {
@@ -574,7 +656,10 @@ export class FilesystemState {
         }
     }
 
-    async readFS(dir: string): Promise<boolean | undefined> {
+    // True when the listing was applied (render fired); false
+    // when destroyed, queued behind an in-flight read,
+    // superseded, or the listing failed.
+    async readFS(dir: string): Promise<boolean> {
         if (this._destroyed) return false;
         // No failed guard: a retry (cwd change, detached timer, disk pick) is how the panel recovers.
         // A call during an in-flight read is not dropped: remember the latest dir and re-run for it
@@ -720,6 +805,7 @@ export class FilesystemState {
             // _reading); a render failure is logged, not an
             // unhandled rejection.
             this.render(this.cwd).catch((err: unknown) => console.warn(err));
+            return true;
         } finally {
             this._reading = false;
             const pendingDir = this._pendingReadDir;
@@ -728,7 +814,9 @@ export class FilesystemState {
         }
     }
 
-    async readDevices(): Promise<boolean | undefined> {
+    // True when the disk view was rendered; false when
+    // destroyed or superseded by a newer read/failure.
+    async readDevices(): Promise<boolean> {
         if (this._destroyed) return false;
         // Disk view is a recovery path out of failed state, so no failed guard. Serialized latest-wins
         // with readFS/setFailedState via _readToken: a probe predating a newer read/failure must not
@@ -782,9 +870,13 @@ export class FilesystemState {
         if (readToken !== this._readToken) return false;
         this._clearFailedState();
         this.render(devices, true).catch((err: unknown) => console.warn(err));
+        return true;
     }
 
-    async render(blockList: FsEntry[], isDiskView?: boolean): Promise<boolean | undefined> {
+    // True when the listing is on screen (identical, placed,
+    // or revealed); false when failed/destroyed or superseded
+    // by a newer render mid-flight.
+    async render(blockList: FsEntry[], isDiskView?: boolean): Promise<boolean> {
         // No clone: display type/category stay in locals below, so
         // fsDisp.cwd entries are not altered (media type aside,
         // which openMedia reads back off cwd).
@@ -794,6 +886,66 @@ export class FilesystemState {
         // Overlapping renders (watcher + cd) must not interleave
         // their DOM reconciliation/animation.
         const token = ++this._renderToken;
+        if (this._adoptIdenticalListing(blockList, isDiskView)) return true;
+        const iconNames = await this._ensureListingIcons(blockList, token);
+        if (!iconNames) return false;
+        // Painting a listing means not failed: undo failed-state chrome (hidden space bar, block
+        // container) fully even if recovery only cleared the flag.
+        this.spaceBarEl.style.display = "";
+        this.filesContainer.style.display = "";
+        this._isDiskView = !!isDiskView;
+        // _renderedList updates only once placement completes
+        // (below): assigning here let an identical re-render of a
+        // superseded, never-painted listing early-return over the
+        // older DOM still on screen.
+
+        if (isDiskView) {
+            (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText = "Showing available block devices";
+            this.filesContainer.setAttribute("class", "disks");
+        } else {
+            (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText = this.dirpath;
+            this.filesContainer.setAttribute("class", "");
+        }
+        (document.querySelector("section#filesystem > h3.title > p:first-of-type") as HTMLElement).innerText = this
+            ._noTracking
+            ? "FILESYSTEM - TRACKING FAILED, RUNNING DETACHED FROM TTY"
+            : "FILESYSTEM";
+
+        // Frame-sliced work (rows + DOM): creating/placing 20000
+        // rows sync froze the renderer for the whole listing.
+        // Order, diff and reveal cap unchanged; a superseded
+        // render (token moved) aborts mid-slice with _rowSigs
+        // untouched, so the next render re-plans against the last
+        // completed signatures and prunes the partial rows.
+        const budget = this._sliceBudget(token);
+        const rows = await this._buildRows(blockList, iconNames, budget);
+        if (!rows) return false;
+        this._rovingIndex = this._clampRovingIndex(blockList);
+        const toReveal = await this._applyRowDiff(blockList, rows, token, budget);
+        if (!toReveal) return false;
+        return this._revealRows(toReveal, token, budget);
+    }
+
+    private _sliceBudget(token: number): SliceBudget {
+        const budget: SliceBudget = {
+            start: performance.now(),
+            sinceCheck: 0,
+            yield: async (): Promise<boolean> => {
+                // Token first: awaiting this (even unresolved-frame)
+                // yields a microtask, so a newer render can supersede
+                // and finish inside the 8ms budget; a time-first check
+                // would then let this stale render paint over it.
+                if (token !== this._renderToken) return true;
+                if (performance.now() - budget.start < 8) return false;
+                await nextFrame();
+                budget.start = performance.now();
+                return token !== this._renderToken;
+            },
+        };
+        return budget;
+    }
+
+    private _adoptIdenticalListing(blockList: FsEntry[], isDiskView?: boolean): boolean {
         // Identical listing: field-compare against the last fully
         // placed list and return before icon matching/fetching,
         // title writes and rows/diff (the whole 20000-row cost) —
@@ -840,8 +992,14 @@ export class FilesystemState {
                 }
             });
             this._renderedList = blockList;
-            return;
+            return true;
         }
+        return false;
+    }
+
+    // Icon names for the listing, or null when superseded
+    // while matching/fetching.
+    private async _ensureListingIcons(blockList: FsEntry[], token: number): Promise<Array<string | undefined> | null> {
         await this._ensureIcons();
         // One round-trip for all icon matches (main owns the matcher), skipped when names unchanged.
         // Cache key is the previous name array (length, then element compare, early exit): a
@@ -859,7 +1017,7 @@ export class FilesystemState {
             iconNames = await window.edex.assets.matchIcons(names);
             // Superseded while matching: do not overwrite the newer
             // render's icon-name cache with this stale listing's.
-            if (token !== this._renderToken || this.failed) return false;
+            if (token !== this._renderToken || this.failed) return null;
             this._iconNamesCache = { names, iconNames };
         }
         // Fetch only the matched icon objects not already held.
@@ -877,7 +1035,7 @@ export class FilesystemState {
             // Superseded while fetching: merging/pruning now could
             // evict icons the newer listing just cached (prune keeps
             // only this stale listing's names).
-            if (token !== this._renderToken || this.failed) return false;
+            if (token !== this._renderToken || this.failed) return null;
             Object.assign(this.icons as Record<string, Icon>, fetchedIcons);
         }
         // Bound retained icons (main's 256 cap): fixed UI icons
@@ -890,48 +1048,17 @@ export class FilesystemState {
                 new Set([...FIXED_ICON_NAMES, ...iconNames.filter((name): name is string => !!name)])
             );
         }
-        if (token !== this._renderToken || this.failed) return false;
-        // Painting a listing means not failed: undo failed-state chrome (hidden space bar, block
-        // container) fully even if recovery only cleared the flag.
-        this.spaceBarEl.style.display = "";
-        this.filesContainer.style.display = "";
-        this._isDiskView = !!isDiskView;
-        // _renderedList updates only once placement completes
-        // (below): assigning here let an identical re-render of a
-        // superseded, never-painted listing early-return over the
-        // older DOM still on screen.
+        if (token !== this._renderToken || this.failed) return null;
+        return iconNames;
+    }
 
-        if (isDiskView) {
-            (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText = "Showing available block devices";
-            this.filesContainer.setAttribute("class", "disks");
-        } else {
-            (document.getElementById("fs_disp_title_dir") as HTMLElement).innerText = this.dirpath;
-            this.filesContainer.setAttribute("class", "");
-        }
-        (document.querySelector("section#filesystem > h3.title > p:first-of-type") as HTMLElement).innerText = this
-            ._noTracking
-            ? "FILESYSTEM - TRACKING FAILED, RUNNING DETACHED FROM TTY"
-            : "FILESYSTEM";
-
-        // Frame-sliced work (rows + DOM): creating/placing 20000
-        // rows sync froze the renderer for the whole listing.
-        // Order, diff and reveal cap unchanged; a superseded
-        // render (token moved) aborts mid-slice with _rowSigs
-        // untouched, so the next render re-plans against the last
-        // completed signatures and prunes the partial rows.
-        let sliceStart = performance.now();
-        let sinceCheck = 0;
-        const sliceYield = async (): Promise<boolean> => {
-            // Token first: awaiting this (even unresolved-frame)
-            // yields a microtask, so a newer render can supersede
-            // and finish inside the 8ms budget; a time-first check
-            // would then let this stale render paint over it.
-            if (token !== this._renderToken) return true;
-            if (performance.now() - sliceStart < 8) return false;
-            await nextFrame();
-            sliceStart = performance.now();
-            return token !== this._renderToken;
-        };
+    // Row descriptors for the listing, or null when superseded
+    // mid-build.
+    private async _buildRows(
+        blockList: FsEntry[],
+        iconNames: Array<string | undefined>,
+        budget: SliceBudget
+    ): Promise<FsRow[] | null> {
         const rows: FsRow[] = new Array(blockList.length);
         // Duplicate action:path rows (disk view: several devices on
         // one mount) need distinct keys or row reuse collapses them
@@ -1067,18 +1194,29 @@ export class FilesystemState {
                 lastAccessed: e.lastAccessed,
                 blockIndex,
             };
-            if (++sinceCheck >= 128) {
-                sinceCheck = 0;
-                if (await sliceYield()) return;
+            if (++budget.sinceCheck >= 128) {
+                budget.sinceCheck = 0;
+                if (await budget.yield()) return null;
             }
         }
 
+        return rows;
+    }
+
+    // Diff/placement: rows left to reveal ([] when the DOM was
+    // already in order), or null when superseded mid-apply.
+    private async _applyRowDiff(
+        blockList: FsEntry[],
+        rows: FsRow[],
+        token: number,
+        budget: SliceBudget
+    ): Promise<HTMLElement[] | null> {
         // Row reuse/diff (fsRowDiff): identical listing touches no DOM; one-file change updates one row
         // instead of rebuilding/re-animating all. Unchanged rows keep element (scroll/hover survive).
         // Sliced on the same budget as the rows loop; null = superseded mid-plan, DOM/_rowSigs
         // untouched, so the newer render re-plans and prunes partial rows.
-        const plan = await planRowDiff(this._rowSigs, rows, sliceYield);
-        if (!plan) return;
+        const plan = await planRowDiff(this._rowSigs, rows, budget.yield);
+        if (!plan) return null;
         const animateKeys = new Set([...plan.create, ...plan.changed]);
         // Identical listing: no DOM work — unless a superseded
         // render left rows mid-reveal, which this render must
@@ -1102,18 +1240,18 @@ export class FilesystemState {
         }
         if (orderSame) {
             this._renderedList = blockList;
-            return;
+            return [];
         }
-        // No sliceStart reset: the plan's tail slice and the
+        // No budget reset: the plan's tail slice and the
         // remove loop share one budget, not 8ms each stacked.
-        sinceCheck = 0;
+        budget.sinceCheck = 0;
         for (const key of plan.remove) {
             const el = this._rowEls.get(key);
             if (el) el.remove();
             this._rowEls.delete(key);
-            if (++sinceCheck >= 128) {
-                sinceCheck = 0;
-                if (await sliceYield()) return;
+            if (++budget.sinceCheck >= 128) {
+                budget.sinceCheck = 0;
+                if (await budget.yield()) return null;
             }
         }
         // Prune partial rows from a superseded sliced render:
@@ -1126,9 +1264,9 @@ export class FilesystemState {
                 el.remove();
                 this._rowEls.delete(key);
             }
-            if (++sinceCheck >= 128) {
-                sinceCheck = 0;
-                if (await sliceYield()) return;
+            if (++budget.sinceCheck >= 128) {
+                budget.sinceCheck = 0;
+                if (await budget.yield()) return null;
             }
         }
         const nextSigs = new Map();
@@ -1153,6 +1291,7 @@ export class FilesystemState {
             let el = this._rowEls.get(row.key);
             if (!el) {
                 el = document.createElement("div");
+                el.setAttribute("role", "button");
                 this._rowEls.set(row.key, el);
             }
             if (animateKeys.has(row.key) || el.classList.contains("animationWait")) {
@@ -1164,6 +1303,9 @@ export class FilesystemState {
             }
             if (el.dataset.fsIndex !== String(row.blockIndex)) el.dataset.fsIndex = String(row.blockIndex);
             if (el.dataset.fsAction !== row.action) el.dataset.fsAction = row.action;
+            // Roving tabindex: only the roving row is a Tab stop.
+            const tabIndex = row.blockIndex === this._rovingIndex ? 0 : -1;
+            if (el.tabIndex !== tabIndex) el.tabIndex = tabIndex;
             // Only move rows that are not already in place:
             // appendChild on every row forces layout work on
             // large listings even when nothing moved.
@@ -1178,38 +1320,42 @@ export class FilesystemState {
                 }
                 fragment.appendChild(el);
             }
-            if (++sinceCheck >= 128) {
-                sinceCheck = 0;
+            if (++budget.sinceCheck >= 128) {
+                budget.sinceCheck = 0;
                 // Flush before the frame yield so the slice paints
-                // whole; sliceYield yields on the same 8ms budget.
-                if (performance.now() - sliceStart >= 8) flushFragment();
-                if (await sliceYield()) return;
+                // whole; budget.yield() yields on the same 8ms budget.
+                if (performance.now() - budget.start >= 8) flushFragment();
+                if (await budget.yield()) return null;
             }
         }
         flushFragment();
-        if (token !== this._renderToken) return;
+        if (token !== this._renderToken) return null;
         this._rowSigs = nextSigs;
         this._renderedList = blockList;
+        return toReveal;
+    }
 
+    private async _revealRows(toReveal: HTMLElement[], token: number, budget: SliceBudget): Promise<boolean> {
         // Reveal for new/changed rows only, capped: first 40 trickle at 30ms with sounds;
         // beyond that rows appear at once instead of 30ms x N (500 files = ~15s), still frame-sliced.
         let revealed = 0;
-        sliceStart = performance.now();
-        sinceCheck = 0;
+        budget.start = performance.now();
+        budget.sinceCheck = 0;
         for (const el of toReveal) {
-            if (token !== this._renderToken) return;
+            if (token !== this._renderToken) return false;
             el.classList.remove("animationWait");
             if (revealed < 40 && (window.settings.hideDotfiles !== true || el.className.indexOf("hidden") === -1)) {
                 window.audioManager.folder.play();
                 revealed++;
                 await window._delay(30);
-                sliceStart = performance.now();
-            } else if (++sinceCheck >= 128) {
-                sinceCheck = 0;
-                if (await sliceYield()) return;
+                budget.start = performance.now();
+            } else if (++budget.sinceCheck >= 128) {
+                budget.sinceCheck = 0;
+                if (await budget.yield()) return false;
             }
         }
         this._pendingReveal = false;
+        return true;
     }
 
     async reCalculateDiskUsage(path: string): Promise<void> {
@@ -1367,7 +1513,7 @@ export class FilesystemState {
                         },
                         () => {
                             window.keyboard.attach();
-                            window.term[window.currentTerm]!.term.focus();
+                            currentTerm()?.term.focus();
                         }
                     );
                     const editorModalEl = document.getElementById(`modal_${editorModal.id}`) as HTMLElement;
@@ -1445,7 +1591,7 @@ export class FilesystemState {
         // Automatically start indexing supposed beginning CWD
         // See #365, #392 (hot-reload guard) — as in the class ctor.
         if (((window.performance.getEntriesByType("navigation")[0] || {}) as { type?: string }).type !== "reload") {
-            this.readFS((window.term[window.currentTerm]!.cwd || window.settings.cwd) as string);
+            this.readFS((currentTerm()?.cwd || window.settings.cwd) as string);
         }
     }
 

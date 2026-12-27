@@ -10,8 +10,7 @@ publish("keyboard", keyboardApi);
 // TerminalClient gates stdout audio on passwordMode === "false"; initialize to the section's
 // dataset default or the gate stays shut (undefined) until mount. ??= keeps a pre-set "true"
 // on the safe gated side.
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.passwordMode ??= "false";
+publish("passwordMode", window.passwordMode ?? "false");
 
 let keyboardInstance: Record<string, unknown> | null = null;
 function mountKeyboard(layout: KeyboardLayout): void {
@@ -60,8 +59,7 @@ export async function initKeyboard(): Promise<void> {
     mountKeyboard(layout);
 }
 
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.remakeKeyboard = async (layout?: string): Promise<void> => {
+publish("remakeKeyboard", async (layout?: string): Promise<void> => {
     const loaded = await loadKeyboardLayout(layout || window.settings.keyboard, { fallback: false });
     // Reject before unmounting so a broken layout file cannot
     // take the working keyboard down with it.
@@ -78,4 +76,4 @@ window.remakeKeyboard = async (layout?: string): Promise<void> => {
     );
     mountKeyboard(loaded);
     await window.edex.settings.setKbOverride(layout);
-};
+});

@@ -1,3 +1,5 @@
+import { publish } from "./windowGlobals.js";
+
 declare global {
     interface Window {
         initSystemInformationProxy: typeof initSystemInformationProxy;
@@ -61,75 +63,76 @@ export function initSystemInformationProxy(): void {
     document.addEventListener("visibilitychange", () => {
         window.edex.sysinfo.setActive(!document.hidden);
     });
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.si = new Proxy({} as SiProxy, {
-        apply: () => {
-            throw new Error("Cannot use sysinfo proxy directly as a function");
-        },
-        set: () => {
-            throw new Error("Cannot set a property on the sysinfo proxy");
-        },
-        get: (target, prop) => {
-            // Not thenable, no symbol traps: awaiting
-            // window.si or inspecting it must not invoke a fake
-            // sysinfo method named "then"/Symbol.*.
-            if (prop === "then" || typeof prop === "symbol") return undefined;
-            return function (...args: unknown[]): Promise<unknown> {
-                // Trailing callback: functions cannot cross the
-                // bridge, so it stays here and runs with the result
-                // once the call resolves.
-                const callback =
-                    typeof args[args.length - 1] === "function"
-                        ? (args[args.length - 1] as (value: unknown) => void)
-                        : null;
-                const callArgs = callback ? args.slice(0, -1) : args;
-                // Pushed value first, no bridge call. networkStats is iface-keyed; a new iface is reported
-                // to main and this call falls through to the bridge while the poller catches up.
-                if (prop === "networkStats" && typeof callArgs[0] === "string" && callArgs[0] !== pushedIface) {
-                    pushedIface = callArgs[0];
-                    window.edex.sysinfo.setIface(pushedIface);
-                }
-                const pushedKey = prop === "networkStats" ? `networkStats:${callArgs[0]}` : String(prop);
-                const pushed = pushedValues.get(pushedKey);
-                if (pushed && pushed.expires > Date.now()) {
-                    if (callback) callback(pushed.value);
-                    return Promise.resolve(pushed.value);
-                }
-                const ttl = SI_PROXY_TTL_MS[prop];
-                const cacheKey = ttl ? `${String(prop)}:${JSON.stringify(callArgs)}` : null;
-                if (cacheKey) {
-                    const hit = proxyCache.get(cacheKey);
-                    if (hit && hit.expires > Date.now()) {
-                        return hit.promise.then((res) => {
+    publish(
+        "si",
+        new Proxy({} as SiProxy, {
+            apply: () => {
+                throw new Error("Cannot use sysinfo proxy directly as a function");
+            },
+            set: () => {
+                throw new Error("Cannot set a property on the sysinfo proxy");
+            },
+            get: (target, prop) => {
+                // Not thenable, no symbol traps: awaiting
+                // window.si or inspecting it must not invoke a fake
+                // sysinfo method named "then"/Symbol.*.
+                if (prop === "then" || typeof prop === "symbol") return undefined;
+                return function (...args: unknown[]): Promise<unknown> {
+                    // Trailing callback: functions cannot cross the
+                    // bridge, so it stays here and runs with the result
+                    // once the call resolves.
+                    const callback =
+                        typeof args[args.length - 1] === "function"
+                            ? (args[args.length - 1] as (value: unknown) => void)
+                            : null;
+                    const callArgs = callback ? args.slice(0, -1) : args;
+                    // Pushed value first, no bridge call. networkStats is iface-keyed; a new iface is reported
+                    // to main and this call falls through to the bridge while the poller catches up.
+                    if (prop === "networkStats" && typeof callArgs[0] === "string" && callArgs[0] !== pushedIface) {
+                        pushedIface = callArgs[0];
+                        window.edex.sysinfo.setIface(pushedIface);
+                    }
+                    const pushedKey = prop === "networkStats" ? `networkStats:${callArgs[0]}` : String(prop);
+                    const pushed = pushedValues.get(pushedKey);
+                    if (pushed && pushed.expires > Date.now()) {
+                        if (callback) callback(pushed.value);
+                        return Promise.resolve(pushed.value);
+                    }
+                    const ttl = SI_PROXY_TTL_MS[prop];
+                    const cacheKey = ttl ? `${String(prop)}:${JSON.stringify(callArgs)}` : null;
+                    if (cacheKey) {
+                        const hit = proxyCache.get(cacheKey);
+                        if (hit && hit.expires > Date.now()) {
+                            return hit.promise.then((res) => {
+                                if (callback) callback(res);
+                                return res;
+                            });
+                        }
+                    }
+                    const promise: Promise<unknown> = window.edex.sysinfo
+                        .call(prop, ...callArgs)
+                        .then((res: unknown) => {
                             if (callback) callback(res);
                             return res;
+                        })
+                        .catch((err: Error) => {
+                            // Worker timeout/exit rejects: panels keep polling with a shape-safe fallback instead of
+                            // freezing on unhandled rejection. Fallback must not stay cached: cpu TTL is 1h, so one
+                            // transient startup timeout otherwise pins cores: 0 (broken CPU panel) all session.
+                            console.warn(`sysinfo ${String(prop)} failed:`, err.message);
+                            if (cacheKey && proxyCache.get(cacheKey)?.promise === promise) {
+                                proxyCache.delete(cacheKey);
+                            }
+                            const fallback = SI_FALLBACKS[prop];
+                            return typeof fallback === "function" ? fallback() : {};
                         });
-                    }
-                }
-                const promise: Promise<unknown> = window.edex.sysinfo
-                    .call(prop, ...callArgs)
-                    .then((res: unknown) => {
-                        if (callback) callback(res);
-                        return res;
-                    })
-                    .catch((err: Error) => {
-                        // Worker timeout/exit rejects: panels keep polling with a shape-safe fallback instead of
-                        // freezing on unhandled rejection. Fallback must not stay cached: cpu TTL is 1h, so one
-                        // transient startup timeout otherwise pins cores: 0 (broken CPU panel) all session.
-                        console.warn(`sysinfo ${String(prop)} failed:`, err.message);
-                        if (cacheKey && proxyCache.get(cacheKey)?.promise === promise) {
-                            proxyCache.delete(cacheKey);
-                        }
-                        const fallback = SI_FALLBACKS[prop];
-                        return typeof fallback === "function" ? fallback() : {};
-                    });
-                if (cacheKey) proxyCache.set(cacheKey, { expires: Date.now() + (ttl as number), promise });
-                return promise;
-            };
-        },
-    });
+                    if (cacheKey) proxyCache.set(cacheKey, { expires: Date.now() + (ttl as number), promise });
+                    return promise;
+                };
+            },
+        })
+    );
 }
 
 // BootLog resolves this off window.
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.initSystemInformationProxy = initSystemInformationProxy;
+publish("initSystemInformationProxy", initSystemInformationProxy);

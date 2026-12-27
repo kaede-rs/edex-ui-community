@@ -1,5 +1,5 @@
 import { flushSync, mount } from "svelte";
-import { installIntroSkip, publish, runtime } from "./context.js";
+import { currentTerm, installIntroSkip, publish, runtime } from "./context.js";
 import { claimExclusiveModal, loadPanelClasses, releaseExclusiveModal } from "./panels.js";
 import { initUI, prepareEarlyTerminal } from "./initUI.js";
 import { AudioManager } from "./audiofx.js";
@@ -8,7 +8,6 @@ import { displayLine } from "./components/BootLog.svelte";
 import { Modal } from "./components/modalApi.js";
 import { createOpenFuzzyFinder, createUseAppShortcut, handleShortcutTrigger } from "./appShortcut.js";
 import { createFrameThrottler, sameWindowSize, windowSizeSnapshot, type WindowSize } from "../lib/resizeThrottle.js";
-import type { TerminalClientHandle } from "./components/TerminalClient.svelte";
 import type { AudioManagerSounds } from "./context.js";
 import type { Theme, ThemeInput } from "../shared/rpcSchema.js";
 
@@ -103,8 +102,7 @@ export function reportBootFailure(err: unknown): void {
         document.createTextNode("Check settings.json / theme / keyboard layout files, then reload.")
     );
 }
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window._loadTheme = async (theme: ThemeInput): Promise<void> => {
+publish("_loadTheme", async (theme: ThemeInput): Promise<void> => {
     const existingTheming = document.querySelector("style.theming");
     if (existingTheming) {
         existingTheming.remove();
@@ -210,22 +208,54 @@ window._loadTheme = async (theme: ThemeInput): Promise<void> => {
     } catch {
         publish("termColors", undefined);
     }
-};
+});
+
+// Simultaneous error modals are capped and identical errors
+// aggregate into the open modal (count suffix) instead of
+// stacking a modal per occurrence; closing removes the entry
+// from edexErrorsModals and the dedupe map.
+const MAX_ERROR_MODALS = 3;
 
 export function initGraphicalErrorHandling(): void {
-    publish("edexErrorsModals", []);
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.onerror = (msg: string | Event, path?: string, line?: number, col?: number, error?: Error) => {
-        const errorModal = new Modal({
-            type: "error",
-            title: String(error),
-            message: `${msg}\n        at ${path}  ${line}:${col}`,
-        });
-        window.edexErrorsModals.push(errorModal);
-
+    const errorModals: Modal[] = [];
+    publish("edexErrorsModals", errorModals);
+    const openByKey = new Map<string, { modal: Modal; count: number; message: string }>();
+    publish("onerror", (msg: string | Event, path?: string, line?: number, col?: number, error?: Error) => {
+        const message = `${msg}\n        at ${path}  ${line}:${col}`;
+        const key = `${String(error)}\0${message}`;
+        const existing = openByKey.get(key);
+        if (existing && !existing.modal.closed) {
+            existing.count++;
+            const body = document.getElementById(`modal_${existing.modal.id}`)?.querySelector("h5");
+            if (body) body.textContent = `${existing.message}\n(x${existing.count})`;
+        } else if (errorModals.length < MAX_ERROR_MODALS) {
+            try {
+                const errorModal = new Modal({
+                    type: "error",
+                    title: String(error),
+                    message,
+                });
+                const entry = { modal: errorModal, count: 1, message };
+                openByKey.set(key, entry);
+                errorModals.push(errorModal);
+                errorModal.onclose = () => {
+                    const index = errorModals.indexOf(errorModal);
+                    if (index !== -1) errorModals.splice(index, 1);
+                    if (openByKey.get(key) === entry) openByKey.delete(key);
+                };
+            } catch (err) {
+                // Modal construction failing inside onerror must
+                // not re-enter onerror and loop; the log below
+                // still records the original error.
+                console.error(err);
+            }
+        }
+        // Over the cap: log only, no modal. The open modals'
+        // PANIC/RELOAD path stays reachable instead of being
+        // buried under a stack of error popups.
         window.edex.log.log("error", `${error}: ${msg}`);
         window.edex.log.log("debug", `at ${path} ${line}:${col}`);
-    };
+    });
 }
 
 // document.fonts.ready resolves when pending font loads finish, immediately if none — covers
@@ -254,8 +284,7 @@ publish("toggleFullScreen", async (): Promise<void> => {
 // two modals with duplicate accordion ids (detach is refcounted,
 // but the duplicate DOM ids break the toggle wiring below).
 let shortcutsHelpOpen = false;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.openShortcutsHelp = (): void => {
+publish("openShortcutsHelp", (): void => {
     if (shortcutsHelpOpen || document.getElementById("settingsEditor")) return;
 
     const shortcutsDefinition: Record<string, string> = {
@@ -354,7 +383,7 @@ window.openShortcutsHelp = (): void => {
                 shortcutsHelpOpen = false;
                 releaseExclusiveModal(claim);
                 window.keyboard.attach();
-                (window.term[window.currentTerm] as TerminalClientHandle).term.focus();
+                currentTerm()?.term.focus();
             }
         );
     } catch (err) {
@@ -375,7 +404,7 @@ window.openShortcutsHelp = (): void => {
     wrap2.addEventListener("toggle", () => {
         wrap1.open = !wrap2.open;
     });
-};
+});
 
 // Claim token for the finder below: the mount closure releases it
 // on close, the opener releases it when nothing mounted; owner
@@ -432,8 +461,12 @@ publish(
 // supplies the list and receives trigger events — see #361 for the
 // blur/unregister, focus/re-register lifecycle).
 let _shortcutRegisterErrorLogged = false;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.registerKeyboardShortcuts = async (): Promise<string[]> => {
+publish("registerKeyboardShortcuts", async (): Promise<string[]> => {
+    // Focus can fire before boot() publishes shortcuts;
+    // registering undefined failed and latched the error log,
+    // silencing a real later failure. boot() registers once
+    // published, and later focus events re-register.
+    if (!Array.isArray(window.shortcuts)) return [];
     // Registration failure must never block boot/reveal or spam on
     // every focus event: log once, keep the UI usable without
     // global shortcuts.
@@ -450,7 +483,7 @@ window.registerKeyboardShortcuts = async (): Promise<string[]> => {
         }
         return [];
     }
-};
+});
 
 // Trigger dispatch lives in appShortcut.ts (ready guards and
 // the shell-trigger intro window are unit-tested there).
@@ -473,7 +506,7 @@ document.addEventListener("keydown", (e) => {
     if (e.code.startsWith("Alt") && e.ctrlKey && e.shiftKey) {
         e.preventDefault();
     }
-    if (e.key === "F11" && !window.settings.allowWindowed) {
+    if (e.key === "F11" && !window.settings?.allowWindowed) {
         e.preventDefault();
     }
     if (e.code === "KeyD" && e.ctrlKey) {
@@ -512,7 +545,10 @@ publish("onresize", () => {
 
 publish("resizeTimeout", null);
 window.edex.window.onResize(() => {
-    if (window.settings.keepGeometry === false) return;
+    // Resize can fire before boot() publishes settings;
+    // enforcing geometry before keepGeometry is known could
+    // fight a keepGeometry:false window.
+    if (!window.settings || window.settings.keepGeometry === false) return;
     clearTimeout(window.resizeTimeout ?? undefined);
     publish(
         "resizeTimeout",

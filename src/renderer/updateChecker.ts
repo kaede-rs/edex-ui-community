@@ -2,6 +2,11 @@ import { Modal } from "./components/modalApi.js";
 
 export class UpdateChecker {
     constructor() {
+        // Opt-out gate: settings.updateCheck === false means
+        // no update request at all. Read defensively (the
+        // setting may be absent on older settings files;
+        // anything but explicit false keeps the check).
+        if ((window.settings as { updateCheck?: unknown } | undefined)?.updateCheck === false) return;
         // Main owns the GitHub check (edex.update) and returns
         // {status, tag, url} (or {status: "failed"}).
         this._check().catch((e: unknown) => this._fail(e));

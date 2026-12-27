@@ -1,5 +1,6 @@
 import { flushSync, mount, unmount } from "svelte";
 import ModalComponent, { type ModalButton, type ModalHandle, type ModalOptions } from "./Modal.svelte";
+import { publish } from "../windowGlobals.js";
 
 export type { ModalButton, ModalHandle, ModalOptions };
 
@@ -87,6 +88,5 @@ export class Modal {
 
 // Toplist resolves Modal off window (w.Modal).
 if (typeof window !== "undefined") {
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.Modal = Modal;
+    publish("Modal", Modal);
 }

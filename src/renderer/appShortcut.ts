@@ -2,6 +2,7 @@
 // the boot sequence; boot.ts injects the FuzzyFinder mount.
 import type { FuzzyFinderHandle } from "./components/componentTypes.js";
 import type { TerminalClientHandle } from "./components/TerminalClient.svelte";
+import { publish } from "./windowGlobals.js";
 
 // Window publications typed from context.ts's single declaration (no drifting copy); Partial because ready-guard pieces may be missing during the intro.
 type ShortcutWindow = Partial<
@@ -33,8 +34,7 @@ export function createOpenFuzzyFinder<C>(deps: {
         if (opening || window.activeFuzzyFinder) return;
         opening = true;
         const handle = {} as FuzzyFinderHandle;
-        // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-        window.activeFuzzyFinder = handle;
+        publish("activeFuzzyFinder", handle);
         try {
             deps.mount(await deps.load(), handle);
             // Blocked mount (settings editor opened during the load):

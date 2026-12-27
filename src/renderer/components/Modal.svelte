@@ -1,10 +1,10 @@
 <script module lang="ts">
     import type { ModalButton, ModalHandle, ModalOptions } from "./componentTypes.js";
+    import { publish } from "../windowGlobals.js";
 
     // ??= so an existing registry is not wiped on re-load.
     if (typeof window !== "undefined") {
-        // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-        window.modals ??= {};
+        publish("modals", window.modals ?? {});
     }
 
     export type { ModalButton, ModalHandle, ModalOptions };
@@ -102,6 +102,20 @@
     }
 
     let closed = false;
+    // Element focused before this modal opened (captured in
+    // setup, before initial focus moves inside); restored on
+    // close so keyboard users land back where they were.
+    let previouslyFocused: HTMLElement | null = null;
+
+    const FOCUSABLE =
+        "a[href], button:not([disabled]), input:not([disabled]):not([type='hidden']), " +
+        "select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex='-1'])";
+
+    function focusableControls(): HTMLElement[] {
+        return [...(modalElement()?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? [])].filter(
+            (el) => !el.hidden && !el.closest("[hidden]")
+        );
+    }
 
     function close(): void {
         // Idempotent: a second close (double click, teardown
@@ -120,6 +134,15 @@
             delete w.modals[id];
             if (onRemoved) onRemoved();
         }, 100);
+
+        // Restore focus before onclose: callers that explicitly
+        // refocus the terminal (Settings/FuzzyFinder/editor)
+        // still win; callers that do not (Toplist, error/info)
+        // return focus to wherever it was before opening.
+        if (previouslyFocused?.isConnected && !modalElement()?.contains(previouslyFocused)) {
+            previouslyFocused.focus();
+        }
+        previouslyFocused = null;
 
         // Read off the handle, not the captured prop: callers may
         // assign/replace onclose after construction (e.g. to unmount
@@ -200,9 +223,39 @@
             if (e.key === "Escape") {
                 e.preventDefault();
                 close();
+                return;
+            }
+            // Tab cycles inside the modal, but only while focus
+            // is already inside (this listener): Toplist's modal
+            // deliberately returns focus to the terminal after
+            // opening, and Tab there must keep reaching xterm.
+            if (e.key !== "Tab") return;
+            const controls = focusableControls();
+            if (controls.length === 0) return;
+            const first = controls[0] as HTMLElement;
+            const last = controls[controls.length - 1] as HTMLElement;
+            const active = document.activeElement;
+            if (e.shiftKey && (active === first || !controls.includes(active as HTMLElement))) {
+                e.preventDefault();
+                last.focus();
+            } else if (!e.shiftKey && (active === last || !controls.includes(active as HTMLElement))) {
+                e.preventDefault();
+                first.focus();
             }
         });
         focus();
+        // Initial keyboard focus: first control in DOM order
+        // (FuzzyFinder input / editor textarea precede their
+        // buttons; plain modals land on their first button).
+        // Non-blocking modals (Toplist) opt out with
+        // focus:false and keep the terminal focused instead.
+        if (options.focus !== false) {
+            previouslyFocused =
+                document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+                    ? document.activeElement
+                    : null;
+            focusableControls()[0]?.focus();
+        }
 
         // One delegated click listener for the buttons (real
         // functions, no onclick code strings). Async actions are

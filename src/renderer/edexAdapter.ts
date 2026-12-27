@@ -3,6 +3,7 @@
 // validates payloads).
 import { Electroview } from "electrobun/view";
 import type { AppRPC, EdexBridgeContract } from "../shared/rpcSchema.js";
+import { publish } from "./windowGlobals.js";
 
 type Handler = (...args: never[]) => void;
 
@@ -18,7 +19,16 @@ const rpc = Electroview.defineRPC<AppRPC>({
             edexPush: ({ channel, args }) => {
                 const handlers = subscribers.get(channel);
                 if (!handlers) return;
-                for (const handler of [...handlers]) (handler as (...args: unknown[]) => void)(...args);
+                // One throwing subscriber must not starve the
+                // rest of the channel (or surface as an
+                // unhandled rejection in the push handler).
+                for (const handler of [...handlers]) {
+                    try {
+                        (handler as (...args: unknown[]) => void)(...args);
+                    } catch (err) {
+                        console.warn(`edexPush handler for ${channel} failed`, err);
+                    }
+                }
             },
         },
     },
@@ -30,8 +40,22 @@ function invoke<T>(namespace: string, method: string, ...args: unknown[]): Promi
     return rpc.request.edexInvoke({ ns: namespace, method, args }) as Promise<T>;
 }
 
+// Fire-and-forget sends must not become unhandled rejections
+// when the bridge is down; log once per method so a dead
+// bridge does not spam per terminal keystroke.
+const sendFailuresLogged = new Set<string>();
 function send(namespace: string, method: string, ...args: unknown[]): void {
-    void rpc.send.edexSend({ ns: namespace, method, args });
+    const onFailure = (err: unknown): void => {
+        const key = `${namespace}.${method}`;
+        if (sendFailuresLogged.has(key)) return;
+        sendFailuresLogged.add(key);
+        console.warn(`edex send ${key} failed`, err);
+    };
+    try {
+        void Promise.resolve(rpc.send.edexSend({ ns: namespace, method, args })).catch(onFailure);
+    } catch (err) {
+        onFailure(err);
+    }
 }
 
 function subscribe(channel: string, handler: Handler): () => void {
@@ -175,8 +199,7 @@ export const edex: EdexBridgeContract = {
 export type EdexAdapter = typeof edex;
 
 function installEdexAdapter(): EdexAdapter {
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.edex = edex;
+    publish("edex", edex);
     return edex;
 }
 

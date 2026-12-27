@@ -15,6 +15,10 @@ import type { filesystem } from "./components/filesystemState.js";
 import type { KeyboardApi } from "./components/keyboardState.js";
 import type { TerminalClientHandle } from "./components/TerminalClient.svelte";
 import type { FuzzyFinderHandle } from "./components/FuzzyFinder.svelte";
+import { purifyCSS, safeCssColor, safeFontName, safeRgbComponent, type SafeCssColor } from "./cssPurify.js";
+import { publish } from "./windowGlobals.js";
+
+export { currentTerm, publish } from "./windowGlobals.js";
 
 export type { EdexAppInfo, EdexPaths, RendererSettings, RendererShortcut, Theme, ThemeInput };
 
@@ -32,13 +36,8 @@ export interface EdexState {
 // functions (mount's return). netstat/globe replace their entry
 // with a live-getter object on mount.
 export interface Mods {
-    // Stored mount handles, never called through mods (panels poll themselves).
-    clock: object;
-    sysinfo: object;
-    hardwareInspector: object;
-    cpuinfo: object;
-    ramwatcher: object;
-    toplist: object;
+    // Only panels other code reaches through mods; the rest
+    // poll themselves and keep no stored handle.
     netstat: {
         offline: boolean;
         iface: string | null;
@@ -72,12 +71,6 @@ export type AudioManagerSounds = Record<
     | "error",
     { play: () => void }
 >;
-
-type SafeCssColor = {
-    (value: unknown, fallback: string): string;
-    (value: unknown, fallback: undefined): string | undefined;
-    (value: unknown, fallback: string | undefined): string | undefined;
-};
 
 // Window publications owned by shell modules (producer side); globals.d.ts declares only what
 // no single module owns (si proxy, modal registry, UMD constructors, passwordMode).
@@ -127,24 +120,16 @@ declare global {
     }
 }
 
-// The one site that writes pre-existing window globals; new
-// shared state belongs on window.edexState, not publish().
-export function publish<K extends keyof Window>(key: K, value: Window[K]): void {
-    Object.assign(window, { [key]: value });
-}
-
 // Single home for shared renderer state: settings/theme/mods mirrored at assignment;
 // skipAnimation is the intro-skip flag.
 publish("edexState", window.edexState || { skipAnimation: false });
 
 // Disable eval(). No Node `global` in the sandboxed renderer:
 // assigning it threw at load and killed this file before boot().
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.eval = function () {
+publish("eval", function () {
     throw new Error("eval() is disabled for security reasons.");
-};
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window._escapeHtml = (text: unknown): string => {
+});
+publish("_escapeHtml", (text: unknown): string => {
     const map: Record<string, string> = {
         "&": "&amp;",
         "<": "&lt;",
@@ -155,62 +140,11 @@ window._escapeHtml = (text: unknown): string => {
     return String(text).replace(/[&<>"']/g, (m) => {
         return map[m] as string;
     });
-};
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window._purifyCSS = (str: unknown): string => {
-    if (typeof str === "undefined") return "";
-    if (typeof str !== "string") {
-        str = (str as { toString: () => string }).toString();
-    }
-    // Theme CSS must not break out of <style> or pull remote resources. Repeat until stable: one
-    // pass can re-form a removed token from its halves ("<st<styleyle" -> "<style"). No "<"
-    // survives: CSS has no "<" outside strings, and without it no </style> breakout re-forms.
-    // Keywords match through CSS escapes (u\72l(, @\69mport, \75 rl() are the same tokens to
-    // the CSS parser): each letter may be literal, backslash-escaped, or a hex escape with its
-    // optional whitespace terminator.
-    const keyword = (word: string): string =>
-        [...word]
-            .map((ch) => {
-                const hex = ch.codePointAt(0)!.toString(16);
-                return `(?:${ch}|\\\\${ch}|\\\\0{0,4}${hex}(?:\\r\\n|[ \\t\\n\\r\\f])?)`;
-            })
-            .join("");
-    const importRule = new RegExp(`@${keyword("import")}(?:[^;]*;|[^;{}]*$)`, "gi");
-    const urlFn = new RegExp(`${keyword("url")}\\s*\\([^)]*\\)`, "gi");
-    const imageSetFn = new RegExp(`${keyword("image-set")}\\s*\\([^)]*\\)`, "gi");
-    const expressionFn = new RegExp(`${keyword("expression")}\\s*\\([^)]*\\)`, "gi");
-    const javascriptScheme = new RegExp(`${keyword("javascript")}\\s*:`, "gi");
-    let purified = (str as string).replace(/</g, "");
-    let previous: string;
-    do {
-        previous = purified;
-        purified = purified
-            .replace(importRule, "")
-            .replace(urlFn, "")
-            .replace(imageSetFn, "")
-            .replace(expressionFn, "")
-            .replace(javascriptScheme, "");
-    } while (purified !== previous);
-    return purified;
-};
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window._safeCssColor = ((value: unknown, fallback: string | undefined): string | undefined => {
-    if (typeof value !== "string") return fallback;
-    const trimmed = value.trim();
-    if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) return trimmed;
-    if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\)$/.test(trimmed)) {
-        return trimmed;
-    }
-    if (/^[a-zA-Z]{1,32}$/.test(trimmed)) return trimmed;
-    return fallback;
-}) as SafeCssColor;
-publish("_safeFontName", (value: unknown, fallback: string): string => {
-    return typeof value === "string" && /^[A-Za-z0-9 _-]{1,64}$/.test(value) ? value : fallback;
 });
-publish("_safeRgbComponent", (value: unknown, fallback: number): number => {
-    const n = Number(value);
-    return Number.isInteger(n) && n >= 0 && n <= 255 ? n : fallback;
-});
+publish("_purifyCSS", purifyCSS);
+publish("_safeCssColor", safeCssColor);
+publish("_safeFontName", safeFontName);
+publish("_safeRgbComponent", safeRgbComponent);
 export const _delay = (ms: number): Promise<void> => {
     // Animation skip: any key/click during intro/initUI sets
     // edexState.skipAnimation; remaining animation delays then
@@ -236,13 +170,12 @@ try {
     // Paint timing is diagnostics only; never block boot on it.
 }
 
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.onerror = (msg: string | Event, path?: string, line?: number, col?: number, error?: Error) => {
+publish("onerror", (msg: string | Event, path?: string, line?: number, col?: number, error?: Error) => {
     const bootScreen = document.getElementById("boot_screen");
     if (!bootScreen) return;
     bootScreen.append(document.createTextNode(`${error} :  ${msg}`), document.createElement("br"));
     bootScreen.append(document.createTextNode(`==> at ${path}  ${line}:${col}`));
-};
+});
 
 // Null until boot() fills them from main; readers that can run
 // pre-boot (keyup handler) must narrow, the rest run after.

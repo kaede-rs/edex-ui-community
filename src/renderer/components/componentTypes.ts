@@ -10,6 +10,10 @@ export type ModalOptions = {
     messageHtml?: string;
     html?: string;
     buttons?: ModalButton[];
+    // False: no initial focus move and no focus restore on
+    // close (Toplist's modal is non-blocking; the terminal
+    // keeps focus while it is open).
+    focus?: boolean;
 };
 // Callers and window.modals hold this object.
 export type ModalHandle = {

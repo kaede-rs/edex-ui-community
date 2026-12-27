@@ -3,7 +3,10 @@
    with its neighbour (22/15, 76/45, 56/27), so in-between ratios
    (3:2, 43:18, windowed sizes) get the nearest tuned layout
    instead of falling back to the 16:9 default. The default band
-   [76/45, 56/27] contains 16:9 unchanged. */
+   [76/45, 56/27] contains 16:9 unchanged. The narrow band is
+   lower-bounded at square: at/below 1/1 the tuned layout hid
+   the filesystem outright, so square/portrait fall back to the
+   default layout (cramped, but nothing silently disappears). */
 @media (aspect-ratio > 22/15) and (aspect-ratio < 76/45) {
     /* Tuned at 16:10; also covers 3:2. */
     section#filesystem > h3.title {
@@ -93,7 +96,7 @@
     }
 }
 
-@media (aspect-ratio <= 22/15) {
+@media (aspect-ratio > 1/1) and (aspect-ratio <= 22/15) {
     /* Tuned at 5:4 / 4:3. */
     section#filesystem {
         display: none;
