@@ -1,11 +1,7 @@
-// Boot sequence: same delay tables, DOM construction order and window publications as the
-// Vanilla renderer this replaces. Shared types/helpers in context.ts, panels in panels.ts,
-// keyboard in keyboard.ts, shell+initUI in initUI.ts. Markup/CSS/cascade untouched.
 import { flushSync, mount } from "svelte";
-import { installIntroSkip, removeIntroSkip, runtime } from "./context.js";
-import { claimExclusiveModal, initPanels, loadPanelClasses, releaseExclusiveModal } from "./panels.js";
-import { initKeyboard } from "./keyboard.js";
-import { buildShell, createMainTerminal, initUI, prepareEarlyTerminal, revealTerminal } from "./initUI.js";
+import { installIntroSkip, publish, runtime } from "./context.js";
+import { claimExclusiveModal, loadPanelClasses, releaseExclusiveModal } from "./panels.js";
+import { initUI, prepareEarlyTerminal } from "./initUI.js";
 import { AudioManager } from "./audiofx.js";
 import { initSystemInformationProxy } from "./siProxy.js";
 import { displayLine } from "./components/BootLog.svelte";
@@ -13,26 +9,10 @@ import { Modal } from "./components/modalApi.js";
 import { createOpenFuzzyFinder, createUseAppShortcut, handleShortcutTrigger } from "./appShortcut.js";
 import { createFrameThrottler, sameWindowSize, windowSizeSnapshot, type WindowSize } from "../lib/resizeThrottle.js";
 import type { TerminalClientHandle } from "./components/TerminalClient.svelte";
-import type { AudioManagerSounds, EdexBridge, EdexState, Mods } from "./context.js";
+import type { AudioManagerSounds } from "./context.js";
 import type { Theme, ThemeInput } from "../shared/rpcSchema.js";
 
-export type { AudioManagerSounds, EdexBridge, EdexState, Mods };
-export type { EdexAppInfo, EdexPaths, RendererSettings, RendererShortcut, Theme, ThemeInput } from "./context.js";
-export { installIntroSkip, removeIntroSkip } from "./context.js";
-export { initPanels, loadPanelClasses, PANEL_CSS } from "./panels.js";
-export { initKeyboard } from "./keyboard.js";
-export {
-    buildShell,
-    createMainTerminal,
-    initUI,
-    prepareEarlyTerminal,
-    revealTerminal,
-    XTERM_SCRIPTS,
-} from "./initUI.js";
-// FuzzyFinder is dynamic-imported at first use (modal-only).
-
 export async function boot(): Promise<void> {
-    // Batch the independent boot IPC calls.
     const [appInfo, paths, settings, shortcuts, lastWindowState, themeOverride, kbOverride] = await Promise.all([
         window.edex.app.getAppInfo(),
         window.edex.app.getPaths(),
@@ -46,21 +26,15 @@ export async function boot(): Promise<void> {
     runtime.paths = paths;
     // Components read these as window properties; module-level lets do not create them (top-level
     // `let` never does), so publish here.
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.edexAppInfo = runtime.appInfo;
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.edexPaths = runtime.paths;
-
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.settings = settings;
+    publish("edexAppInfo", appInfo);
+    publish("edexPaths", paths);
+    publish("settings", settings);
     window.edexState.settings = settings;
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.shortcuts = shortcuts;
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.lastWindowState = lastWindowState;
+    publish("shortcuts", shortcuts);
+    publish("lastWindowState", lastWindowState);
 
-    window.settings.nointroOverride = runtime.appInfo.argv.nointro;
-    window.settings.nocursorOverride = runtime.appInfo.argv.nocursor;
+    window.settings.nointroOverride = appInfo.argv.nointro;
+    window.settings.nocursorOverride = appInfo.argv.nocursor;
 
     if (themeOverride !== null) {
         window.settings.theme = themeOverride;
@@ -81,13 +55,10 @@ export async function boot(): Promise<void> {
         window.settings.nointroOverride = true;
     }
 
-    // Register global shortcuts (main owns registration now).
     window.registerKeyboardShortcuts();
 
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.audioManager = new AudioManager() as InstanceType<typeof AudioManager> & AudioManagerSounds;
+    publish("audioManager", new AudioManager() as InstanceType<typeof AudioManager> & AudioManagerSounds);
 
-    // See #223
     window.edex.app.focus();
 
     // Pre-create the (invisible) main shell + terminal now so the
@@ -132,9 +103,6 @@ export function reportBootFailure(err: unknown): void {
         document.createTextNode("Check settings.json / theme / keyboard layout files, then reload.")
     );
 }
-// boot() is called by main.ts after App mounts the boot screen.
-
-// Load UI theme
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
 window._loadTheme = async (theme: ThemeInput): Promise<void> => {
     const existingTheming = document.querySelector("style.theming");
@@ -183,8 +151,7 @@ window._loadTheme = async (theme: ThemeInput): Promise<void> => {
     cssvars.font_main_light = fontMainLight;
     terminal.fontFamily = fontMono;
 
-    // Load fonts (file:// URLs from the fonts dir; backslashes become
-    // forward slashes exactly as the old path.join(...).replace() did).
+    // Font file:// URLs: backslashes become forward slashes.
     const fontUrl = (name: string): string =>
         `${window.edexPaths.fontsDir}/${name.toLowerCase().replace(/ /g, "_")}.woff2`.replace(/\\/g, "/");
     const mainFont = new FontFace(fontMain, `url("${fontUrl(fontMain)}")`);
@@ -230,8 +197,7 @@ window._loadTheme = async (theme: ThemeInput): Promise<void> => {
     `;
     document.head.appendChild(style);
 
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.theme = theme as Theme;
+    publish("theme", theme as Theme);
     window.edexState.theme = theme as Theme;
     window.theme.r = r;
     window.theme.g = g;
@@ -240,17 +206,14 @@ window._loadTheme = async (theme: ThemeInput): Promise<void> => {
     // xterm palette computed in main (`color` ESM-only), cached for synchronous terminal construction.
     // On failure (non-numeric r/g/b) leave undefined; terminal falls back to unfiltered base colors.
     try {
-        // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-        window.termColors = await window.edex.terminal.computeColors(terminal.colorFilter, `rgb(${r}, ${g}, ${b})`);
+        publish("termColors", await window.edex.terminal.computeColors(terminal.colorFilter, `rgb(${r}, ${g}, ${b})`));
     } catch {
-        // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-        window.termColors = undefined;
+        publish("termColors", undefined);
     }
 };
 
 export function initGraphicalErrorHandling(): void {
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.edexErrorsModals = [];
+    publish("edexErrorsModals", []);
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.onerror = (msg: string | Event, path?: string, line?: number, col?: number, error?: Error) => {
         const errorModal = new Modal({
@@ -274,23 +237,19 @@ export function waitForFonts(): Promise<FontFaceSet> {
     return document.fonts.ready;
 }
 
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.themeChanger = async (theme: string): Promise<void> => {
+publish("themeChanger", async (theme: string): Promise<void> => {
     await window.edex.settings.setThemeOverride(theme);
     setTimeout(() => {
         window.location.reload();
     }, 100);
-};
+});
 
-// Settings editor
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.toggleFullScreen = async (): Promise<void> => {
+publish("toggleFullScreen", async (): Promise<void> => {
     const useFullscreen = await window.edex.window.toggleFullscreen();
 
     window.lastWindowState["useFullscreen"] = useFullscreen;
-};
+});
 
-// Display available keyboard shortcuts and custom shortcuts helper.
 // Synchronous guard like settings: a double-press must not stack
 // two modals with duplicate accordion ids (detach is refcounted,
 // but the duplicate DOM ids break the toggle wiring below).
@@ -354,7 +313,7 @@ window.openShortcutsHelp = (): void => {
         new Modal(
             {
                 type: "custom",
-                titleHtml: `Available Keyboard Shortcuts <i>(v${window._escapeHtml(runtime.appInfo.version)})</i>`,
+                titleHtml: `Available Keyboard Shortcuts <i>(v${window._escapeHtml(runtime.appInfo?.version ?? "")})</i>`,
                 html: `<h5>Using either the on-screen or a physical keyboard, you can use the following shortcuts:</h5>
                 <details open id="shortcutsHelpAccordeon1">
                     <summary>Emulator shortcuts</summary>
@@ -462,10 +421,12 @@ const openFuzzyFinderExclusive = async (): Promise<void> => {
     // already-claimed finder that mounted nothing new: free the claim.
     if (!document.getElementById("fuzzyFinder")) releaseExclusiveModal(claim);
 };
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.useAppShortcut = createUseAppShortcut({
-    openFuzzyFinder: openFuzzyFinderExclusive,
-});
+publish(
+    "useAppShortcut",
+    createUseAppShortcut({
+        openFuzzyFinder: openFuzzyFinderExclusive,
+    })
+);
 
 // Global keyboard shortcuts (main owns registration; the renderer only
 // supplies the list and receives trigger events — see #361 for the
@@ -497,7 +458,6 @@ window.edex.shortcuts.onTrigger((shortcut) => {
     handleShortcutTrigger(shortcut, (action) => window.useAppShortcut(action));
 });
 
-// See #361
 window.addEventListener("focus", () => {
     window.registerKeyboardShortcuts();
 });
@@ -506,7 +466,6 @@ window.addEventListener("blur", () => {
     window.edex.shortcuts.unregisterAll();
 });
 
-// Prevent showing menu, exiting fullscreen or app with keyboard shortcuts
 document.addEventListener("keydown", (e) => {
     if (e.key === "Alt") {
         e.preventDefault();
@@ -525,9 +484,8 @@ document.addEventListener("keydown", (e) => {
     }
 });
 
-// Fix #265
 window.addEventListener("keyup", (e) => {
-    if (runtime.appInfo.platform === "win32" && e.key === "F4" && e.altKey === true) {
+    if (runtime.appInfo?.platform === "win32" && e.key === "F4" && e.altKey === true) {
         window.edex.app.quit();
     }
 });
@@ -545,72 +503,47 @@ const resizeFitThrottler = createFrameThrottler(() => {
         }
     }
 });
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.onresize = () => {
+publish("onresize", () => {
     const size = windowSizeSnapshot(window);
     if (sameWindowSize(size, lastResizeSize)) return;
     lastResizeSize = size;
     resizeFitThrottler.request();
-};
+});
 
-// See #413
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.resizeTimeout = null;
+publish("resizeTimeout", null);
 window.edex.window.onResize(() => {
     if (window.settings.keepGeometry === false) return;
     clearTimeout(window.resizeTimeout ?? undefined);
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.resizeTimeout = setTimeout(async () => {
-        if (await window.edex.window.isFullscreen()) return false;
-        if (await window.edex.window.isMaximized()) {
-            await window.edex.window.unmaximize();
-            // Geometry enforcement, not a user toggle: don't persist fullscreen state.
-            await window.edex.window.setFullscreen(true, false);
-            return false;
-        }
+    publish(
+        "resizeTimeout",
+        setTimeout(async () => {
+            if (await window.edex.window.isFullscreen()) return false;
+            if (await window.edex.window.isMaximized()) {
+                await window.edex.window.unmaximize();
+                // Geometry enforcement, not a user toggle: don't persist fullscreen state.
+                await window.edex.window.setFullscreen(true, false);
+                return false;
+            }
 
-        const size = await window.edex.window.getSize();
+            const size = await window.edex.window.getSize();
 
-        if (size[0] >= size[1]) {
-            await window.edex.window.setSize(size[0], parseInt(String((size[0] * 9) / 16)));
-        } else {
-            await window.edex.window.setSize(size[1], parseInt(String((size[1] * 9) / 16)));
-        }
-    }, 100);
+            if (size[0] >= size[1]) {
+                await window.edex.window.setSize(size[0], parseInt(String((size[0] * 9) / 16)));
+            } else {
+                await window.edex.window.setSize(size[1], parseInt(String((size[1] * 9) / 16)));
+            }
+        }, 100)
+    );
 });
 
 window.edex.window.onLeaveFullscreen(() => {
     window.edex.window.setSize(960, 540);
 });
 
-// Classic-script compat: BootLog's timed sequence calls initUI/reportBootFailure/
-// initGraphicalErrorHandling/waitForFonts as bare globals. Publish explicitly; module eval
-// reaches here synchronously before boot()'s first await, so none can be observed missing.
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.installIntroSkip = installIntroSkip;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.removeIntroSkip = removeIntroSkip;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.boot = boot;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.reportBootFailure = reportBootFailure;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.initGraphicalErrorHandling = initGraphicalErrorHandling;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.waitForFonts = waitForFonts;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.loadPanelClasses = loadPanelClasses;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.prepareEarlyTerminal = prepareEarlyTerminal;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.createMainTerminal = createMainTerminal;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.buildShell = buildShell;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.initKeyboard = initKeyboard;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.initPanels = initPanels;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.revealTerminal = revealTerminal;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.initUI = initUI;
+// BootLog's timed sequence resolves these off window; module eval
+// reaches here synchronously before boot()'s first await, so none
+// can be observed missing.
+publish("reportBootFailure", reportBootFailure);
+publish("initGraphicalErrorHandling", initGraphicalErrorHandling);
+publish("waitForFonts", waitForFonts);
+publish("initUI", initUI);

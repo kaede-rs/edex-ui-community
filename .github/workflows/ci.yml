@@ -149,9 +149,7 @@ jobs:
                   cache-mode: save
             - name: Install Linux build dependencies
               if: runner.os == 'Linux'
-              run: |
-                  sudo apt-get update
-                  sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+              run: . .github/scripts/ci-helpers.sh && install_linux_deps
             - if: matrix.unit-tests
               run: bun test tests/unit
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
@@ -191,6 +189,7 @@ jobs:
             - name: Verify installer artifact and write SHA256SUMS
               shell: bash
               run: |
+                  . .github/scripts/ci-helpers.sh
                   ls -la artifacts/
                   shopt -s nullglob
                   installers=( ${{ matrix.installer }} )
@@ -227,36 +226,13 @@ jobs:
                           || tar -xzf "${installers[0]}" -C "$arch_tmp"
                       arch_target="$(find "$arch_tmp" -maxdepth 3 -name installer -type f | head -n 1)"
                   elif [ "$RUNNER_OS" = "Windows" ]; then
-                      # Git Bash on the windows-2025 runner has no
-                      # unzip (verified in CI 2026-12-20: the smoke
-                      # leg died on it), and its tar is GNU tar,
-                      # which cannot read zip. PowerShell's
-                      # Expand-Archive is stock on the runner;
-                      # paths go through env vars so no quoting
-                      # of the file names is involved.
-                      if command -v powershell.exe > /dev/null 2>&1 && command -v cygpath > /dev/null 2>&1; then
-                          EDEX_ZIP="$(cygpath -w "${installers[0]}")" EDEX_DEST="$(cygpath -w "$arch_tmp")" \
-                              powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:EDEX_ZIP -DestinationPath $env:EDEX_DEST -Force'
-                          find "$arch_tmp" -iname '*.exe' -type f
-                          # Prefer the Setup exe by name: the first
-                          # .exe could be the bundled bun.exe (same
-                          # arch, so the check would pass vacuously)
-                          # or a helper. A fallback pick is logged
-                          # with its real name, never silent.
-                          arch_target="$(find "$arch_tmp" -iname '*setup*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
-                          if [ -z "$arch_target" ]; then
-                              arch_target="$(find "$arch_tmp" -iname '*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
-                              if [ -n "$arch_target" ]; then
-                                  echo "::warning::no *Setup*.exe in ${installers[0]}; arch-checking fallback exe $arch_target (zip contents are inferred; exe list above)"
-                              fi
-                          fi
-                      else
-                          echo "::error::powershell.exe/cygpath not found on this runner; installer arch cannot be verified (fail-closed)"
+                      if ! expand_archive_zip "${installers[0]}" "$arch_tmp" "::error::powershell.exe/cygpath not found on this runner; installer arch cannot be verified (fail-closed)"; then
                           echo "runner diagnostics: RUNNER_OS=$RUNNER_OS RUNNER_ARCH=${RUNNER_ARCH:-<unset>} uname=$(uname -a 2>/dev/null || echo unknown)"
-                          echo "PATH=$PATH"
-                          command -v powershell.exe cygpath tar file sha256sum || true
                           exit 1
                       fi
+                      find "$arch_tmp" -iname '*.exe' -type f
+                      find_setup_exe "$arch_tmp" "no *Setup*.exe in ${installers[0]}; arch-checking fallback exe " " (zip contents are inferred; exe list above)"
+                      arch_target="$FOUND_CANDIDATE"
                   elif [ "$RUNNER_OS" = "macOS" ]; then
                       mkdir -p "$arch_tmp/mnt"
                       if hdiutil attach -nobrowse -readonly -mountpoint "$arch_tmp/mnt" "${installers[0]}" > "$arch_tmp/hdiutil.log" 2>&1; then
@@ -264,23 +240,8 @@ jobs:
                           app="$(find "$arch_tmp/mnt" -maxdepth 2 -name '*.app' -type d | head -n 1)"
                           if [ -n "$app" ]; then
                               find "$app/Contents/MacOS" -type f
-                              # Prefer the app-named/eDEX/launcher
-                              # binary: the first file could be a
-                              # helper or the bundled bun (same
-                              # arch, vacuous pass). Fallback is
-                              # logged with its real name.
-                              arch_target="$(find "$app/Contents/MacOS" -type f \( -name "$(basename "$app" .app)" -o -iname '*edex*' -o -iname 'launcher' \) ! -iname '*helper*' ! -iname 'bun' | head -n 1)"
-                              if [ -z "$arch_target" ]; then
-                                  arch_target="$(find "$app/Contents/MacOS" -type f ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
-                                      if [ -x "$candidate" ]; then
-                                          printf '%s' "$candidate"
-                                          break
-                                      fi
-                                  done)"
-                                  if [ -n "$arch_target" ]; then
-                                      echo "::warning::no app-named/eDEX/launcher binary in $app/Contents/MacOS; arch-checking fallback $arch_target (dmg contents are inferred; file list above)"
-                                  fi
-                              fi
+                              find_app_binary "$app/Contents/MacOS" "$(basename "$app" .app)" "no app-named/eDEX/launcher binary in $app/Contents/MacOS; arch-checking fallback " " (dmg contents are inferred; file list above)" "" any
+                              arch_target="$FOUND_CANDIDATE"
                           fi
                       else
                           cat "$arch_tmp/hdiutil.log"
@@ -332,12 +293,12 @@ jobs:
                   fi
                   rm -rf "$arch_tmp"
                   # Update payload (tar.zst) ships with the
-                  # installer; warn rather than fail if a leg's
-                  # Electrobun emits none (only linux-x64's name
-                  # is verified from a real build).
+                  # installer; exactly one, like the installer
+                  # and update.json above.
                   payloads=( artifacts/stable-*.tar.zst )
                   if [ "${#payloads[@]}" -ne 1 ]; then
-                      echo "::warning::expected 1 update payload artifacts/stable-*.tar.zst, found ${#payloads[@]}: ${payloads[*]:-<none>}"
+                      echo "::error::expected exactly 1 update payload matching artifacts/stable-*.tar.zst, found ${#payloads[@]}: ${payloads[*]:-<none>}"
+                      exit 1
                   fi
                   # SHA256SUMS via the same tool local builds use.
                   bun tools/checksum-artifacts.js
@@ -395,9 +356,7 @@ jobs:
             - uses: ./.github/actions/setup-project
             - name: Install Xvfb + Linux runtime libraries
               if: runner.os == 'Linux'
-              run: |
-                  sudo apt-get update
-                  sudo apt-get install -y xvfb imagemagick libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+              run: . .github/scripts/ci-helpers.sh && install_linux_deps xvfb imagemagick
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
               with:
@@ -419,6 +378,7 @@ jobs:
               timeout-minutes: 10
               shell: bash
               run: |
+                  . .github/scripts/ci-helpers.sh
                   : > launch.log
                   find build-output -maxdepth 4 >> launch.log 2>&1 || true
                   LAUNCHER="$(find build-output -type f \( -name launcher -o -name launcher.exe \) | head -n 1)"
@@ -428,37 +388,27 @@ jobs:
                   # every fallback pick is logged with its real
                   # name so a green leg shows what actually ran.
                   if [ -z "$LAUNCHER" ]; then
-                      LAUNCHER="$(find build-output -type f -path '*.app/Contents/MacOS/*' \( -iname '*edex*' -o -iname 'launcher*' \) ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
-                          if [ -x "$candidate" ]; then
-                              printf '%s' "$candidate"
-                              break
-                          fi
-                      done)"
+                      LAUNCHER="$(first_executable build-output -type f -path '*.app/Contents/MacOS/*' \( -iname '*edex*' -o -iname 'launcher*' \) ! -iname '*helper*' ! -iname 'bun')"
                       if [ -n "$LAUNCHER" ]; then
-                          echo "::warning::launcher fallback (.app Contents/MacOS, app-named/eDEX): $LAUNCHER" | tee -a launch.log
+                          warn_fallback "launcher fallback (.app Contents/MacOS, app-named/eDEX): " "$LAUNCHER" "" launch.log
                       fi
                   fi
                   if [ -z "$LAUNCHER" ]; then
-                      LAUNCHER="$(find build-output -type f -path '*.app/Contents/MacOS/*' ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
-                          if [ -x "$candidate" ]; then
-                              printf '%s' "$candidate"
-                              break
-                          fi
-                      done)"
+                      LAUNCHER="$(first_executable build-output -type f -path '*.app/Contents/MacOS/*' ! -iname '*helper*' ! -iname 'bun')"
                       if [ -n "$LAUNCHER" ]; then
-                          echo "::warning::launcher fallback (first non-helper/non-bun executable in .app Contents/MacOS): $LAUNCHER" | tee -a launch.log
+                          warn_fallback "launcher fallback (first non-helper/non-bun executable in .app Contents/MacOS): " "$LAUNCHER" "" launch.log
                       fi
                   fi
                   if [ -z "$LAUNCHER" ]; then
                       LAUNCHER="$(find build-output -type f -path '*/bin/*.exe' \( -iname '*edex*.exe' -o -iname '*launcher*.exe' \) ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
                       if [ -n "$LAUNCHER" ]; then
-                          echo "::warning::launcher fallback (bin/ eDEX/launcher exe): $LAUNCHER" | tee -a launch.log
+                          warn_fallback "launcher fallback (bin/ eDEX/launcher exe): " "$LAUNCHER" "" launch.log
                       fi
                   fi
                   if [ -z "$LAUNCHER" ]; then
                       LAUNCHER="$(find build-output -type f -path '*/bin/*.exe' ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
                       if [ -n "$LAUNCHER" ]; then
-                          echo "::warning::launcher fallback (first non-bun/non-helper exe under bin/): $LAUNCHER" | tee -a launch.log
+                          warn_fallback "launcher fallback (first non-bun/non-helper exe under bin/): " "$LAUNCHER" "" launch.log
                       fi
                   fi
                   if [ -z "$LAUNCHER" ]; then
@@ -490,6 +440,7 @@ jobs:
               timeout-minutes: 15
               shell: bash
               run: |
+                  . .github/scripts/ci-helpers.sh
                   : > launch-stable.log
                   ls -la artifacts/ >> launch-stable.log 2>&1 || true
                   shopt -s nullglob
@@ -514,31 +465,13 @@ jobs:
                       target="$(find "$work" -maxdepth 2 -name installer -type f | head -n 1)"
                       [ -n "$target" ] && chmod +x "$target" || true
                   elif [ "$RUNNER_OS" = "Windows" ]; then
-                      # No unzip in Git Bash on windows-2025
-                      # (CI 2026-12-20) and its GNU tar cannot
-                      # read zip; Expand-Archive is stock.
-                      # Paths via env vars, no name quoting.
-                      if ! command -v powershell.exe > /dev/null 2>&1 || ! command -v cygpath > /dev/null 2>&1; then
-                          echo "::error::powershell.exe/cygpath not found on this runner; cannot extract ${installers[0]}"
-                          echo "PATH=$PATH"
-                          command -v powershell.exe cygpath tar || true
+                      if ! expand_archive_zip "${installers[0]}" "$work" "::error::powershell.exe/cygpath not found on this runner; cannot extract ${installers[0]}"; then
                           cat launch-stable.log
                           exit 1
                       fi
-                      EDEX_ZIP="$(cygpath -w "${installers[0]}")" EDEX_DEST="$(cygpath -w "$work")" \
-                          powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:EDEX_ZIP -DestinationPath $env:EDEX_DEST -Force'
                       find "$work" -maxdepth 3 >> launch-stable.log 2>&1 || true
-                      # Setup by name first; the fallback never
-                      # picks the bundled bun.exe or a helper
-                      # (running those is not an install), and
-                      # is logged with its real name.
-                      target="$(find "$work" -iname '*setup*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
-                      if [ -z "$target" ]; then
-                          target="$(find "$work" -iname '*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
-                          if [ -n "$target" ]; then
-                              echo "::warning::no *Setup*.exe in ${installers[0]}; running fallback exe $target (zip contents are inferred; tree in log)" | tee -a launch-stable.log
-                          fi
-                      fi
+                      find_setup_exe "$work" "no *Setup*.exe in ${installers[0]}; running fallback exe " " (zip contents are inferred; tree in log)" launch-stable.log
+                      target="$FOUND_CANDIDATE"
                   elif [ "$RUNNER_OS" = "macOS" ]; then
                       mkdir -p "$work/mnt"
                       if ! hdiutil attach -nobrowse -readonly -mountpoint "$work/mnt" "${installers[0]}" >> launch-stable.log 2>&1; then
@@ -568,26 +501,8 @@ jobs:
                               xattr -lr "$copied_app" 2>&1 | head -n 50 || true
                               ls -la "$copied_app/Contents/MacOS" 2>&1 || true
                           } >> launch-stable.log 2>&1
-                          # App-named/eDEX/launcher first, never a
-                          # helper or the bundled bun; fallback
-                          # logged with its real name.
-                          target="$(find "$copied_app/Contents/MacOS" -type f \( -name "$(basename "$app" .app)" -o -iname '*edex*' -o -iname 'launcher' \) ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
-                              if [ -x "$candidate" ]; then
-                                  printf '%s' "$candidate"
-                                  break
-                              fi
-                          done)"
-                          if [ -z "$target" ]; then
-                              target="$(find "$copied_app/Contents/MacOS" -type f ! -iname '*helper*' ! -iname 'bun' -print0 | while IFS= read -r -d '' candidate; do
-                                  if [ -x "$candidate" ]; then
-                                      printf '%s' "$candidate"
-                                      break
-                                  fi
-                              done)"
-                              if [ -n "$target" ]; then
-                                  echo "::warning::no app-named/eDEX/launcher binary in $copied_app/Contents/MacOS; launching fallback $target (dmg contents are inferred; tree in log)" | tee -a launch-stable.log
-                              fi
-                          fi
+                          find_app_binary "$copied_app/Contents/MacOS" "$(basename "$app" .app)" "no app-named/eDEX/launcher binary in $copied_app/Contents/MacOS; launching fallback " " (dmg contents are inferred; tree in log)" launch-stable.log
+                          target="$FOUND_CANDIDATE"
                       fi
                       hdiutil detach "$work/mnt" || true
                   fi

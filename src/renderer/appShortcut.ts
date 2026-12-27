@@ -1,6 +1,5 @@
-// App-shortcut dispatch, split from boot.ts so ready guards are unit-testable without
-// the boot sequence; boot.ts publishes createUseAppShortcut as window.useAppShortcut
-// and injects the FuzzyFinder mount (panel CSS + dynamic chunk stay there).
+// Split from boot.ts so ready guards are unit-testable without
+// the boot sequence; boot.ts injects the FuzzyFinder mount.
 import type { FuzzyFinderHandle } from "./components/componentTypes.js";
 import type { TerminalClientHandle } from "./components/TerminalClient.svelte";
 
@@ -20,12 +19,10 @@ function isTerminalHandle(value: unknown): value is TerminalClientHandle {
     return typeof copy === "function" && typeof paste === "function";
 }
 
-// FuzzyFinder opener with the settings/shortcuts synchronous
-// guard: the chunk load is async, so a double-press used to mount
-// twice (the second, blocked mount overwrote activeFuzzyFinder
-// with an empty handle and broke the first modal's Select). The
-// flag covers the load window; the claimed handle covers until
-// the modal closes (its onclose deletes activeFuzzyFinder).
+// The chunk load is async, so a double-press could mount twice
+// (the blocked mount overwrote activeFuzzyFinder with an empty
+// handle, breaking the first modal's Select). The flag covers
+// the load window; the claim until the modal closes.
 export function createOpenFuzzyFinder<C>(deps: {
     load: () => Promise<C>;
     mount: (component: C, handle: FuzzyFinderHandle) => void;
@@ -167,9 +164,8 @@ export interface ShortcutTrigger {
     trigger?: string;
 }
 
-// Trigger dispatch: app actions go through useAppShortcut;
-// shell commands are written into the active terminal by the
-// renderer, exactly as before (main never executes them).
+// Shell commands are written into the active terminal by the
+// renderer; main never executes them.
 export function handleShortcutTrigger(
     shortcut: ShortcutTrigger,
     useAppShortcut: (action: string) => Promise<boolean>

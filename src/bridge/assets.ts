@@ -3,24 +3,25 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 import { MAX_JSON_FILE_BYTES, readFileCappedSync } from "../lib/jsonFile.js";
 import { loadMatchIconFrom } from "../lib/fileIconsLoader.js";
+import { canonicalRealpathSync } from "../lib/fsCapabilities.js";
 
-export function registerAssetsBridge(ctx: BridgeContext): void {
+export function registerAssetsBridge(ctx: BootContext): void {
     const { mirrorReady, requireName, reject, loadFileIcons } = ctx;
     const { themesDir, kblayoutsDir, assetsDir } = ctx.paths;
     // Theme/keyboard reads await the deferred asset mirror so a fresh install cannot race it;
     // after first boot the promise is resolved and this costs nothing.
-    invoke("assets", "listThemes", async () => {
+    registerInvoke("assets", "listThemes", async () => {
         await mirrorReady;
         return fs
             .readdirSync(themesDir)
             .filter((f) => f.endsWith(".json"))
             .map((f) => f.replace(/\.json$/, ""));
     });
-    invoke("assets", "listKeyboards", async () => {
+    registerInvoke("assets", "listKeyboards", async () => {
         await mirrorReady;
         return fs
             .readdirSync(kblayoutsDir)
@@ -35,7 +36,7 @@ export function registerAssetsBridge(ctx: BridgeContext): void {
     // in the same dir (shared theme) keeps working.
     const readAssetJson = (dir: string, name: string): unknown => {
         const file = path.join(dir, `${name}.json`);
-        const realDir = fs.realpathSync(dir);
+        const realDir = canonicalRealpathSync(dir);
         const checkResolved = (realFile: string): void => {
             const rel = path.relative(realDir, realFile);
             if (rel === "" || rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
@@ -45,7 +46,7 @@ export function registerAssetsBridge(ctx: BridgeContext): void {
                 reject(`asset ${name} is not readable`);
             }
         };
-        checkResolved(fs.realpathSync(file));
+        checkResolved(canonicalRealpathSync(file));
         // Read through one handle, identity-pinned like the fs reads: reopening by
         // path after the realpath check let a swap between check and read serve a
         // different file. Re-resolve after open and require the handle's dev/ino
@@ -55,7 +56,7 @@ export function registerAssetsBridge(ctx: BridgeContext): void {
         try {
             const stat = fs.fstatSync(fd);
             if (!stat.isFile()) throw new Error(`JSON file is not a regular file: ${file}`);
-            const realFile = fs.realpathSync(file);
+            const realFile = canonicalRealpathSync(file);
             checkResolved(realFile);
             const resolvedStat = fs.statSync(realFile);
             // ino 0 = no usable identity (some Windows filesystems); the handle
@@ -81,24 +82,24 @@ export function registerAssetsBridge(ctx: BridgeContext): void {
             fs.closeSync(fd);
         }
     };
-    invoke("assets", "getTheme", async (name) => {
+    registerInvoke("assets", "getTheme", async (name) => {
         const themeName = requireName(name, "theme name");
         await mirrorReady;
         return readAssetJson(themesDir, themeName);
     });
-    invoke("assets", "getKeyboardLayout", async (name) => {
+    registerInvoke("assets", "getKeyboardLayout", async (name) => {
         const layoutName = requireName(name, "keyboard layout name");
         await mirrorReady;
         return readAssetJson(kblayoutsDir, layoutName);
     });
-    invoke("assets", "getBootLog", () =>
+    registerInvoke("assets", "getBootLog", () =>
         readFileCappedSync(path.join(assetsDir, "misc", "boot_log.txt"), 1024 * 1024)
             .toString("utf-8")
             .split("\n")
     );
     // Display name: settings.username or OS account name (no display_name.txt). os.userInfo() reads
     // passwd directly, so a spoofed USER env var is ignored and the username package is unneeded.
-    invoke("assets", "getDisplayName", () => {
+    registerInvoke("assets", "getDisplayName", () => {
         try {
             return os.userInfo().username || null;
         } catch {
@@ -107,7 +108,7 @@ export function registerAssetsBridge(ctx: BridgeContext): void {
     });
     // Icon subset by name: full file-icons.json is 3.1MB/1664 icons and structured clone copies it
     // per IPC call; renderer asks only for fixed UI icons + names matchIcons returned.
-    invoke("assets", "getIcons", (names) => {
+    registerInvoke("assets", "getIcons", (names) => {
         if (!Array.isArray(names) || names.length > 2048) reject("names must be an array of at most 2048 entries");
         const all = loadFileIcons();
         const subset: Record<string, unknown> = {};
@@ -156,7 +157,7 @@ export function registerAssetsBridge(ctx: BridgeContext): void {
         }
         return icon;
     };
-    invoke("assets", "matchIcons", async (names) => {
+    registerInvoke("assets", "matchIcons", async (names) => {
         // Cap matches listDir MAX_LIST_ENTRIES and ipcGuard MAX_ARRAY_LENGTH: a lower cap here rejected
         // 10001-20000-entry directories listDir had just accepted.
         if (!Array.isArray(names) || names.length > 20000) reject("names must be an array of at most 20000 entries");

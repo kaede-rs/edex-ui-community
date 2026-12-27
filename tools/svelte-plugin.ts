@@ -12,7 +12,6 @@ export function sveltePlugin(options: SveltePluginOptions = {}): BunPlugin {
     return {
         name: "svelte",
         setup(build) {
-            // .svelte.ts rune modules
             build.onLoad({ filter: /\.svelte\.ts$/ }, async (args) => {
                 const source = await Bun.file(args.path).text();
                 const { js } = compileModule(source, {

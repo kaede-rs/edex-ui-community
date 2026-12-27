@@ -218,7 +218,6 @@ export class AudioManager {
                 _isStub: true,
             };
         }
-        // Return a proxy to avoid errors if sounds aren't loaded
         return new Proxy(this, {
             get: (target, sound) => {
                 if (sound in target) {

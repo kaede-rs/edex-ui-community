@@ -7,9 +7,6 @@
     // the draft is a plain record, not the valibot Settings shape.
     type SettingsDraft = Record<string, unknown> & { forceFullscreen?: unknown };
     type EditorWindow = Omit<Window, "edex" | "settings"> & { edex: EdexBridgeContract; settings: SettingsDraft };
-    // Save flow ported verbatim from src/settingsEditor.ts: reads the
-    // same field ids, writes window.settings, persists via
-    // edex.settings.saveSettings, same status text.
     // Editor/status elements are passed per modal by the opener:
     // looking them up by fixed id read the first open editor's
     // text when two editors were open, saving it into the wrong
@@ -35,11 +32,14 @@
     export const writeSettingsFile = async (): Promise<void> => {
         const w = window as EditorWindow;
         const fieldValue = (id: string): string => (document.getElementById(id) as HTMLInputElement).value;
-        // Draft first, spread over current settings: unknown keys
-        // (newer/CLI-only) survive a save, and a failed save leaves
-        // in-memory settings matching the file instead of diverging.
+        // Draft from the fields only, no spread of current settings:
+        // main's strict schema rejects unknown keys (load already
+        // drops them), and nointroOverride/nocursorOverride are
+        // runtime-only (CLI/hotswitch) and must not persist.
+        // theme/keyboard are editor fields: a hotswitched value
+        // shown there is saved when the user saves, by design. A
+        // failed save leaves in-memory settings matching the file.
         const draft: SettingsDraft = {
-            ...w.settings,
             shell: fieldValue("settingsEditor-shell"),
             shellArgs: fieldValue("settingsEditor-shellArgs"),
             cwd: fieldValue("settingsEditor-cwd"),
@@ -86,7 +86,13 @@
         });
         try {
             await w.edex.settings.saveSettings(draft);
-            w.settings = draft;
+            // Overrides stay in memory (still in force this session)
+            // even though they are not in the persisted draft.
+            w.settings = {
+                ...draft,
+                nointroOverride: w.settings.nointroOverride,
+                nocursorOverride: w.settings.nocursorOverride,
+            };
             (document.getElementById("settingsEditorStatus") as HTMLElement).innerText =
                 "New values written to settings.json file at " + new Date().toTimeString();
         } catch (err) {
@@ -104,15 +110,9 @@
         MAXMIND_UNCHANGED as MAXMIND_UNCHANGED_VALUE,
     } from "../../shared/settingsSecrets.js";
 
-    // Svelte port of the settings table from src/settingsEditor.ts.
-    // Same table id, row order, labels, descriptions, field ids,
-    // input types and option order (current value first). No
-    // <style>. The integrator's openSettings fetches the option
-    // lists (listKeyboards/listThemes/getAllDisplays/
-    // si.networkInterfaces, current value excluded as before),
-    // detaches the keyboard, creates the Modal with the same
-    // titleHtml/buttons, and mounts this component into the modal
-    // element before its last child (buttons container).
+    // Option lists arrive from openSettings with the current
+    // value excluded; each row renders it first. Mounted into
+    // the modal before its last child (buttons container).
     let {
         keyboards,
         themes,
@@ -220,7 +220,10 @@
             options: [
                 typeof s.iface === "string" ? s.iface : "",
                 ...(typeof s.iface === "string" || !w.mods.netstat.iface ? [] : [w.mods.netstat.iface]),
-                ...ifaces,
+                // ifaces excludes the detected iface, not the
+                // configured one: drop it here or it appears twice
+                // when configured != detected.
+                ...ifaces.filter((iface) => iface !== s.iface),
             ],
         },
         {

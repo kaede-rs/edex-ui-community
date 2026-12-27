@@ -5,18 +5,17 @@ import * as path from "node:path";
 import * as geoLookup from "../lib/geoLookup.js";
 import { pruneExpiredGeoDb } from "../lib/geoDbDownload.js";
 import { isPublicIp } from "../lib/ipAddress.js";
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
-export function registerGeoBridge(ctx: BridgeContext): void {
-    const { readSettingsSync, log: signale } = ctx;
+export function registerGeoBridge(ctx: BootContext): void {
+    const { readSettingsSync, log } = ctx;
     const { userDataDir } = ctx.paths;
     let warnedNoCredentials = false;
     let pruned = false;
 
     // One-time per run: a cached copy past the EULA 30-day window
-    // (or left by the old mirror path, age unknown) is deleted
-    // when GeoIP cannot refresh it.
+    // (or of unknown age) is deleted when GeoIP cannot refresh it.
     function pruneOnce() {
         if (pruned) return;
         pruned = true;
@@ -35,7 +34,7 @@ export function registerGeoBridge(ctx: BridgeContext): void {
             // download, never keep an expired copy.
             if (!warnedNoCredentials) {
                 warnedNoCredentials = true;
-                signale.warn(
+                log.warn(
                     "GeoIP is enabled but no MaxMind account ID / license key is configured. " +
                         "Add them in Settings (geoIpLookup) or disable GeoIP; no database will be downloaded."
                 );
@@ -46,21 +45,19 @@ export function registerGeoBridge(ctx: BridgeContext): void {
         return settings;
     }
 
-    invoke("geo", "lookup", async (ip) => {
+    registerInvoke("geo", "lookup", async (ip) => {
         const settings = geoSettings();
         if (!settings) return null;
         // IPv4 and IPv6 both occur. Private/invalid input has no MaxMind record: return null quietly
         // instead of rejecting — netstat polls this and rejections spammed the log every cycle.
         if (typeof ip !== "string" || !isPublicIp(ip)) return null;
-        // lookup() resolves null when the database is unavailable
-        // (download failed, expired copy deleted): no pins.
         const record = (await geoLookup.lookup(ip, { ...settings, userDataDir })) as { location?: unknown } | null;
         return record && record.location ? record.location : null;
     });
     // When GeoIP cannot run, report "ready" so netstat does not wait
     // forever for a database that will never load. isReady() likewise
     // settles true after a failed load.
-    invoke("geo", "ready", () => {
+    registerInvoke("geo", "ready", () => {
         const settings = geoSettings();
         return !settings || geoLookup.isReady({ ...settings, userDataDir });
     });

@@ -1,5 +1,4 @@
-// Shared shell context: window publication types, escape helpers, edexState home, boot runtime
-// holder. Split from boot.ts so panels/keyboard/initUI import it without a cycle into boot.
+// Split from boot.ts so panels/keyboard/initUI import it without a cycle into boot.
 import type { WindowState } from "../lib/settingsSchema.js";
 import type {
     EdexAppInfo,
@@ -11,7 +10,6 @@ import type {
     ThemeInput,
 } from "../shared/rpcSchema.js";
 import type { AudioManager } from "./audiofx.js";
-import type { UpdateChecker } from "./updateChecker.js";
 import type { Modal } from "./components/modalApi.js";
 import type { filesystem } from "./components/filesystemState.js";
 import type { KeyboardApi } from "./components/keyboardState.js";
@@ -111,7 +109,6 @@ declare global {
         keyboard: KeyboardApi;
         mods: Mods;
         fsDisp: typeof filesystem;
-        updateCheck: InstanceType<typeof UpdateChecker>;
         themeChanger: (name: string) => Promise<void>;
         remakeKeyboard: (name: string) => Promise<void>;
         focusShellTab: (tabIndex: number) => Promise<void>;
@@ -121,32 +118,26 @@ declare global {
         activeFuzzyFinder: FuzzyFinderHandle;
         registerKeyboardShortcuts: () => Promise<string[]>;
         resizeTimeout: ReturnType<typeof setTimeout> | null;
-        // Shell functions published for bare-global callers
-        // (BootLog's timed sequence calls four of these).
-        installIntroSkip: () => void;
-        removeIntroSkip: () => void;
-        boot: () => Promise<void>;
+        // BootLog's timed sequence resolves these off window.
         reportBootFailure: (err: unknown) => void;
         initGraphicalErrorHandling: () => void;
         waitForFonts: () => Promise<FontFaceSet>;
-        loadPanelClasses: () => Promise<unknown[]>;
-        prepareEarlyTerminal: () => Promise<void> | null;
-        createMainTerminal: () => void;
-        buildShell: () => void;
-        initKeyboard: () => Promise<void>;
-        initPanels: () => void;
-        revealTerminal: () => void;
         initUI: () => Promise<void>;
     }
 }
 
+// The one site that writes pre-existing window globals; new
+// shared state belongs on window.edexState, not publish().
+export function publish<K extends keyof Window>(key: K, value: Window[K]): void {
+    Object.assign(window, { [key]: value });
+}
+
 // Single home for shared renderer state: settings/theme/mods mirrored at assignment;
 // skipAnimation is the intro-skip flag.
-// eslint-disable-next-line no-restricted-syntax -- the edexState home itself
-window.edexState = window.edexState || { skipAnimation: false };
+publish("edexState", window.edexState || { skipAnimation: false });
 
-// Disable eval(). (Upstream also assigned global.eval, but the sandboxed renderer has no Node
-// `global` — that threw at load and killed this file before boot(). window.eval is the only one.)
+// Disable eval(). No Node `global` in the sandboxed renderer:
+// assigning it threw at load and killed this file before boot().
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
 window.eval = function () {
     throw new Error("eval() is disabled for security reasons.");
@@ -212,15 +203,13 @@ window._safeCssColor = ((value: unknown, fallback: string | undefined): string |
     if (/^[a-zA-Z]{1,32}$/.test(trimmed)) return trimmed;
     return fallback;
 }) as SafeCssColor;
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window._safeFontName = (value: unknown, fallback: string): string => {
+publish("_safeFontName", (value: unknown, fallback: string): string => {
     return typeof value === "string" && /^[A-Za-z0-9 _-]{1,64}$/.test(value) ? value : fallback;
-};
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window._safeRgbComponent = (value: unknown, fallback: number): number => {
+});
+publish("_safeRgbComponent", (value: unknown, fallback: number): number => {
     const n = Number(value);
     return Number.isInteger(n) && n >= 0 && n <= 255 ? n : fallback;
-};
+});
 export const _delay = (ms: number): Promise<void> => {
     // Animation skip: any key/click during intro/initUI sets
     // edexState.skipAnimation; remaining animation delays then
@@ -230,8 +219,7 @@ export const _delay = (ms: number): Promise<void> => {
         setTimeout(resolve, ms);
     });
 };
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window._delay = _delay;
+publish("_delay", _delay);
 
 // Report the real first contentful paint; main's did-finish-load is "frontend loaded", neither
 // first paint nor terminal-visible. Main stamps arrival on process.uptime; performance.now rides.
@@ -247,7 +235,6 @@ try {
     // Paint timing is diagnostics only; never block boot on it.
 }
 
-// Initiate basic error handling
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
 window.onerror = (msg: string | Event, path?: string, line?: number, col?: number, error?: Error) => {
     const bootScreen = document.getElementById("boot_screen");
@@ -256,12 +243,11 @@ window.onerror = (msg: string | Event, path?: string, line?: number, col?: numbe
     bootScreen.append(document.createTextNode(`==> at ${path}  ${line}:${col}`));
 };
 
-// Bridge bootstrap: config/paths/app info from main via window.edex; nothing requires Node.
-// settings/shortcuts/lastWindowState are in-memory copies loaded in boot(), persisted via
-// bridge. Null initials are the classic script's, so pre-boot reads fail identically.
-export const runtime: { paths: EdexPaths; appInfo: EdexAppInfo } = {
-    paths: null as unknown as EdexPaths,
-    appInfo: null as unknown as EdexAppInfo,
+// Null until boot() fills them from main; readers that can run
+// pre-boot (keyup handler) must narrow, the rest run after.
+export const runtime: { paths: EdexPaths | null; appInfo: EdexAppInfo | null } = {
+    paths: null,
+    appInfo: null,
 };
 
 // Any key/click during intro/initUI skips remaining animation (delays resolve, boot log jumps

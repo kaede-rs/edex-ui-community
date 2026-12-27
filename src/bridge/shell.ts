@@ -1,17 +1,15 @@
-// Shell namespace of the window.edex bridge: openExternal (http(s)
-// only) and openPath (capability-checked, allowlist policy in
-// lib/openPathPolicy.js).
+// openPath allowlist policy lives in lib/openPathPolicy.js.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { confirmRefusalMessage } from "../lib/confirmQueue.js";
 import { sanitizeConfirmText } from "../lib/confirmText.js";
 import { openPathVerdict } from "../lib/openPathPolicy.js";
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
 // Only http(s) reaches shell.openExternal — arbitrary schemes (file:, ms-*, app handlers) are
 // an execution vector from renderer content.
-function requireHttpUrl(urlString: unknown, reject: BridgeContext["reject"]): string {
+function requireHttpUrl(urlString: unknown, reject: BootContext["reject"]): string {
     if (typeof urlString !== "string" || urlString.length > 4096) {
         reject("openExternal only allows http(s) URLs");
     }
@@ -48,14 +46,13 @@ function isTrustedExternalUrl(urlString: string): boolean {
     }
 }
 
-// Electron shell.openPath resolved "" on success and an error
-// string on failure; the injected opener returns boolean.
-// Keep the old shape for the renderer.
+// Renderer contract: "" on success, error string on failure; the
+// injected opener returns boolean.
 
-export function registerShellBridge(ctx: BridgeContext): void {
+export function registerShellBridge(ctx: BootContext): void {
     const { reject, requireAbsolutePath, fsCaps, confirmInMain } = ctx;
     const openPathOrError = (resolved: string): string => (ctx.openPath(resolved) ? "" : `Failed to open ${resolved}`);
-    invoke("shell", "openExternal", async (urlString) => {
+    registerInvoke("shell", "openExternal", async (urlString) => {
         const url = requireHttpUrl(urlString, reject);
         if (!isTrustedExternalUrl(url)) {
             const confirmation = await confirmInMain(
@@ -69,7 +66,7 @@ export function registerShellBridge(ctx: BridgeContext): void {
         }
         return true;
     });
-    invoke("shell", "openPath", async (targetPath) => {
+    registerInvoke("shell", "openPath", async (targetPath) => {
         const resolved = requireAbsolutePath(targetPath, "openPath path");
         // Inspect -> confirm -> re-inspect -> open: the dialog can sit open while the file is
         // swapped for a symlink to an executable or chmod +x'd, and even an allow verdict is

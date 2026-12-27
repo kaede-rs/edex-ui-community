@@ -1,6 +1,6 @@
-// Installs window.edex over Electrobun RPC envelopes (shared/rpcSchema.ts), checked against
-// EdexBridgeContract so params/responses are typed at call sites; only the envelope is untyped
-// (main validates payloads). Renderer calls window.edex.<ns>.<method> as in the preload era.
+// Checked against EdexBridgeContract so params/responses are
+// typed at call sites; only the envelope is untyped (main
+// validates payloads).
 import { Electroview } from "electrobun/view";
 import type { AppRPC, EdexBridgeContract } from "../shared/rpcSchema.js";
 

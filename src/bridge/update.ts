@@ -1,10 +1,9 @@
-// Update namespace of the window.edex bridge. Checks the fork's
-// own GitHub releases (never upstream: that would offer upstream
-// binaries as "updates" to this fork).
+// Checks the fork's own GitHub releases, never upstream's: those
+// binaries are not updates to this fork.
 import * as https from "node:https";
 import { compareUpdateStatus } from "../lib/updateStatus.js";
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
 // checkForUpdate in a loop would burn the GitHub API rate limit for the user's IP: concurrent
 // calls share one fetch, success cached 1h, failure cools down 5min before retrying.
@@ -36,8 +35,8 @@ export function createCachedUpdateCheck<T extends { status: string }>(
     };
 }
 
-export function registerUpdateBridge(ctx: BridgeContext): void {
-    const { version, log: signale } = ctx;
+export function registerUpdateBridge(ctx: BootContext): void {
+    const { version, log } = ctx;
     // The fetch is pinned to api.github.com/repos/<repo>, with
     // status, timeout and size validation, and the release URL
     // must stay on github.com/<repo>.
@@ -69,8 +68,8 @@ export function registerUpdateBridge(ctx: BridgeContext): void {
             };
             const fail = (err: unknown): void => {
                 if (settled) return;
-                signale.note("UpdateChecker: Could not fetch latest release from GitHub's API.");
-                signale.debug(`Error: ${err}`);
+                log.note("UpdateChecker: Could not fetch latest release from GitHub's API.");
+                log.debug(`Error: ${err}`);
                 const message = err && typeof err === "object" && "message" in err ? err.message : undefined;
                 settle({ status: "failed", error: String(message ? message : err) });
             };
@@ -106,11 +105,11 @@ export function registerUpdateBridge(ctx: BridgeContext): void {
                             throw new Error("GitHub release URL is outside the configured repository");
                         }
                         const status = compareUpdateStatus(current, release.tag_name);
-                        if (status === "latest") signale.info("UpdateChecker: Running latest version.");
+                        if (status === "latest") log.info("UpdateChecker: Running latest version.");
                         else if (status === "dev") {
-                            signale.info("UpdateChecker: Running an unreleased, development version.");
+                            log.info("UpdateChecker: Running an unreleased, development version.");
                         } else {
-                            signale.info(`UpdateChecker: New version ${release.tag_name} available.`);
+                            log.info(`UpdateChecker: New version ${release.tag_name} available.`);
                         }
                         settle({ status, tag: release.tag_name, url: releaseUrl.href });
                     } catch (err) {
@@ -124,5 +123,5 @@ export function registerUpdateBridge(ctx: BridgeContext): void {
             req.on("error", fail);
         });
     };
-    invoke("update", "checkForUpdate", createCachedUpdateCheck(fetchUpdate));
+    registerInvoke("update", "checkForUpdate", createCachedUpdateCheck(fetchUpdate));
 }

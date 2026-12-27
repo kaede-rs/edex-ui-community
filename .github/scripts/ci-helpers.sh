@@ -1,0 +1,87 @@
+# Shared CI step helpers, sourced by ci.yml bash steps. Candidate
+# discovery is find-based (only the Linux x64 layout is verified):
+# prefer app-named/eDEX/launcher/Setup binaries, never the bundled
+# bun(.exe) or a helper (booting/arch-checking those proves
+# nothing); every fallback pick is warned with its real name so a
+# green leg shows what actually ran. find_* set FOUND_CANDIDATE
+# instead of echoing, so warnings stay on stdout (Actions
+# annotations) and can tee into the caller's log.
+
+# Extra packages (e.g. xvfb imagemagick for the smoke job) precede
+# the shared build/runtime set.
+install_linux_deps() {
+    sudo apt-get update
+    sudo apt-get install -y "$@" libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+}
+
+# Git Bash on the windows-2025 runner has no unzip (verified in CI
+# 2026-12-20) and its tar is GNU tar, which cannot read zip.
+# PowerShell's Expand-Archive is stock on the runner; paths go
+# through env vars so no quoting of the file names is involved.
+# $3 is the caller's ::error:: line, printed before diagnostics
+# when the tools are missing (fail-closed: caller exits).
+expand_archive_zip() {
+    if ! command -v powershell.exe > /dev/null 2>&1 || ! command -v cygpath > /dev/null 2>&1; then
+        echo "$3"
+        echo "PATH=$PATH"
+        command -v powershell.exe cygpath tar file sha256sum || true
+        return 1
+    fi
+    EDEX_ZIP="$(cygpath -w "$1")" EDEX_DEST="$(cygpath -w "$2")" \
+        powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:EDEX_ZIP -DestinationPath $env:EDEX_DEST -Force'
+}
+
+# First executable match of a find invocation (args passed through).
+first_executable() {
+    find "$@" -print0 | while IFS= read -r -d '' candidate; do
+        if [ -x "$candidate" ]; then
+            printf '%s' "$candidate"
+            break
+        fi
+    done
+}
+
+# $1/$3 = warning text around the fallback path $2 (split so file
+# names never go through printf as a format), $4 = optional log
+# file to tee into.
+warn_fallback() {
+    if [ -n "${4:-}" ]; then
+        echo "::warning::$1$2$3" | tee -a "$4"
+    else
+        echo "::warning::$1$2$3"
+    fi
+}
+
+FOUND_CANDIDATE=""
+
+# Windows Setup exe under $1; $2/$3/$4 as in warn_fallback. Prefer
+# the Setup exe by name: the first .exe could be the bundled
+# bun.exe (same arch, vacuous arch check) or a helper.
+find_setup_exe() {
+    FOUND_CANDIDATE="$(find "$1" -iname '*setup*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+    if [ -z "$FOUND_CANDIDATE" ]; then
+        FOUND_CANDIDATE="$(find "$1" -iname '*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+        if [ -n "$FOUND_CANDIDATE" ]; then
+            warn_fallback "$2" "$FOUND_CANDIDATE" "${3:-}" "${4:-}"
+        fi
+    fi
+}
+
+# App binary in a .app/Contents/MacOS dir ($1), app base name $2;
+# $3/$4/$5 as in warn_fallback. Prefer app-named/eDEX/launcher:
+# the first file could be a helper or the bundled bun. The
+# preferred pick is executable-filtered unless $6 is "any" (the arch check
+# only runs lipo on it, so a non-executable pick still verifies).
+find_app_binary() {
+    if [ "${6:-}" = "any" ]; then
+        FOUND_CANDIDATE="$(find "$1" -type f \( -name "$2" -o -iname '*edex*' -o -iname 'launcher' \) ! -iname '*helper*' ! -iname 'bun' | head -n 1)"
+    else
+        FOUND_CANDIDATE="$(first_executable "$1" -type f \( -name "$2" -o -iname '*edex*' -o -iname 'launcher' \) ! -iname '*helper*' ! -iname 'bun')"
+    fi
+    if [ -z "$FOUND_CANDIDATE" ]; then
+        FOUND_CANDIDATE="$(first_executable "$1" -type f ! -iname '*helper*' ! -iname 'bun')"
+        if [ -n "$FOUND_CANDIDATE" ]; then
+            warn_fallback "$3" "$FOUND_CANDIDATE" "${4:-}" "${5:-}"
+        fi
+    fi
+}

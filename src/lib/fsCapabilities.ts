@@ -33,6 +33,10 @@ export interface FsCapabilitiesFs {
         native?: (path: string) => string;
     };
     statSync(path: string): { dev: number; ino: number; mode?: number };
+    // Optional: filesystem type (statfs f_type magic), used to
+    // tell synthesized exec bits (FAT/exFAT/NTFS mounts) from real
+    // ones. Absent in fakes: exec bits are then taken at face value.
+    statfsSync?: (path: string) => { type: number };
 }
 
 // Sync realpath in the same canonical form async fs.realpath
@@ -1100,22 +1104,45 @@ export class FsCapabilities {
         return this._realOrParent(file);
     }
 
+    // statfs f_type magics whose drivers synthesize POSIX mode
+    // bits: MSDOS (FAT), exFAT, NTFS (ntfs3 + legacy ntfs).
+    private _execBitsSynthesized(file: string): boolean {
+        try {
+            const type = this.fs.statfsSync?.(file).type;
+            return type === 0x4d44 || type === 0x2011bab0 || type === 0x7366746e || type === 0x5346544e;
+        } catch {
+            return false;
+        }
+    }
+
     // Dotfiles/config paths are persistence targets (.bashrc, ~/.config, .git/config): confirm
     // before bridge writes, even after an editor read. Judged on spelled path + realpath so an
     // innocent-named symlink cannot launder one. Also LaunchAgents/Daemons, Windows Startup, VS Code
-    // task/launch configs, package.json scripts, XDG launchers. Ordinary files never prompt.
+    // task/launch configs, package.json scripts, XDG launchers. Ordinary non-executable files
+    // never prompt; executable ones do (below).
     requiresWriteConfirmation(file: string): boolean {
         // Protected dirs (themes/keyboards/fonts) prompt on every
         // platform: on macOS/Windows userData has no .config
         // segment, so the segment rules below never fired there.
         if (this.isInProtectedDir(file)) return true;
         // An executable file is a program the user runs: overwriting
-        // it is persistence whatever its name. (Windows has no exec
-        // bit; script extensions below cover that side.)
-        try {
-            if (((this.fs.statSync(file).mode ?? 0) & 0o111) !== 0) return true;
-        } catch {
-            // Missing (save-after-delete): judged by name below.
+        // it is persistence whatever its name. Windows has no exec
+        // bit (mode there is synthesized 0666/0444), so the check is
+        // POSIX-only; script extensions below cover that side. FAT/
+        // exFAT/NTFS mounts on POSIX likewise synthesize mode bits
+        // (every file 0755/0777), where the bit carries no per-file
+        // signal and prompting on every write only trains blind
+        // approval; statfs magic identifies those filesystems.
+        // FUSE (ntfs-3g/sshfs share one magic) keeps the prompt:
+        // the two cannot be told apart and sshfs bits are real.
+        if (this.platform !== "win32") {
+            try {
+                if (((this.fs.statSync(file).mode ?? 0) & 0o111) !== 0 && !this._execBitsSynthesized(file)) {
+                    return true;
+                }
+            } catch {
+                // Missing (save-after-delete): judged by name below.
+            }
         }
         for (const candidate of [this._normalize(file), this._realOrParent(file)]) {
             const segments = candidate

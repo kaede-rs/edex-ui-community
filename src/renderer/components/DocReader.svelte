@@ -42,7 +42,7 @@
         // where build-view copies pdfjs-dist; marked external in
         // Bun.build so it stays a lazy dynamic import.
         const pdfjsSpecifier = "./node_modules/pdfjs-dist/legacy/build/pdf.min.mjs";
-        const pdfjsLib = (await import(/* @vite-ignore */ pdfjsSpecifier)) as unknown as PdfjsLib;
+        const pdfjsLib = (await import(pdfjsSpecifier)) as unknown as PdfjsLib;
         if (destroyed) return;
         const base = document.baseURI;
         const assetUrl = (relPath: string): string => new URL("./node_modules/pdfjs-dist/" + relPath, base).href;

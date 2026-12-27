@@ -1,14 +1,20 @@
-// Sysinfo bridge: on-demand calls + aggregated-poll subscription controls. main/sysinfo.ts owns
-// polling and pushes diffs; this module only forwards, preserving the preload surface.
-import { invoke, send } from "./context.js";
-import type { BridgeContext, SysinfoLike } from "./context.js";
+// main/sysinfo.ts owns polling and pushes diffs; this module only forwards.
+import { registerInvoke, registerSend } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
-export function registerSysinfoBridge(ctx: BridgeContext, service: SysinfoLike): void {
+export interface SysinfoLike {
+    call(type: unknown, ...args: unknown[]): Promise<unknown>;
+    subscribe(): void;
+    setActive(active: boolean): void;
+    setIface(iface: unknown): void;
+}
+
+export function registerSysinfoBridge(ctx: BootContext, service: SysinfoLike): void {
     void ctx;
-    invoke("sysinfo", "call", (type, ...args) => service.call(type, ...args));
-    send("sysinfo", "subscribe", () => service.subscribe());
-    send("sysinfo", "setActive", (active) => {
+    registerInvoke("sysinfo", "call", (type, ...args) => service.call(type, ...args));
+    registerSend("sysinfo", "subscribe", () => service.subscribe());
+    registerSend("sysinfo", "setActive", (active) => {
         if (typeof active === "boolean") service.setActive(active);
     });
-    send("sysinfo", "setIface", (iface) => service.setIface(iface));
+    registerSend("sysinfo", "setIface", (iface) => service.setIface(iface));
 }

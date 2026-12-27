@@ -9,8 +9,8 @@ declare global {
     }
 }
 
-// Drop-in for modal.class.ts: same constructor/instance shape/window.Modal. Mounted on body so
-// div#modal_<id> stays a direct body child; unmount after the close blink cleans anchor comments.
+// Mounted on body so div#modal_<id> stays a direct body child;
+// unmount after the close blink cleans anchor comments.
 export class Modal {
     declare type: string;
     declare id: string;
@@ -85,9 +85,7 @@ export class Modal {
     }
 }
 
-// Interim bridge: classic-script consumers still resolve the bare
-// `Modal` global until they import this module; publishing on
-// window keeps that working unchanged.
+// Toplist resolves Modal off window (w.Modal).
 if (typeof window !== "undefined") {
     // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
     window.Modal = Modal;

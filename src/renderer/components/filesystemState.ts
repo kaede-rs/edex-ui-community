@@ -1,8 +1,9 @@
-// Filesystem display state, ported 1:1 from filesystem.class.ts; component owns only the static
-// skeleton, rows stay imperative: planRowDiff keyed reuse (identical listing touches no DOM,
-// scroll/hover survive refreshes — reactive {#each} cannot guarantee), sequential reveal loop
-// (30ms + sound per new row, cap 40, render token aborts superseded renders), icon SVG via
-// innerHTML with escaped fields, byte-identical to the class. API matches the class instance.
+// Component owns only the static skeleton; rows stay imperative:
+// planRowDiff keyed reuse (identical listing touches no DOM,
+// scroll/hover survive refreshes — reactive {#each} cannot
+// guarantee), sequential reveal (30ms + sound per new row, cap
+// 40, render token aborts superseded renders), icon SVG via
+// innerHTML with escaped fields.
 import { flushSync, mount, unmount } from "svelte";
 import { planRowDiff } from "../../lib/fsRowDiff.js";
 import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
@@ -419,7 +420,6 @@ export class FilesystemState {
         const num = window.currentTerm;
 
         window.term[num]!.oncwdchange = (cwd: string | null) => {
-            // See #501
             if (this._noTracking) return false;
 
             if (!this._destroyed && cwd && cwd !== this.cwd_path && window.currentTerm === num) {
@@ -1236,7 +1236,6 @@ export class FilesystemState {
                 ? fsBlock.mount
                 : (("..." + splitter + fsBlock.mount.split(splitter).pop()) as string);
 
-        // See #226
         if (!isNaN(fsBlock.use)) {
             // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
             this.space_bar.text.innerHTML = `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${Math.round(fsBlock.use)}%</strong>`;

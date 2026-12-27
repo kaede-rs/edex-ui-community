@@ -2,18 +2,13 @@
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
 
-    // Svelte port of classes/ramwatcher.class.ts. Markup, ids,
-    // child order, 440-point grid and the 2s poll identical;
-    // global CSS untouched. The class shuffled the point elements
-    // once and assigned active/available/free by shuffled rank;
-    // here the same shuffle is applied to indices and each point's
-    // class string is state, so the resulting DOM is the same.
+    // Points are assigned active/available/free by shuffled
+    // rank; the shuffle is applied to indices, class is state.
     const POINT_COUNT = 440;
 
     const rankOf: number[] = Array.from({ length: POINT_COUNT }, (_, i) => i);
     shuffleArray(rankOf);
-    // rankOf[pointIndex] = position in the shuffled order the
-    // class sliced by (slice(0, active) etc.).
+    // rankOf[pointIndex] = position in the shuffled order.
     const shuffledOrder: number[] = [];
     rankOf.forEach((pointIndex, rank) => {
         shuffledOrder[pointIndex] = rank;
@@ -61,7 +56,6 @@
                     }
                     if (data.free + data.used !== data.total) throw new Error("RAM Watcher Error: Bad memory values");
 
-                    // Convert the data for the 440-points grid
                     const active = Math.round((440 * data.active) / data.total);
                     const available = Math.round((440 * (data.available - data.free)) / data.total);
 

@@ -1,11 +1,7 @@
 <script lang="ts">
-    // Svelte port of classes/locationGlobe.class.ts. Markup, ids,
-    // classes, poll cadences and the placeholder->canvas swap are
-    // byte-equivalent to the class version; global CSS
-    // (assets/css/mod_globe.css) is untouched and no <style> is used.
-    // The vendored encom-globe.js is loaded lazily as a classic
-    // script from the same unprocessed vendor path (never bundled:
-    // bundling/minifying it produced the __require ReferenceError).
+    // Vendored encom-globe.js loads lazily as a classic script,
+    // never bundled: bundling/minifying it produced the
+    // __require ReferenceError.
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
     import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
@@ -98,7 +94,6 @@
         try {
             geo = (await w.mods.netstat.geoLookup(ip)) as { latitude?: number | string; longitude?: number | string } | null;
         } catch {
-            // do nothing
         } finally {
             const left = (pendingConns.get(ip) ?? count) - count;
             if (left > 0) pendingConns.set(ip, left);
@@ -276,10 +271,9 @@
         if (w.mods) w.mods.globe = api;
 
         // Globe construction can throw when WebGL is unavailable
-        // (ENCOM dereferences a null context). That used to die
-        // silently inside the timer, leaving a blank panel with
-        // no trace; log it through the bridge and retry once in
-        // case the GPU process was still starting.
+        // (ENCOM dereferences a null context): log through the
+        // bridge and retry once in case the GPU process was
+        // still starting, instead of a silent blank panel.
         const buildGlobe = async (attempt: number): Promise<void> => {
             let geodata;
             try {

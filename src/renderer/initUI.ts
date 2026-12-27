@@ -1,8 +1,6 @@
-// Shell construction + initUI animation: tab strip/terminals, columns, filesystem/keyboard
-// reveal, panel fade. Delay tables and DOM order unchanged from the Vanilla renderer.
 import { flushSync, mount } from "svelte";
 import { loadScriptOnce } from "../lib/lazyAssetLoader.js";
-import { _delay, removeIntroSkip, runtime } from "./context.js";
+import { _delay, publish, removeIntroSkip, runtime } from "./context.js";
 import { initPanels } from "./panels.js";
 import { initKeyboard } from "./keyboard.js";
 import { UpdateChecker } from "./updateChecker.js";
@@ -19,10 +17,8 @@ import type { TerminalSpawnResult } from "../shared/rpcSchema.js";
 export const XTERM_SCRIPTS = ["node_modules/@xterm/addon-fit/lib/addon-fit.js"] as const;
 const xtermReady = Promise.all([
     import("./node_modules/@xterm/xterm/lib/xterm.mjs").then((mod) => {
-        // TerminalClient construction is synchronous and reads the ctor off window (tests stub it),
-        // so publish the ESM export under the global the UMD build set.
-        // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-        window.Terminal = mod.Terminal as unknown as typeof window.Terminal;
+        // TerminalClient construction is synchronous and reads the ctor off window (tests stub it).
+        publish("Terminal", mod.Terminal as unknown as typeof window.Terminal);
     }),
     ...XTERM_SCRIPTS.map((src) => loadScriptOnce(src)),
 ]);
@@ -76,8 +72,7 @@ export function createMainTerminal(): void {
         if (tab) window.focusShellTab(Number(tab.dataset.shellTab)).catch((err: unknown) => console.warn(err));
     });
     const mainTerm = {} as TerminalClientHandle;
-    // flushSync mount: handle.term must be usable on return
-    // (writeln below), as with the class constructor.
+    // flushSync mount: handle.term must be usable on return.
     flushSync(() =>
         mount(TerminalClient, {
             target: document.getElementById("terminal0") as HTMLElement,
@@ -86,7 +81,7 @@ export function createMainTerminal(): void {
                 options: {
                     role: "client",
                     parentId: "terminal0",
-                    port: runtime.appInfo.terminalPort || window.settings.port || 3000,
+                    port: runtime.appInfo?.terminalPort || window.settings.port || 3000,
                     // Main may still be starting, or move the terminal to the next port on bind conflict; the
                     // client retries and re-reads the actual port (TerminalClient.svelte).
                     retryConnect: true,
@@ -94,25 +89,23 @@ export function createMainTerminal(): void {
             },
         })
     );
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.term = {
-        0: mainTerm,
-    };
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.currentTerm = 0;
+    publish("term", { 0: mainTerm });
+    publish("currentTerm", 0);
     mainTerm.onprocesschange = (p: string) => {
         const label = document.createElement("p");
         label.textContent = `MAIN - ${p}`;
         (document.getElementById("shell_tab0") as HTMLElement).replaceChildren(label);
     };
     mainTerm.term.writeln(
-        "\x1b[1m" + `Welcome to eDEX-UI v${runtime.appInfo.version} - ${runtime.appInfo.runtimeVersion}` + "\x1b[0m"
+        "\x1b[1m" +
+            `Welcome to eDEX-UI v${runtime.appInfo?.version ?? ""} - ${runtime.appInfo?.runtimeVersion ?? ""}` +
+            "\x1b[0m"
     );
 }
 
-// initUI split into shell construction, keyboard, panels, terminal reveal. Order/delays
-// unchanged for non-skippers; keyboard creation parallels shell-expand delays, terminal
-// revealed+focused at final shell size, before greeting/keyboard animation finishes.
+// Keyboard creation parallels shell-expand delays; terminal is
+// revealed+focused at final shell size, before the
+// greeting/keyboard animation finishes.
 export function buildShell(): void {
     prepareEarlyTerminal();
     const shell = document.getElementById("main_shell") as HTMLElement;
@@ -130,8 +123,9 @@ export function buildShell(): void {
     );
     // Filesystem/keyboard start hidden zero-width: body is a wrapping flex row, so a full-width
     // invisible keyboard (55.5vw) would share the shell's row and push it left of center until
-    // wrap. Inline styles cleared at reveal. Filesystem skeleton mounts deferred (start() at the
-    // old construction point); keyboard section is a placeholder Keyboard replaces in place.
+    // wrap. Inline styles cleared at reveal. Filesystem skeleton
+    // mounts deferred; keyboard section is a placeholder that
+    // Keyboard replaces in place.
     flushSync(() => mount(Filesystem, { target: document.body, props: { deferred: true } }));
     document.body.insertAdjacentHTML(
         "beforeend",
@@ -144,7 +138,7 @@ export function buildShell(): void {
 export function revealTerminal(): void {
     // Shell is at final size: fit + focus now, before the
     // greeting/keyboard animation completes, so the user can
-    // type seconds earlier. Same end state as before.
+    // type seconds earlier.
     const mainTerm = window.term[0] as TerminalClientHandle;
     mainTerm.fit();
     // Skipped animation: reveal can run while the shell CSS transition still runs and fit() measures
@@ -157,10 +151,9 @@ export function revealTerminal(): void {
     // main log is the socket connect while the shell was still
     // invisible, seconds before this reveal + focus.
     window.edex.app.bootTiming("terminal visible + focused", performance.now(), performance.timeOrigin);
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.onmouseup = () => {
+    publish("onmouseup", () => {
         if (window.keyboard && window.keyboard.linkedToTerm) window.term[window.currentTerm]?.term.focus();
-    };
+    });
     removeIntroSkip();
 }
 
@@ -239,8 +232,7 @@ export async function initUI(): Promise<void> {
 
     await _delay(100);
 
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.fsDisp = filesystem;
+    publish("fsDisp", filesystem);
     filesystem.start();
 
     await _delay(200);
@@ -254,8 +246,7 @@ export async function initUI(): Promise<void> {
 
     await _delay(200);
 
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.updateCheck = new UpdateChecker();
+    new UpdateChecker();
     // Final refit at settled layout (skip path especially).
     if (window.term && window.term[0]) window.term[0].fit();
 }
@@ -266,8 +257,7 @@ window.focusShellTab = async (tabIndex: number): Promise<void> => {
 
     const tabTerm = window.term[tabIndex];
     if (tabIndex !== window.currentTerm && tabTerm) {
-        // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-        window.currentTerm = tabIndex;
+        publish("currentTerm", tabIndex);
 
         document.querySelectorAll(`ul#main_shell_tabs > li:not(:nth-child(${tabIndex + 1}))`).forEach((e) => {
             e.setAttribute("class", "");

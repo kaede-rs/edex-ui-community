@@ -21,11 +21,19 @@ let timer: ReturnType<typeof setInterval> | undefined;
 function syncTimer(): void {
     const shouldRun = !document.hidden && [...entries].some((entry) => entry.active);
     if (shouldRun && timer === undefined) {
-        timer = setInterval(() => {
-            for (const entry of entries) {
-                if (entry.active) entry.chart.render?.();
-            }
-        }, 1000 / 15);
+        timer = setInterval(
+            () => {
+                for (const entry of entries) {
+                    if (entry.active) entry.chart.render?.();
+                }
+            },
+            // 67, not 1000/15: render() gates on the same 1000/15
+            // against integer-ms Date.now(), so an exactly-equal
+            // interval can land 66ms after the last render, get
+            // gated out, and drop a whole beat. 67 always clears
+            // the gate; 14.9fps vs 15 is invisible, wakeups drop.
+            67
+        );
     } else if (!shouldRun && timer !== undefined) {
         clearInterval(timer);
         timer = undefined;

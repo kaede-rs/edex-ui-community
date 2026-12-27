@@ -1,9 +1,8 @@
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
-// No getDisplayMatching in Electrobun: pick the display
-// containing the window centre, else the primary, else the first.
-function displayMatching(ctx: BridgeContext, bounds: { x: number; y: number; width: number; height: number }) {
+// Electrobun has no getDisplayMatching.
+function displayMatching(ctx: BootContext, bounds: { x: number; y: number; width: number; height: number }) {
     const displays = ctx.getAllDisplays();
     const cx = bounds.x + bounds.width / 2;
     const cy = bounds.y + bounds.height / 2;
@@ -21,17 +20,17 @@ function displayMatching(ctx: BridgeContext, bounds: { x: number; y: number; wid
     );
 }
 
-export function registerWindowBridge(ctx: BridgeContext): void {
-    const { getWin, reject, writeFileAtomicSync, log: signale, isPackaged } = ctx;
+export function registerWindowBridge(ctx: BootContext): void {
+    const { getWin, reject, writeFileAtomicSync, log, isPackaged } = ctx;
     const { lastWindowStateFile } = ctx.paths;
     const persistFullscreen = (useFullscreen: boolean): void => {
         try {
             writeFileAtomicSync(lastWindowStateFile, JSON.stringify({ useFullscreen }, null, 4));
         } catch (err) {
-            signale.warn(`Could not persist window state: ${(err as Error).message}`);
+            log.warn(`Could not persist window state: ${(err as Error).message}`);
         }
     };
-    invoke("window", "toggleFullscreen", () => {
+    registerInvoke("window", "toggleFullscreen", () => {
         const w = getWin();
         const next = !w.isFullScreen();
         w.setFullScreen(next);
@@ -41,7 +40,7 @@ export function registerWindowBridge(ctx: BridgeContext): void {
     // persist=false is for programmatic geometry enforcement
     // (keep-geometry unmaximize path): it must not overwrite
     // the user's last explicit fullscreen choice on disk.
-    invoke("window", "setFullscreen", (on, persist) => {
+    registerInvoke("window", "setFullscreen", (on, persist) => {
         if (typeof on !== "boolean") reject("setFullscreen argument must be a boolean");
         // null: JSON transport turns an omitted optional arg into null.
         if (persist !== undefined && persist !== null && typeof persist !== "boolean")
@@ -50,12 +49,12 @@ export function registerWindowBridge(ctx: BridgeContext): void {
         if (persist !== false) persistFullscreen(on as boolean);
         return on;
     });
-    invoke("window", "isFullscreen", () => getWin().isFullScreen());
-    invoke("window", "minimize", () => {
+    registerInvoke("window", "isFullscreen", () => getWin().isFullScreen());
+    registerInvoke("window", "minimize", () => {
         getWin().minimize();
         return true;
     });
-    invoke("window", "setSize", (w, h) => {
+    registerInvoke("window", "setSize", (w, h) => {
         if (!Number.isInteger(w) || !Number.isInteger(h)) reject("setSize arguments must be integers");
         // Clamp to sane bounds and to the current display's work
         // area, so the renderer's 16:9 resize loop can never grow the
@@ -67,13 +66,13 @@ export function registerWindowBridge(ctx: BridgeContext): void {
         );
         return true;
     });
-    invoke("window", "getSize", () => getWin().getSize());
-    invoke("window", "isMaximized", () => getWin().isMaximized());
-    invoke("window", "unmaximize", () => {
+    registerInvoke("window", "getSize", () => getWin().getSize());
+    registerInvoke("window", "isMaximized", () => getWin().isMaximized());
+    registerInvoke("window", "unmaximize", () => {
         getWin().unmaximize();
         return true;
     });
-    invoke("window", "toggleDevTools", () => {
+    registerInvoke("window", "toggleDevTools", () => {
         if (isPackaged) reject("DevTools are disabled in packaged builds");
         getWin().toggleDevTools();
         return true;

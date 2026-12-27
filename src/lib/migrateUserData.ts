@@ -8,9 +8,16 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { readFileCappedSync } from "./jsonFile.js";
+import { writeFileAtomicSync } from "./atomicWrite.js";
 
 const MIGRATION_ITEMS: string[] = ["settings.json", "shortcuts.json", "themes", "keyboards", "fonts"];
 const MAX_FILES = 10000;
+// Boots a permanent failure (oversized, symlinked dest parent)
+// may hold the pending marker before migration gives up on it:
+// unbounded, it re-ran every boot and resurrected themes/fonts
+// the user had since deleted; zero would strand an item the
+// user fixes (shrinks the file, removes the link) right after.
+const MAX_PERMANENT_ATTEMPTS = 3;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 
 export interface MigrationSourceOptions {
@@ -155,8 +162,13 @@ export function migrateUserData(
         // still see settings present and stay out.
         const pendingFile = path.join(newUserDataDir, ".edex-migration-pending");
         let pendingSource: string | null = null;
+        let pendingAttempts = 0;
         try {
-            pendingSource = readFileCappedSync(pendingFile, 4096).toString("utf-8").trim();
+            // "<source>\n<permanent-failure attempts>"; a legacy
+            // marker is just the source line (attempts 0).
+            const [sourceLine, attemptsLine] = readFileCappedSync(pendingFile, 4096).toString("utf-8").split("\n");
+            pendingSource = (sourceLine ?? "").trim();
+            pendingAttempts = Number.parseInt(attemptsLine ?? "", 10) || 0;
         } catch {
             // No pending migration.
         }
@@ -179,7 +191,12 @@ export function migrateUserData(
         }
 
         const copied = [];
+        // Retryable failures hold the pending marker unbounded;
+        // permanent ones (oversized source, symlinked dest parent)
+        // only up to MAX_PERMANENT_ATTEMPTS boots. Existing dests
+        // are never re-copied (plan + COPYFILE_EXCL).
         let failures = 0;
+        let permanentFailures = 0;
         // settings.json last: an interruption before it simply retries
         // whole next boot; failures after it are tracked by the marker.
         const ordered = [...copies].sort((a, b) => (a === "settings.json" ? 1 : b === "settings.json" ? -1 : 0));
@@ -190,7 +207,7 @@ export function migrateUserData(
                 const stat = fs.lstatSync(src);
                 if (!stat.isFile() || stat.isSymbolicLink()) continue;
                 if (stat.size > MAX_FILE_BYTES) {
-                    failures++;
+                    permanentFailures++;
                     log(`userData migration: skipping oversized ${rel} (${stat.size} bytes)`);
                     continue;
                 }
@@ -211,14 +228,16 @@ export function migrateUserData(
                 }
                 if (!parentIsSymlink) fs.mkdirSync(path.dirname(dest), { recursive: true });
                 if (parentIsSymlink) {
-                    failures++;
+                    permanentFailures++;
                     log(`userData migration: skipping ${rel} (destination parent is a symlink)`);
                     continue;
                 }
                 fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
                 copied.push(rel);
             } catch (err) {
-                failures++;
+                // EEXIST: dest appeared since planning; it exists,
+                // which is the migrated end state, not a retry.
+                if ((err as NodeJS.ErrnoException).code !== "EEXIST") failures++;
                 log(`userData migration: could not copy ${rel}: ${err instanceof Error ? err.message : String(err)}`);
             }
         }
@@ -229,10 +248,21 @@ export function migrateUserData(
             );
         }
         try {
-            if (failures > 0) {
+            const attempts = (resuming ? pendingAttempts : 0) + 1;
+            if (failures > 0 || (permanentFailures > 0 && attempts < MAX_PERMANENT_ATTEMPTS)) {
                 fs.mkdirSync(newUserDataDir, { recursive: true });
-                fs.writeFileSync(pendingFile, path.resolve(oldUserDataDir));
+                // Atomic rename replaces a planted symlink itself
+                // instead of writing through it to its target. A
+                // retryable failure resets the permanent counter:
+                // the cap counts consecutive permanent-only boots.
+                writeFileAtomicSync(pendingFile, `${path.resolve(oldUserDataDir)}\n${failures > 0 ? 0 : attempts}`);
             } else if (resuming) {
+                if (permanentFailures > 0) {
+                    log(
+                        `userData migration: giving up on ${permanentFailures} item(s) after ` +
+                            `${MAX_PERMANENT_ATTEMPTS} attempts (see skips above)`
+                    );
+                }
                 fs.unlinkSync(pendingFile);
             }
         } catch {

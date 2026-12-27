@@ -15,57 +15,60 @@ const pkg = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "package.json"
     version: string;
 };
 
-// The view is pre-built by our own Bun.build (Svelte plugin) into
-// build/view; Electrobun only copies it. Explicit file entries, not
-// a glob: build/ is an output directory and glob matches exclude
-// output dirs, and a glob matching nothing fails the build — the
-// staging dir may not exist yet when this config is merely loaded
-// (e.g. `hutch electrobun config`), so absence maps to no entries
-// and the real build fails later on the missing view instead.
-function viewCopyMap(): Record<string, string> {
-    const staging = path.join(import.meta.dir, "build", "view");
+// Explicit file entries, not globs: build/ is an output directory
+// and glob matches exclude output dirs, a glob matching nothing
+// fails the build, and a glob cannot express the asset subset.
+// Optional roots (view staging may not exist yet when this config
+// is merely loaded, e.g. `hutch electrobun config`) map absence
+// to no entries; the real build fails later on the missing view.
+// Non-file/dir entries (symlinks) are skipped, as before.
+function copyMap(entries: Array<[string, string]>, optional = false): Record<string, string> {
     const map: Record<string, string> = {};
-    const walk = (dir: string, prefix: string): void => {
-        let entries: fs.Dirent[];
+    const add = (src: string, dest: string): void => {
+        let stat: fs.Stats;
         try {
-            entries = fs.readdirSync(dir, { withFileTypes: true });
-        } catch {
-            return;
+            stat = fs.lstatSync(path.join(import.meta.dir, src));
+        } catch (err) {
+            if (optional) return;
+            throw err;
         }
-        for (const entry of entries) {
-            const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-            if (entry.isDirectory()) walk(path.join(dir, entry.name), rel);
-            else if (entry.isFile()) map[`build/view/${rel}`] = `views/mainview/${rel}`;
+        if (stat.isDirectory()) {
+            let entries: fs.Dirent[];
+            try {
+                entries = fs.readdirSync(path.join(import.meta.dir, src), { withFileTypes: true });
+            } catch (err) {
+                if (optional) return;
+                throw err;
+            }
+            for (const entry of entries) {
+                add(`${src}/${entry.name}`, `${dest}/${entry.name}`);
+            }
+        } else if (stat.isFile()) {
+            map[src] = dest;
         }
     };
-    walk(staging, "");
+    for (const [src, dest] of entries) add(src, dest);
     return map;
+}
+
+// The view is pre-built by our own Bun.build (Svelte plugin) into
+// build/view; Electrobun only copies it.
+function viewCopyMap(): Record<string, string> {
+    return copyMap([["build/view", "views/mainview"]], true);
 }
 
 // Main-process assets, subset of src/assets: only what main reads
 // at runtime (themes/kb_layouts/fonts mirror sources, file-icons
 // data + matcher, boot log). Renderer-only assets (css, audio,
 // vendor globe, grid.json) ship once in the view staging
-// (tools/build-view.ts ASSET_COPIES); copying the whole tree both
-// ways duplicated ~10MB. Explicit entries like viewCopyMap: a
-// glob over src/assets cannot express the subset.
+// (tools/build-view.ts); copying the whole tree both ways
+// duplicated ~10MB.
 function mainAssetCopyMap(): Record<string, string> {
-    const assets = path.join(import.meta.dir, "src", "assets");
-    const map: Record<string, string> = {};
-    const add = (rel: string): void => {
-        const abs = path.join(assets, rel);
-        if (fs.statSync(abs).isDirectory()) {
-            for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
-                if (entry.isDirectory()) add(`${rel}/${entry.name}`);
-                else if (entry.isFile()) map[`src/assets/${rel}/${entry.name}`] = `assets/${rel}/${entry.name}`;
-            }
-        } else {
-            map[`src/assets/${rel}`] = `assets/${rel}`;
-        }
-    };
-    for (const rel of ["themes", "kb_layouts", "fonts", "misc/boot_log.txt", "misc/file-icons-match.js"]) {
-        add(rel);
-    }
+    const map = copyMap(
+        ["themes", "kb_layouts", "fonts", "misc/boot_log.txt", "misc/file-icons-match.js"].map(
+            (rel): [string, string] => [`src/assets/${rel}`, `assets/${rel}`]
+        )
+    );
     // file-icons.json: prefer build-view's minified staging
     // (build/main-assets, written by every build:view run, which
     // the build scripts run first); fall back to the pretty
@@ -134,20 +137,10 @@ const chromiumFlags = {
 // Resources/app/bun/index.js finds it; the worker bundle keeps
 // its own bundled copy. Explicit entries like viewCopyMap.
 function systeminformationCopyMap(): Record<string, string> {
-    const pkg = path.join(import.meta.dir, "node_modules", "systeminformation");
-    const map: Record<string, string> = {};
-    const walk = (dir: string, prefix: string): void => {
-        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-            const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-            if (entry.isDirectory()) walk(path.join(dir, entry.name), rel);
-            else if (entry.isFile()) {
-                map[`node_modules/systeminformation/${rel}`] = `node_modules/systeminformation/${rel}`;
-            }
-        }
-    };
-    walk(path.join(pkg, "lib"), "lib");
-    map["node_modules/systeminformation/package.json"] = "node_modules/systeminformation/package.json";
-    return map;
+    return copyMap([
+        ["node_modules/systeminformation/lib", "node_modules/systeminformation/lib"],
+        ["node_modules/systeminformation/package.json", "node_modules/systeminformation/package.json"],
+    ]);
 }
 
 export default {

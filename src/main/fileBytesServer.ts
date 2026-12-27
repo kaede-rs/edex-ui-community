@@ -88,7 +88,12 @@ interface OpenedFile {
 // served a different inode than the identity check approved.
 // The handle pins the checked inode for the whole response.
 async function openChecked(filePath: string, identity?: FileIdentity): Promise<OpenedFile | null> {
-    const handle = await fs.promises.open(filePath, "r").catch(() => null);
+    // O_NONBLOCK like bridge/fs: a FIFO swapped in after registration
+    // must not block the open (libuv thread) waiting for a writer;
+    // fstat below refuses non-regular files. Constant absent on win32.
+    const handle = await fs.promises
+        .open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0))
+        .catch(() => null);
     if (!handle) return null;
     const stat = await handle.stat().catch(() => null);
     if (!stat || !stat.isFile() || (identity && !identityMatches(stat, identity))) {

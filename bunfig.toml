@@ -24,10 +24,7 @@ eqeqeq = ["error", "always"]
 prefer-const = "error"
 # One setting covers both: the core rule runs on .js and the
 # typescript-eslint version on .ts.
-no-unused-vars = [
-    "error",
-    { varsIgnorePattern = "^(displayLine|displayTitleScreen|getDisplayName|initSystemInformationProxy)$" },
-]
+no-unused-vars = "error"
 # New renderer state goes on window.edexState, not on fresh
 # window.* globals. Pre-existing assignments carry a per-site
 # eslint-disable with this reason; a new site warns and fails

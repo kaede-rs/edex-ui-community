@@ -1,9 +1,7 @@
-// Panel construction (initPanels) and the settings editor
-// surface. Panel CSS load order and the 500ms fade stagger are
-// visual contract, unchanged from the Vanilla renderer.
+// Panel CSS load order and the 500ms fade stagger are visual contract.
 import { flushSync, mount, unmount } from "svelte";
 import { loadCssOnce } from "../lib/lazyAssetLoader.js";
-import { runtime, type Mods } from "./context.js";
+import { publish, runtime, type Mods } from "./context.js";
 import { Modal } from "./components/modalApi.js";
 import Clock from "./components/Clock.svelte";
 import Sysinfo from "./components/Sysinfo.svelte";
@@ -19,8 +17,8 @@ import type { TerminalClientHandle } from "./components/TerminalClient.svelte";
 // surface; parse cost stays out of the boot bundle). The chunk
 // load overlaps the option-list IPC at the use site.
 
-// Panel CSS loads lazily parallel with intro/fonts, same order (cascade is visual contract);
-// components are bundled, no class chunks. boot() starts it; initUI/initKeyboard await it.
+// Panel CSS loads lazily parallel with intro/fonts; order is
+// cascade contract. boot() starts it; initUI/initKeyboard await.
 export const PANEL_CSS = [
     "assets/css/media_player.css",
     "assets/css/filesystem.css",
@@ -73,15 +71,13 @@ const openSettingsStub = async () => {
     }
     return openSettingsReal();
 };
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.openSettings = openSettingsStub;
+publish("openSettings", openSettingsStub);
 // Editor/settings buttons call these as window globals. Lazy wrappers: implementations live in
 // the SettingsEditor chunk, loaded on first save (modal already pulled it in; cache hit).
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.writeFile = async (path: string, editor: HTMLTextAreaElement, status: HTMLElement) =>
-    (await import("./components/SettingsEditor.svelte")).writeFile(path, editor, status);
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.writeSettingsFile = async () => (await import("./components/SettingsEditor.svelte")).writeSettingsFile();
+publish("writeFile", async (path: string, editor: HTMLTextAreaElement, status: HTMLElement) =>
+    (await import("./components/SettingsEditor.svelte")).writeFile(path, editor, status)
+);
+publish("writeSettingsFile", async () => (await import("./components/SettingsEditor.svelte")).writeSettingsFile());
 
 // Shared exclusive-modal guard (Settings / ShortcutsHelp /
 // FuzzyFinder): each opener's own flag/DOM check only excluded
@@ -131,8 +127,8 @@ async function openSettingsReal(): Promise<void> {
 async function openSettingsModal(claim: object): Promise<void> {
     // Editor chunk loads in parallel with the option-list IPC.
     const editorChunk = import("./components/SettingsEditor.svelte");
-    // Option lists exclude the current value, as before; the
-    // component renders the current value as first option.
+    // Option lists exclude the current value; the component
+    // renders it as first option.
     const keyboards = (await window.edex.assets.listKeyboards()).filter((kb) => kb !== window.settings.keyboard);
     const themes = (await window.edex.assets.listThemes()).filter((th) => th !== window.settings.theme);
     const displays = await window.edex.app.getAllDisplays();
@@ -153,7 +149,7 @@ async function openSettingsModal(claim: object): Promise<void> {
         modal = new Modal(
             {
                 type: "custom",
-                titleHtml: `Settings <i>(v${window._escapeHtml(runtime.appInfo.version)})</i>`,
+                titleHtml: `Settings <i>(v${window._escapeHtml(runtime.appInfo?.version ?? "")})</i>`,
                 html: "",
                 buttons: [
                     {
@@ -213,13 +209,12 @@ async function openSettingsModal(claim: object): Promise<void> {
 }
 
 export function initPanels(): void {
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.mods = {} as Mods;
+    publish("mods", {} as Mods);
     window.edexState.mods = window.mods;
 
     // flushSync mounts: panel DOM must exist synchronously for
     // the fade query below, as with the class constructors.
-    // Left column, same construction order as before.
+    // Left column, fixed construction order.
     const leftCol = document.getElementById("mod_column_left") as HTMLElement;
     const rightCol = document.getElementById("mod_column_right") as HTMLElement;
     window.mods.clock = flushSync(() => mount(Clock, { target: leftCol }));

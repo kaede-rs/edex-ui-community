@@ -13,21 +13,15 @@
     import { sameWindowSize, windowSizeSnapshot, type WindowSize } from "../../lib/resizeThrottle.js";
     import { formatTerminalDimension } from "../../lib/terminalSize.js";
 
-    // Svelte port of classes/terminalClient.class.ts. This component
-    // renders no markup of its own: xterm imperatively owns the
-    // pre#terminalN element the shell already created, exactly as
-    // before. All initialization runs synchronously in the instance
-    // script so mount() returns with handle.term usable, matching
-    // the class constructor (callers writeln/focus immediately).
-    // No <style>: main_shell.css stays global and untouched.
-    // Props are read once at creation, as in the class constructor.
+    // Renders no markup: xterm imperatively owns the
+    // pre#terminalN element the shell already created. Init runs
+    // synchronously so mount() returns with handle.term usable
+    // (callers writeln/focus immediately). Props read once.
     let props: { options: TerminalClientOptions; handle: TerminalClientHandle } = $props();
     // svelte-ignore state_referenced_locally -- handle/props settled at mount, never reassigned
     const { options: opts, handle } = props;
 
-    // Renderer globals produced elsewhere (see context.ts /
-    // types/globals.d.ts); structural local view, resolved at call
-    // time as in the classic-script layout.
+    // Renderer globals produced elsewhere (see context.ts).
     const w = window;
 
     if (opts.role !== "client") throw new Error("Unknown purpose");
@@ -248,8 +242,8 @@
         if (closeNotified) return;
         closeNotified = true;
         // Release listeners/subscription/socket before the tab
-        // teardown in onclose wipes the container: extra tabs
-        // previously leaked all three per close.
+        // teardown in onclose wipes the container, or extra tabs
+        // leak all three per close.
         if (handle.destroy) handle.destroy();
         if (handle.onclose) handle.onclose(e);
     }
@@ -353,7 +347,6 @@
             fit();
         }
 
-        // See #397
         if (!w.settings.experimentalGlobeFeatures) return;
         // Scan only complete recent lines, bounded: a huge
         // output burst must not regex the whole chunk.
@@ -370,16 +363,19 @@
             for (const ip of new Set(ips)) {
                 if (added >= 8) break;
                 if (now - (recentMarkerIps.get(ip) ?? 0) < 10000) continue;
+                recentMarkerIps.delete(ip);
                 recentMarkerIps.set(ip, now);
                 added++;
                 w.mods.globe
                     .addTemporaryConnectedMarker(ip)
                     .catch((err: unknown) => console.warn(err));
             }
-            if (recentMarkerIps.size > 256) {
-                for (const [ip, at] of recentMarkerIps) {
-                    if (now - at >= 10000) recentMarkerIps.delete(ip);
-                }
+            // Hard cap, oldest first (Map insertion order, refreshed
+            // on re-add above): expiry-only pruning let a burst of
+            // fresh IPs grow the map without bound inside the
+            // cooldown window.
+            while (recentMarkerIps.size > 256) {
+                recentMarkerIps.delete(recentMarkerIps.keys().next().value as string);
             }
         }
     }
@@ -433,8 +429,8 @@
     // terminal ends — socket close, failed connect, or destroy()
     // at any point, including while a connect attempt is still
     // in flight (getConnection pending, or socket created but
-    // not yet open: those paths used to swallow the close, so
-    // the tab teardown behind onclose never ran). destroy()
+    // not yet open: those paths must not swallow the close, or
+    // the tab teardown behind onclose never runs). destroy()
     // therefore ends in notifyClose; its closeNotified guard
     // keeps the socket's own close event (fired by the close()
     // below) and a late connect rejection from re-firing it.

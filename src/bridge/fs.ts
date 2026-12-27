@@ -13,8 +13,8 @@ import {
     displayOnlyEntries,
     isUncShareRoot,
 } from "../lib/fsCapabilities.js";
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 import { registerFileBytes, registerMediaFile } from "../main/fileBytesServer.js";
 import { FS_ENTRY_KIND } from "../shared/rpcSchema.js";
 import { readFileCappedSync } from "../lib/jsonFile.js";
@@ -30,8 +30,6 @@ const OPEN_READ_WRITE = fs.constants.O_RDWR | (fs.constants.O_NONBLOCK ?? 0);
 // cases), so those keep the identity-pinned handle write, accepting possible partial content.
 // ACLs/xattrs are not carried across rename; mode bits are.
 
-// Write content to a fresh temp file beside targetPath; mode is
-// the permission bits to apply before rename. Returns temp path.
 async function writeSaveTemp(targetPath: string, content: string, mode?: number): Promise<string> {
     const dir = path.dirname(targetPath);
     const tmp = path.join(
@@ -273,7 +271,7 @@ function confirmContentKey(...parts: string[]): string {
     return hash.digest("hex");
 }
 
-type FsWriteDeps = Pick<BridgeContext, "fsCaps" | "requireAbsolutePath" | "reject" | "confirmInMain">;
+type FsWriteDeps = Pick<BootContext, "fsCaps" | "requireAbsolutePath" | "reject" | "confirmInMain">;
 
 async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: unknown): Promise<boolean> {
     const { fsCaps, requireAbsolutePath, reject, confirmInMain } = deps;
@@ -456,7 +454,7 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
 // Handler deps: the ctx fields fs handlers use, plus the mount refresher registerFsBridge
 // creates. Handlers are module-level so registerFsBridge is only the registration list.
 type FsDeps = Pick<
-    BridgeContext,
+    BootContext,
     "fsCaps" | "requireAbsolutePath" | "reject" | "confirmInMain" | "log" | "pushToRenderer"
 > & { refreshMountRoots: () => Promise<void> };
 
@@ -540,7 +538,7 @@ async function grantMount(deps: FsDeps, dirPath: unknown): Promise<boolean> {
 // Relative targets resolve against the link's dir (spelled, not
 // realpath'd); a UNC-spelled target is judged as spelled.
 export function linkTargetMustNotTouch(
-    fsCaps: Pick<BridgeContext["fsCaps"], "isSpelledOnlyPath" | "isSensitiveSpelling">,
+    fsCaps: Pick<BootContext["fsCaps"], "isSpelledOnlyPath" | "isSensitiveSpelling">,
     linkPath: string,
     target: string
 ): boolean {
@@ -986,7 +984,7 @@ function getMimeCharset(deps: FsDeps, type: unknown): string | false {
     return mimeCharset(type as string) || false;
 }
 
-export function registerFsBridge(ctx: BridgeContext): void {
+export function registerFsBridge(ctx: BootContext): void {
     const refreshMountRoots = createMountRootRefresher({
         probe: probeMountRoots,
         apply: (roots) => ctx.fsCaps.setMountRoots(roots),
@@ -1001,19 +999,19 @@ export function registerFsBridge(ctx: BridgeContext): void {
     const { fsCaps, requireAbsolutePath, reject, confirmInMain, log, pushToRenderer } = ctx;
     const deps: FsDeps = { fsCaps, requireAbsolutePath, reject, confirmInMain, log, pushToRenderer, refreshMountRoots };
     const watcher = createFsWatcher(deps);
-    invoke("fs", "grantMount", (dirPath) => grantMount(deps, dirPath));
-    invoke("fs", "listDir", (dirPath) => listDir(deps, dirPath));
-    invoke("fs", "watchDir", watcher.watchDir);
-    invoke("fs", "unwatch", watcher.unwatch);
-    invoke("fs", "exists", (targetPath) => exists(deps, targetPath));
-    invoke("fs", "readFile", (targetPath, encoding) => readFile(deps, targetPath, encoding));
-    invoke("fs", "readFileBytes", (targetPath) => readFileBytes(deps, targetPath));
-    invoke("fs", "mediaUrl", (targetPath) => mediaUrl(deps, targetPath));
-    invoke("fs", "writeFile", (targetPath, content) => writeEditorFile(ctx, targetPath, content));
-    invoke("fs", "getParentDir", (targetPath) =>
+    registerInvoke("fs", "grantMount", (dirPath) => grantMount(deps, dirPath));
+    registerInvoke("fs", "listDir", (dirPath) => listDir(deps, dirPath));
+    registerInvoke("fs", "watchDir", watcher.watchDir);
+    registerInvoke("fs", "unwatch", watcher.unwatch);
+    registerInvoke("fs", "exists", (targetPath) => exists(deps, targetPath));
+    registerInvoke("fs", "readFile", (targetPath, encoding) => readFile(deps, targetPath, encoding));
+    registerInvoke("fs", "readFileBytes", (targetPath) => readFileBytes(deps, targetPath));
+    registerInvoke("fs", "mediaUrl", (targetPath) => mediaUrl(deps, targetPath));
+    registerInvoke("fs", "writeFile", (targetPath, content) => writeEditorFile(ctx, targetPath, content));
+    registerInvoke("fs", "getParentDir", (targetPath) =>
         path.dirname(ctx.requireAbsolutePath(targetPath, "getParentDir path"))
     );
-    invoke("fs", "resolvePath", (base, ...parts) => resolveFsPath(deps, base, ...parts));
-    invoke("fs", "lookupMime", (ext) => lookupMime(deps, ext));
-    invoke("fs", "getMimeCharset", (type) => getMimeCharset(deps, type));
+    registerInvoke("fs", "resolvePath", (base, ...parts) => resolveFsPath(deps, base, ...parts));
+    registerInvoke("fs", "lookupMime", (ext) => lookupMime(deps, ext));
+    registerInvoke("fs", "getMimeCharset", (type) => getMimeCharset(deps, type));
 }

@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { normalizeEnv, normalizeShellArgs } from "../lib/settingsNormalize.js";
 import { safeParseSetting, settingSchemas } from "../lib/settingsSchema.js";
 import type { SettingKey } from "../lib/settingsSchema.js";
-import { FsCapabilities } from "../lib/fsCapabilities.js";
+import { canonicalRealpathSync, FsCapabilities } from "../lib/fsCapabilities.js";
 import { ConfirmQueue } from "../lib/confirmQueue.js";
 import { sanitizeConfirmDetail, sanitizeConfirmText } from "../lib/confirmText.js";
 import { mirrorAssetsAsync } from "../lib/assetMirror.js";
@@ -741,7 +741,7 @@ async function loadAndResolveSettings(ctx: BootContext, deps: InitDeps): Promise
     let realShell: string | undefined;
     if (path.isAbsolute(settings.shell)) {
         try {
-            realShell = fs.realpathSync(settings.shell);
+            realShell = canonicalRealpathSync(settings.shell);
         } catch {
             realShell = undefined;
         }

@@ -5,11 +5,15 @@ description: >-
     devkit into .hutch/devkit. Caller must run bun install first
     (sync loads electrobun.config.ts, which walks node_modules).
     ~/.hutch and .hutch are cached keyed by Hutch version +
-    hutch.config.ts; on a hit the installer download is skipped
-    but sync still runs. Only the build matrix saves (one leg
-    per OS/arch, no save races); other jobs restore-only. Pins
-    stay in the workflow env and are passed in; bump version +
-    both installer hashes together there.
+    hutch.config.ts + both installer hashes; on a hit the
+    installer download is skipped but sync still runs, so the
+    cached binaries are only as trustworthy as whoever saved
+    them: saving is restricted to refs/heads/main (a PR leg in
+    save mode restores read-only instead), and any installer
+    hash bump misses the old cache. Only the build matrix saves
+    (one leg per OS/arch, no save races); other jobs
+    restore-only. Pins stay in the workflow env and are passed
+    in; bump version + both installer hashes together there.
 inputs:
     version:
         description: Hutch version to install
@@ -29,22 +33,22 @@ runs:
     steps:
         - name: Cache Hutch + devkit
           id: hutch-cache
-          if: inputs.cache-mode == 'save'
+          if: inputs.cache-mode == 'save' && github.ref == 'refs/heads/main'
           uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
           with:
               path: |
                   ~/.hutch
                   .hutch
-              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts') }}
+              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts') }}-${{ inputs.install-sh-sha256 }}-${{ inputs.install-ps1-sha256 }}
         - name: Restore Hutch + devkit cache
           id: hutch-cache-restore
-          if: inputs.cache-mode == 'restore'
+          if: inputs.cache-mode == 'restore' || (inputs.cache-mode == 'save' && github.ref != 'refs/heads/main')
           uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
           with:
               path: |
                   ~/.hutch
                   .hutch
-              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts') }}
+              key: ${{ runner.os }}-${{ runner.arch }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts') }}-${{ inputs.install-sh-sha256 }}-${{ inputs.install-ps1-sha256 }}
         - name: Install Hutch (pinned, hash-verified)
           if: runner.os != 'Windows' && steps.hutch-cache.outputs.cache-hit != 'true' && steps.hutch-cache-restore.outputs.cache-hit != 'true'
           shell: bash

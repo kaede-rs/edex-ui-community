@@ -59,7 +59,6 @@ let totalRemoved = 0;
 if (fs.existsSync(buildOutput)) {
     for (const envDir of fs.readdirSync(buildOutput, { withFileTypes: true })) {
         if (!envDir.isDirectory()) continue;
-        // <env>-<os>-<arch>: prune linux-x64 targets only (see header).
         if (!/(^|-)linux-x64(-|$)/.test(envDir.name)) continue;
         const envPath = path.join(buildOutput, envDir.name);
         for (const appDir of fs.readdirSync(envPath, { withFileTypes: true })) {

@@ -1,6 +1,5 @@
-// Shortcuts namespace of the window.edex bridge: main registers
-// global shortcuts and forwards triggers; shell-command shortcuts
-// not in shortcuts.json need main confirmation first.
+// Shell-command shortcuts not in shortcuts.json need main
+// confirmation first.
 import { appShortcutsConfirmationDetail, shellShortcutsConfirmationDetail } from "../lib/confirmPolicy.js";
 import { confirmRefusalMessage } from "../lib/confirmQueue.js";
 import {
@@ -9,8 +8,8 @@ import {
     createShortcutsCapper,
     darwinCmdTrigger,
 } from "../lib/shortcutsPolicy.js";
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
 // Renderer-supplied shortcut descriptor; fields stay unknown
 // until the per-entry guards in registerAll narrow them.
@@ -22,15 +21,15 @@ interface ShortcutDescriptor {
     [key: string]: unknown;
 }
 
-export function registerShortcutsBridge(ctx: BridgeContext): void {
-    const { readJsonFile, confirmInMain, reject, log: signale } = ctx;
+export function registerShortcutsBridge(ctx: BootContext): void {
+    const { readJsonFile, confirmInMain, reject, log } = ctx;
     const { shortcutsFile } = ctx.paths;
-    const capShortcuts = createShortcutsCapper((message) => signale.warn(message));
+    const capShortcuts = createShortcutsCapper((message) => log.warn(message));
     // Global shortcuts: main registers, forwards the descriptor; renderer owns the action. Trigger
     // is a string, type app|shell, app actions allowlisted (TAB_X -> TAB_1..TAB_5, first X in the
     // trigger, as the renderer did), shell commands main never executes. Failed registrations are
     // per-trigger, not fatal. Full descriptor forwarded: renderer needs type + linebreak.
-    invoke("shortcuts", "registerAll", async (shortcuts) => {
+    registerInvoke("shortcuts", "registerAll", async (shortcuts) => {
         if (!Array.isArray(shortcuts)) {
             reject(`shortcuts must be an array of at most ${MAX_SHORTCUTS} entries`);
         }
@@ -153,7 +152,6 @@ export function registerShortcutsBridge(ctx: BridgeContext): void {
                 failed.push(s.trigger as string);
                 continue;
             }
-            // Expand TAB_X into five registrations (TAB_1..TAB_5).
             const expansions =
                 s.type === "app" && s.action === "TAB_X"
                     ? [1, 2, 3, 4, 5].map((i) => ({
@@ -183,8 +181,6 @@ export function registerShortcutsBridge(ctx: BridgeContext): void {
                     else failed.push(accel);
                 };
                 registerOne(trigger, descriptor);
-                // macOS: Cmd twin alongside the Ctrl original,
-                // through the same registered/failed reporting.
                 const cmdTrigger =
                     s.type === "app" ? darwinCmdTrigger(trigger, ctx.platform ?? process.platform) : null;
                 if (
@@ -199,7 +195,7 @@ export function registerShortcutsBridge(ctx: BridgeContext): void {
         }
         return { registered, failed };
     });
-    invoke("shortcuts", "unregisterAll", () => {
+    registerInvoke("shortcuts", "unregisterAll", () => {
         ctx.unregisterAllGlobalShortcuts();
         return true;
     });

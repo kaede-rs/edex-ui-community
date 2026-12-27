@@ -2,12 +2,8 @@
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
 
-    // Svelte port of classes/clock.class.ts. Markup, ids, class
-    // strings and the 1s poll are identical; global CSS untouched.
-    // Idiomatic-new-code example (see CONTRIBUTING): the tick only
-    // replaces `now`; the digit markup is $derived from it. The
-    // instance API (updateClock/getLastTime/isTwelveHours) stays
-    // for parity callers.
+    // The tick only replaces `now`; digit markup is $derived.
+    // Instance API stays for parity callers.
     const twelveHours = window.settings.clockHours === 12;
 
     let now = $state.raw(new Date());

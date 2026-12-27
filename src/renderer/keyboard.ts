@@ -1,15 +1,12 @@
-// On-screen keyboard mount/remake. The placeholder section in
-// buildShell keeps the body position; the component section
-// carries the same id/initial style.
 import { flushSync, mount, unmount } from "svelte";
+import { publish } from "./context.js";
 import { loadPanelClasses } from "./panels.js";
 import Keyboard from "./components/Keyboard.svelte";
 import { keyboardApi, loadKeyboardLayout, type KeyboardLayout } from "./components/keyboardState.js";
 
 // Publish before any <section id="keyboard"> exists: named access would make window.keyboard
 // that element, and `if (window.keyboard)` callers would call methods it lacks. Stubs pre-mount.
-// eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-window.keyboard = keyboardApi;
+publish("keyboard", keyboardApi);
 // TerminalClient gates stdout audio on passwordMode === "false"; initialize to the section's
 // dataset default or the gate stays shut (undefined) until mount. ??= keeps a pre-set "true"
 // on the safe gated side.
@@ -26,8 +23,7 @@ function mountKeyboard(layout: KeyboardLayout): void {
         mount(Keyboard, { target: document.body, anchor: placeholder, props: { layout } })
     ) as Record<string, unknown>;
     placeholder.remove();
-    // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
-    window.keyboard = keyboardApi;
+    publish("keyboard", keyboardApi);
 }
 
 // Layout JSON is user-editable: usable = at least one row with a key Keyboard.svelte renders

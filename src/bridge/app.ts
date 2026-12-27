@@ -1,16 +1,16 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { invoke, send } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke, registerSend } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 import { fontsBaseUrl } from "../main/fileBytesServer.js";
 import { readFileCappedSync } from "../lib/jsonFile.js";
 
-export function registerAppBridge(ctx: BridgeContext): void {
+export function registerAppBridge(ctx: BootContext): void {
     const { version, bootTiming } = ctx;
     const { userDataDir, themesDir, kblayoutsDir, fontsDir } = ctx.paths;
     let cachedIsArch: boolean | null = null;
-    invoke("app", "getAppInfo", () => {
+    registerInvoke("app", "getAppInfo", () => {
         if (cachedIsArch === null) {
             try {
                 cachedIsArch =
@@ -39,11 +39,10 @@ export function registerAppBridge(ctx: BridgeContext): void {
             resolvedShell: ctx.resolvedShell,
         };
     });
-    invoke("app", "getPaths", () => ({
+    registerInvoke("app", "getPaths", () => ({
         userData: userDataDir,
         themesDir,
-        // The const is named kblayoutsDir in _boot.js; the bridge property
-        // stays keyboardsDir (what the renderer reads).
+        // keyboardsDir is the name the renderer reads.
         keyboardsDir: kblayoutsDir,
         // Renderer only builds FontFace URLs from fontsDir; on
         // views:// an fs path would 404, so hand it the loopback
@@ -51,15 +50,15 @@ export function registerAppBridge(ctx: BridgeContext): void {
         fontsDir: fontsBaseUrl(fontsDir),
         geoIPCacheDir: path.join(userDataDir, "geoIPcache"),
     }));
-    invoke("app", "getUptime", () => os.uptime());
-    invoke("app", "getAllDisplays", () => ctx.getAllDisplays());
-    send("app", "focus", () => {
+    registerInvoke("app", "getUptime", () => os.uptime());
+    registerInvoke("app", "getAllDisplays", () => ctx.getAllDisplays());
+    registerSend("app", "focus", () => {
         if (ctx.win && !ctx.win.isDestroyed) ctx.win.focus();
     });
     // Renderer boot milestones: fixed label set, stamped on the process.uptime origin so renderer
     // and main share one clock; rendererMs logged alongside when supplied.
     const RENDERER_BOOT_LABELS = new Set(["terminal visible + focused", "first-contentful-paint"]);
-    send("app", "bootTiming", (label, rendererMs, timeOrigin) => {
+    registerSend("app", "bootTiming", (label, rendererMs, timeOrigin) => {
         if (typeof label !== "string" || !RENDERER_BOOT_LABELS.has(label)) return;
         // Convert performance.now() (navigation origin) via timeOrigin onto the process-start clock,
         // so the stamp is event time, not IPC arrival, on the main-side clock.
@@ -80,6 +79,6 @@ export function registerAppBridge(ctx: BridgeContext): void {
         }
         bootTiming(label);
     });
-    send("app", "quit", () => ctx.quit());
-    send("app", "relaunch", () => ctx.relaunch());
+    registerSend("app", "quit", () => ctx.quit());
+    registerSend("app", "relaunch", () => ctx.relaunch());
 }

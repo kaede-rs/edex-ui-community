@@ -1,12 +1,10 @@
-// Net namespace of the window.edex bridge: external-IP lookup and
-// connectivity ping, both pinned to configured/local addresses.
 import * as https from "node:https";
 import * as net from "node:net";
 import * as os from "node:os";
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
-export function registerNetBridge(ctx: BridgeContext): void {
+export function registerNetBridge(ctx: BootContext): void {
     const { readSettingsSync, reject } = ctx;
     // net: mirrors Netstat — myexternalip.com request + TCP ping, 1900ms timeout. localAddress must
     // be an interface address, response status/size validated, ping only to configured pingAddr:80
@@ -23,7 +21,7 @@ export function registerNetBridge(ctx: BridgeContext): void {
         if (!known) reject("localAddress is not a local interface address");
         return localAddress as string;
     }
-    invoke("net", "getExternalIp", async (localAddress) => {
+    registerInvoke("net", "getExternalIp", async (localAddress) => {
         if (readSettingsSync().externalIpLookup === false) {
             reject("external IP lookup disabled in settings");
         }
@@ -89,7 +87,7 @@ export function registerNetBridge(ctx: BridgeContext): void {
             req.on("error", settleReject);
         });
     });
-    invoke("net", "ping", async (target, port, localAddress) => {
+    registerInvoke("net", "ping", async (target, port, localAddress) => {
         const configured = readSettingsSync().pingAddr || "1.1.1.1";
         if (target !== configured && target !== "1.1.1.1") {
             reject("ping target must be the configured pingAddr");

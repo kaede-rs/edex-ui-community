@@ -1,9 +1,7 @@
 <script module lang="ts">
     import type { ModalButton, ModalHandle, ModalOptions } from "./componentTypes.js";
 
-    // window.modals registry: modal.class.ts initialized it at load;
-    // ??= so a still-loaded classic copy is not wiped during the
-    // transition.
+    // ??= so an existing registry is not wiped on re-load.
     if (typeof window !== "undefined") {
         // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
         window.modals ??= {};
@@ -21,19 +19,13 @@
     // typechecks without depending on declaration merge order.
     const w = window;
 
-    // Svelte port of classes/modal.class.ts. Markup is byte-equivalent
-    // to the DOM-API construction: div#modal_<id>.modal_popup appended
-    // to body (mount target / parent fragment), h1 title, custom
-    // content nodes unwrapped as direct children, buttons container
-    // as last child (modal.css targets div:last-child). No <style>:
-    // modal.css stays global and untouched.
-    //
-    // Title/message are untrusted strings and render as text, never
-    // HTML. Only options.html / titleHtml / messageHtml / children —
-    // app-generated templates whose interpolations callers escape —
-    // are parsed as HTML, exactly as before.
-    // Props are read once at creation, as in the class constructor;
-    // capture them into consts so later references are plain locals.
+    // Buttons container must stay the last child (modal.css
+    // targets div:last-child); content nodes are direct children.
+    // Title/message are untrusted and render as text, never HTML.
+    // Only options.html/titleHtml/messageHtml/children —
+    // app-generated templates whose interpolations callers
+    // escape — are parsed as HTML.
+    // Props are read once at creation; capture into consts.
     let props: {
         options: ModalOptions;
         onclose?: () => void;
@@ -61,7 +53,6 @@
     const augs: string[] = [];
     let zindex: number;
 
-    // Reserve a slot in w.modals
     w.modals[id] = {} as ModalHandle;
 
     switch (type) {
@@ -220,7 +211,6 @@
             }
         });
 
-        // Allow dragging the modal around
         const draggedModal = node as DraggedModal;
         const dragTarget = node.querySelector("h1:first-child") as HTMLElement;
 

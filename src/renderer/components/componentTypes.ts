@@ -11,8 +11,7 @@ export type ModalOptions = {
     html?: string;
     buttons?: ModalButton[];
 };
-// Imperative instance shape, identical to the old Modal class
-// instance: callers and window.modals hold this object.
+// Callers and window.modals hold this object.
 export type ModalHandle = {
     type: string;
     id: string;
@@ -81,8 +80,7 @@ export type TerminalClientHandle = {
     };
 };
 
-// Imperative instance shape, identical to the old FuzzyFinder
-// class instance (window.activeFuzzyFinder holds this object).
+// window.activeFuzzyFinder holds this object.
 export type FuzzyFinderHandle = {
     disp: ModalHandle;
     input: HTMLInputElement;

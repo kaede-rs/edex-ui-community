@@ -2,9 +2,8 @@ import { Modal } from "./components/modalApi.js";
 
 export class UpdateChecker {
     constructor() {
-        // The GitHub check lives in main now (edex.update): it fetches
-        // the latest release, compares it against the running version
-        // and returns {status, tag, url} (or {status: "failed"}).
+        // Main owns the GitHub check (edex.update) and returns
+        // {status, tag, url} (or {status: "failed"}).
         this._check().catch((e: unknown) => this._fail(e));
     }
 

@@ -106,10 +106,8 @@
         }
     });
 
-    // Parse keymap into render-ready rows. The class version
-    // mutated keyObj in place (icon name slice, CTRLSEQ replace);
-    // here the same transforms run on a clone so the layout prop
-    // is not modified.
+    // Transforms (icon name slice, CTRLSEQ replace) run on a
+    // clone so the layout prop is not modified.
     type PreparedKey = {
         kind: "spacebar" | "enter" | "icon" | "normal";
         name: string;
@@ -190,12 +188,10 @@
                 .map(prepareKey),
         }));
 
-    // Key element cache for findKey: keydown/keyup used to run
-    // up to four document.querySelector scans per event. bindKey
-    // registers each element under its dataset commands as the
-    // layout mounts (first in DOM order wins, matching
-    // querySelector) and unregisters on destroy, so a remount
-    // with a new layout rebuilds the cache from scratch.
+    // Key element cache for findKey (else up to four
+    // querySelector scans per key event). bindKey registers each
+    // element under its dataset commands (first in DOM order
+    // wins, matching querySelector), unregisters on destroy.
     const keyElements = new Map<string, HTMLElement>();
     const enterKeyElements: HTMLElement[] = [];
     const KEY_ATTRS = ["cmd", "shift_cmd", "ctrl_cmd", "alt_cmd"] as const;
@@ -220,8 +216,7 @@
         return keyElements.get(`${attr}\0${value}`) ?? null;
     }
 
-    // Handler-property assignment identical to the class version:
-    // touch/blur handlers invoke key.onmousedown/onmouseup
+    // Touch/blur handlers invoke key.onmousedown/onmouseup
     // directly, so these must stay properties, not listeners.
     function clearHold(el: KeyElement): void {
         clearTimeout(el.holdTimeout);
@@ -229,15 +224,48 @@
         el.holdTimeout = undefined;
         el.holdInterval = undefined;
     }
-    // A modifier released off-element (drag off, blur) never gets
-    // mouseup: reset it wherever the press ends, or it sticks on.
-    function resetModifier(el: KeyElement): boolean {
+    // A modifier flag is the OR of its holders: physical keys
+    // (by code, so the other side counts) and on-screen keys
+    // (by element). Releasing one holder — mouseup, drag-off
+    // mouseleave, physical keyup — must not clear a modifier
+    // another holder still holds; a mouse merely crossing an
+    // on-screen modifier holds nothing and clears nothing.
+    type Modifier = "CTRL" | "SHIFT" | "ALT";
+    const MODIFIER_DATASET = { CTRL: "isCtrlOn", SHIFT: "isShiftOn", ALT: "isAltOn" } as const;
+    const MODIFIER_CODES: Record<Modifier, string[]> = {
+        CTRL: ["ControlLeft", "ControlRight"],
+        SHIFT: ["ShiftLeft", "ShiftRight"],
+        ALT: ["AltLeft", "AltRight"],
+    };
+    const physicalModifiers = new Set<string>();
+    const onscreenModifiers = new Map<KeyElement, Modifier>();
+    function syncModifier(mod: Modifier): void {
+        const held =
+            MODIFIER_CODES[mod].some((code) => physicalModifiers.has(code)) ||
+            [...onscreenModifiers.values()].includes(mod);
+        container.dataset[MODIFIER_DATASET[mod]] = String(held);
+    }
+    function pressModifier(el: KeyElement): boolean {
         const match = /^ESCAPED\|-- (CTRL|SHIFT|ALT)/.exec(el.dataset.cmd ?? "");
         if (!match) return false;
-        if (match[1] === "CTRL") container.dataset.isCtrlOn = "false";
-        if (match[1] === "SHIFT") container.dataset.isShiftOn = "false";
-        if (match[1] === "ALT") container.dataset.isAltOn = "false";
+        onscreenModifiers.set(el, match[1] as Modifier);
+        syncModifier(match[1] as Modifier);
         return true;
+    }
+    function releaseModifier(el: KeyElement): boolean {
+        const mod = onscreenModifiers.get(el);
+        if (!mod) return false;
+        onscreenModifiers.delete(el);
+        syncModifier(mod);
+        return true;
+    }
+    function physicalModifier(code: string, held: boolean): void {
+        for (const mod of Object.keys(MODIFIER_CODES) as Modifier[]) {
+            if (!MODIFIER_CODES[mod].includes(code)) continue;
+            if (held) physicalModifiers.add(code);
+            else physicalModifiers.delete(code);
+            syncModifier(mod);
+        }
     }
     function bindKey(node: HTMLElement, key: PreparedKey) {
         const el = node as KeyElement;
@@ -279,17 +307,8 @@
             };
         } else {
             el.onmousedown = (e) => {
-                if (/^ESCAPED\|-- (CTRL|SHIFT|ALT){1}.*/.test(el.dataset.cmd as string)) {
-                    const cmd = (el.dataset.cmd as string).slice(11);
-                    if (cmd.startsWith("CTRL")) {
-                        container.dataset.isCtrlOn = "true";
-                    }
-                    if (cmd.startsWith("SHIFT")) {
-                        container.dataset.isShiftOn = "true";
-                    }
-                    if (cmd.startsWith("ALT")) {
-                        container.dataset.isAltOn = "true";
-                    }
+                if (pressModifier(el)) {
+                    // Modifier held until mouseup/mouseleave.
                 } else {
                     clearHold(el);
                     el.holdTimeout = setTimeout(() => {
@@ -306,17 +325,8 @@
                 e.preventDefault();
             };
             el.onmouseup = () => {
-                if (/^ESCAPED\|-- (CTRL|SHIFT|ALT){1}.*/.test(el.dataset.cmd as string)) {
-                    const cmd = (el.dataset.cmd as string).slice(11);
-                    if (cmd.startsWith("CTRL")) {
-                        container.dataset.isCtrlOn = "false";
-                    }
-                    if (cmd.startsWith("SHIFT")) {
-                        container.dataset.isShiftOn = "false";
-                    }
-                    if (cmd.startsWith("ALT")) {
-                        container.dataset.isAltOn = "false";
-                    }
+                if (releaseModifier(el)) {
+                    // Only this element's hold is released.
                 } else {
                     clearTimeout(el.holdTimeout);
                     clearInterval(el.holdInterval);
@@ -329,16 +339,17 @@
             };
         }
 
-        // See #229
+        // Released off-element (drag off) never gets mouseup.
         el.onmouseleave = () => {
             clearHold(el);
-            resetModifier(el);
+            releaseModifier(el);
         };
 
         return {
             destroy() {
                 unregisterKey(el);
                 clearHold(el);
+                releaseModifier(el);
                 el.onmousedown = null;
                 el.onmouseup = null;
                 el.onmouseleave = null;
@@ -346,12 +357,9 @@
         };
     }
 
-    // Bind actual keyboard actions to on-screen animations (for
-    // use without a touchscreen). Lookup order unchanged: basic
-    // cmd/shift_cmd, special keys by code, then ctrl/alt symbols.
-    // Map keys are raw dataset values, so quote/backslash keys
-    // need no selector escaping (the old querySelector threw on
-    // a backslash key).
+    // Lookup order: basic cmd/shift_cmd, special keys by code,
+    // then ctrl/alt symbols. Map keys are raw dataset values, so
+    // quote/backslash keys need no selector escaping.
     const SPECIAL_KEY_CMDS: Record<string, string> = {
         ShiftLeft: "ESCAPED|-- SHIFT: LEFT",
         ShiftRight: "ESCAPED|-- SHIFT: RIGHT",
@@ -387,12 +395,7 @@
             cachedKey("cmd", "ESCAPED|-- CTRL: LEFT")?.setAttribute("class", "keyboard_key");
         }
 
-        // See #440
-        if (e.code === "ControlLeft" || e.code === "ControlRight")
-            container.dataset.isCtrlOn = "true";
-        if (e.code === "ShiftLeft" || e.code === "ShiftRight")
-            container.dataset.isShiftOn = "true";
-        if (e.code === "AltLeft" || e.code === "AltRight") container.dataset.isAltOn = "true";
+        physicalModifier(e.code, true);
         // Physical CapsLock: mirror the OS modifier state (the
         // keydown already carries the toggled state, and holding
         // the key repeats keydown without re-toggling). The old
@@ -415,7 +418,6 @@
             key.setAttribute("class", "keyboard_key active");
         }
 
-        // See #516
         if (
             e.repeat === false ||
             (e.repeat === true &&
@@ -429,18 +431,9 @@
     }
 
     function keyupHandler(e: KeyboardEvent): void {
-        // See #330
         if (e.key === "Control" && e.getModifierState("AltGraph")) return;
 
-        // See #440. getModifierState reflects the other side
-        // still held; a plain "false" dropped it early.
-        const held = (name: string): string =>
-            typeof e.getModifierState === "function" ? String(e.getModifierState(name)) : "false";
-        if (e.code === "ControlLeft" || e.code === "ControlRight")
-            container.dataset.isCtrlOn = held("Control");
-        if (e.code === "ShiftLeft" || e.code === "ShiftRight")
-            container.dataset.isShiftOn = held("Shift");
-        if (e.code === "AltLeft" || e.code === "AltRight") container.dataset.isAltOn = held("Alt");
+        physicalModifier(e.code, false);
 
         const key = findKey(e);
         if (key === null) return;
@@ -466,6 +459,8 @@
     function blurHandler(): void {
         // keyup/mouseup can be lost with focus: no modifier or
         // hold-repeat may survive a blur.
+        physicalModifiers.clear();
+        onscreenModifiers.clear();
         container.dataset.isCtrlOn = "false";
         container.dataset.isShiftOn = "false";
         container.dataset.isAltOn = "false";
@@ -535,8 +530,7 @@
 
     function setup(node: HTMLElement) {
         container = node;
-        // setAttribute (not Svelte's set_style) so the style
-        // string stays byte-identical to the class version's.
+        // setAttribute, not Svelte's set_style: exact string.
         node.setAttribute("style", initialStyle);
         keyboardApi.container = node;
         resetKeyboardLink();

@@ -98,6 +98,15 @@ function checksumPathFor(cacheDir: string): string {
     return path.join(cacheDir, `${DB_NAME}.sha256`);
 }
 
+// Sha256 of the extracted DB itself, beside the tarball checksum:
+// the checksum-match skip re-verifies the copy on disk against it
+// before extending downloadedAt, so a locally corrupted DB cannot
+// renew its own age clock. Absent on pre-existing copies; those
+// re-download once to establish it.
+function dbChecksumPathFor(cacheDir: string): string {
+    return path.join(cacheDir, `${DB_NAME}.mmdb.sha256`);
+}
+
 async function readStoredChecksum(cacheDir: string): Promise<string | null> {
     try {
         const text = (await readFileCapped(checksumPathFor(cacheDir), MAX_CHECKSUM_BYTES)).toString("utf8");
@@ -139,12 +148,45 @@ async function writeMeta(cacheDir: string, meta: GeoDbMeta): Promise<void> {
     await writeFileAtomic(metaPathFor(cacheDir), Buffer.from(JSON.stringify(meta)));
 }
 
+// Hash the DB on disk (streamed: ~70MB must not buffer whole).
+// False on any read failure, size drift, or hash mismatch.
+async function dbIntact(cacheDir: string): Promise<boolean> {
+    let expected: string;
+    try {
+        expected = (await readFileCapped(dbChecksumPathFor(cacheDir), MAX_CHECKSUM_BYTES))
+            .toString("utf8")
+            .trim()
+            .toLowerCase();
+    } catch {
+        return false;
+    }
+    if (!/^[0-9a-f]{64}$/.test(expected)) return false;
+    try {
+        const handle = await fs.promises.open(
+            dbPathFor(cacheDir),
+            fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0)
+        );
+        try {
+            const stat = await handle.stat();
+            if (!stat.isFile() || stat.size === 0 || stat.size > MAX_DB_BYTES) return false;
+            const hash = crypto.createHash("sha256");
+            for await (const chunk of handle.createReadStream()) hash.update(chunk as Buffer);
+            return hash.digest("hex") === expected;
+        } finally {
+            await handle.close().catch(() => {});
+        }
+    } catch {
+        return false;
+    }
+}
+
 // Delete the cached database and its metadata. Used when the
 // license key is removed and when a stale copy cannot refresh.
 export async function deleteGeoDb(cacheDir: string): Promise<void> {
     await fs.promises.rm(dbPathFor(cacheDir), { force: true });
     await fs.promises.rm(metaPathFor(cacheDir), { force: true });
     await fs.promises.rm(checksumPathFor(cacheDir), { force: true });
+    await fs.promises.rm(dbChecksumPathFor(cacheDir), { force: true });
 }
 
 // Read a body with a hard cap enforced while streaming: exceeding it cancels the transfer
@@ -200,6 +242,10 @@ async function fetchWithAuthRedirect(
         const location = response.headers?.get?.("location");
         if (!location) return response;
         const next = new URL(location, current);
+        // Release the redirect response body before the next hop:
+        // an unconsumed body pins the connection (and its buffers)
+        // until GC/timeout.
+        await response.body?.cancel().catch(() => {});
         if (next.protocol !== "https:") throw new Error("geo DB download redirected off https");
         if (next.origin !== new URL(current).origin) {
             const { Authorization: _dropped, ...rest } = currentHeaders;
@@ -257,9 +303,11 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
         const checksumText = (await readBodyCapped(checksumResponse, MAX_CHECKSUM_BYTES)).toString("utf8");
         const remoteChecksum = (checksumText.trim().split(/\s+/)[0] || "").toLowerCase();
         if (!/^[0-9a-f]{64}$/.test(remoteChecksum)) throw new Error("geo DB checksum from MaxMind is malformed");
-        if (hasDb && meta && (await readStoredChecksum(cacheDir)) === remoteChecksum) {
-            // Same release as the copy on disk: confirmed current, so
-            // the age clock restarts without re-downloading the tarball.
+        if (hasDb && meta && (await readStoredChecksum(cacheDir)) === remoteChecksum && (await dbIntact(cacheDir))) {
+            // Same release as the copy on disk and the copy itself
+            // verifies: confirmed current, so the age clock restarts
+            // without re-downloading the tarball. A corrupt/legacy
+            // copy falls through and re-downloads instead.
             await writeMeta(cacheDir, { downloadedAt: now, lastCheckedAt: now });
             return dbPath;
         }
@@ -276,6 +324,7 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
         // truncated database where the reader expects a valid one.
         await writeFileAtomic(dbPath, db);
         await writeFileAtomic(checksumPathFor(cacheDir), Buffer.from(remoteChecksum));
+        await writeFileAtomic(dbChecksumPathFor(cacheDir), Buffer.from(sha256Hex(db)));
         await writeMeta(cacheDir, { downloadedAt: now, lastCheckedAt: now });
         return dbPath;
     } catch (err) {

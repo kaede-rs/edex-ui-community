@@ -6,10 +6,10 @@ import { isDeniedSettingsEnvKey } from "../lib/settingsNormalize.js";
 import { deleteGeoDb } from "../lib/geoDbDownload.js";
 import { createShortcutsCapper } from "../lib/shortcutsPolicy.js";
 import { MAXMIND_UNCHANGED } from "../shared/settingsSecrets.js";
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
-export function registerSettingsBridge(ctx: BridgeContext): void {
+export function registerSettingsBridge(ctx: BootContext): void {
     const {
         readSettingsSync,
         validateSettingsSemantics,
@@ -17,21 +17,21 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
         reject,
         readJsonFile,
         writeFileAtomicSync,
-        log: signale,
+        log,
     } = ctx;
     const { settingsFile, shortcutsFile, lastWindowStateFile, userDataDir } = ctx.paths;
     // Strict validation is the valibot schema in lib/settingsSchema.ts; here only wired to
     // warn + reject. Raw settings saved as sent,
     // not schema output. Credentials redacted to a sentinel (editor shows ********); saveSettings
     // maps the sentinel back to the stored value.
-    invoke("settings", "getSettings", () => {
+    registerInvoke("settings", "getSettings", () => {
         const settings = { ...readSettingsSync() } as Record<string, unknown>;
         for (const key of ["maxmindAccountId", "maxmindLicenseKey"]) {
             if (settings[key]) settings[key] = MAXMIND_UNCHANGED;
         }
         return settings;
     });
-    invoke("settings", "saveSettings", async (settings) => {
+    registerInvoke("settings", "saveSettings", async (settings) => {
         let baselineUnreadable = false;
         const readOnDisk = (): unknown => {
             try {
@@ -106,7 +106,7 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
                     // eslint-disable-next-line no-control-regex -- matching controls is the point
                     key.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, "?").slice(0, 64)
                 );
-                signale.warn(`settings.env keys not allowed, dropped on save: ${shown.join(", ")}`);
+                log.warn(`settings.env keys not allowed, dropped on save: ${shown.join(", ")}`);
             }
         }
         try {
@@ -124,7 +124,24 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
         // a baseline that keeps moving fails closed.
         const confirmationFor = (baseline: unknown): ReturnType<typeof settingsChangeConfirmation> => {
             try {
-                return settingsChangeConfirmation(baseline, settings);
+                const confirmation = settingsChangeConfirmation(baseline, settings);
+                // Unreadable baseline (not ENOENT) is not "no change":
+                // the write overwrites whatever is stored, credentials
+                // included, even when the payload itself looks like a
+                // no-op against an empty baseline. Confirm the overwrite
+                // itself; sentinel saves already refuse above.
+                if (!baselineUnreadable) return confirmation;
+                const overwrite = {
+                    reason: "unreadable current settings file",
+                    detail:
+                        "settings.json exists but could not be read; saving overwrites it, " +
+                        "including any stored credentials.",
+                };
+                if (!confirmation) return overwrite;
+                return {
+                    reason: `${overwrite.reason}; ${confirmation.reason}`,
+                    detail: `${overwrite.detail}\n\n${confirmation.detail}`,
+                };
             } catch (err) {
                 // Detail too large to show in full: refuse rather
                 // than let Allow cover hidden content.
@@ -166,7 +183,7 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
         const hasCredentials = next.maxmindAccountId && next.maxmindLicenseKey;
         if (hadCredentials && !hasCredentials) {
             deleteGeoDb(path.join(userDataDir, "geoIPcache")).catch((err) =>
-                signale.warn(`Could not delete GeoIP database after credential removal: ${(err as Error).message}`)
+                log.warn(`Could not delete GeoIP database after credential removal: ${(err as Error).message}`)
             );
         }
         return true;
@@ -174,22 +191,22 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
     // Truncate here too (warn once): the renderer keeps this
     // list and re-sends it to registerAll on every focus, so it
     // should never hold more than the cap in the first place.
-    const capShortcuts = createShortcutsCapper((message) => signale.warn(message));
-    invoke("settings", "getShortcuts", () => {
+    const capShortcuts = createShortcutsCapper((message) => log.warn(message));
+    registerInvoke("settings", "getShortcuts", () => {
         try {
             const shortcuts = readJsonFile(shortcutsFile);
             return Array.isArray(shortcuts) ? capShortcuts(shortcuts) : [];
         } catch (err) {
-            signale.warn(`Could not read shortcuts file, using none: ${(err as Error).message}`);
+            log.warn(`Could not read shortcuts file, using none: ${(err as Error).message}`);
             return [];
         }
     });
-    invoke("settings", "getWindowState", () => {
+    registerInvoke("settings", "getWindowState", () => {
         try {
             const state = readJsonFile(lastWindowStateFile) as { useFullscreen?: unknown } | null;
             return state && typeof state.useFullscreen === "boolean" ? state : { useFullscreen: true };
         } catch (err) {
-            signale.warn(`Could not read window state file, using defaults: ${(err as Error).message}`);
+            log.warn(`Could not read window state file, using defaults: ${(err as Error).message}`);
             return { useFullscreen: true };
         }
     });
@@ -198,17 +215,17 @@ export function registerSettingsBridge(ctx: BridgeContext): void {
 // Theme/keyboard hotswitch overrides. Registered with the
 // other handlers at boot because the renderer reads them
 // during its own boot; the values live here, not in _boot.
-export function registerSettingsOverrides(ctx: BridgeContext): void {
+export function registerSettingsOverrides(ctx: BootContext): void {
     const { requireName } = ctx;
     let themeOverride: string | null = null;
     let kbOverride: string | null = null;
-    invoke("settings", "getThemeOverride", () => themeOverride);
-    invoke("settings", "getKbOverride", () => kbOverride);
-    invoke("settings", "setThemeOverride", (name) => {
+    registerInvoke("settings", "getThemeOverride", () => themeOverride);
+    registerInvoke("settings", "getKbOverride", () => kbOverride);
+    registerInvoke("settings", "setThemeOverride", (name) => {
         themeOverride = name === null ? null : requireName(name, "theme override name");
         return true;
     });
-    invoke("settings", "setKbOverride", (name) => {
+    registerInvoke("settings", "setKbOverride", (name) => {
         kbOverride = name === null ? null : requireName(name, "keyboard override name");
         return true;
     });

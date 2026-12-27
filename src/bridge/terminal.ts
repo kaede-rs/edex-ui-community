@@ -4,11 +4,9 @@ import { reserveExtraTerminalSlot, releaseExtraTerminalSlot } from "../lib/termi
 import type { ExtraTerminals } from "../lib/terminalSlots.js";
 import { isPortFree, isBindConflict } from "../lib/portProbe.js";
 import { formatTerminalDimension } from "../lib/terminalSize.js";
-import { invoke, send } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke, registerSend } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
-// The terminal-server surface the bridge touches
-// (src/main/terminalServer.ts, Bun.Terminal).
 export interface TerminalLike {
     port: number;
     token: string;
@@ -42,8 +40,6 @@ export interface TerminalSpawnDeps {
     getMainTty: () => TerminalLike;
 }
 
-// Populated by _boot.js as terminals are created; getConnection
-// rejects unknown ports.
 export const terminalRegistry = new Map<number, TerminalLike>();
 
 // Resize cols/rows are zero-padded numeric strings. The old 3-digit check dropped every resize
@@ -55,43 +51,40 @@ export function parseTerminalResize(cols: unknown, rows: unknown): [string, stri
     return [formatTerminalDimension(Number(cols)), formatTerminalDimension(Number(rows))];
 }
 
-export function registerTerminalBridge(ctx: BridgeContext): void {
-    const { reject, log: signale } = ctx;
-    invoke("terminal", "computeColors", (colorFilter, themeColor) =>
+export function registerTerminalBridge(ctx: BootContext): void {
+    const { reject, log } = ctx;
+    registerInvoke("terminal", "computeColors", (colorFilter, themeColor) =>
         computeTerminalColors(Color, colorFilter, themeColor)
     );
-    // Per-launch terminal socket token, delivered only through this
-    // bridge. The registry is populated when terminals are
-    // created in app.whenReady(); unknown ports are rejected.
-    invoke("terminal", "getConnection", (port) => {
+    // Per-launch terminal socket token, delivered only through
+    // this bridge; unknown ports are rejected.
+    registerInvoke("terminal", "getConnection", (port) => {
         if (!Number.isInteger(port)) reject("terminal port must be an integer");
         const term = terminalRegistry.get(port as number);
         if (!term) reject(`no terminal on port ${port}`);
         return { port: port as number, token: term!.token };
     });
-    // Forward renderer -> terminal-server messages to the registered server. Validated: integer
-    // port, command "Renderer startup"|"Resize", Resize cols/rows 1-4 digits clamped 1-1000.
-    send("terminal", "send", (port, ...args) => {
+    registerSend("terminal", "send", (port, ...args) => {
         if (!Number.isInteger(port)) {
-            signale.warn(`Bridge validation: terminal.send port must be an integer, got ${String(port)}`);
+            log.warn(`Bridge validation: terminal.send port must be an integer, got ${String(port)}`);
             return;
         }
         if (args[0] !== "Renderer startup" && args[0] !== "Resize") {
-            signale.warn(`Bridge validation: unknown terminal command: ${String(args[0])}`);
+            log.warn(`Bridge validation: unknown terminal command: ${String(args[0])}`);
             return;
         }
         let forwarded = args;
         if (args[0] === "Resize") {
             const size = parseTerminalResize(args[1], args[2]);
             if (!size) {
-                signale.warn("Bridge validation: Resize cols/rows must be 1-4 digit numeric strings");
+                log.warn("Bridge validation: Resize cols/rows must be 1-4 digit numeric strings");
                 return;
             }
             forwarded = ["Resize", size[0], size[1]];
         }
         const term = terminalRegistry.get(port as number);
         if (!term) {
-            signale.warn(`Bridge validation: no terminal on port ${port}`);
+            log.warn(`Bridge validation: no terminal on port ${port}`);
             return;
         }
         term.handleRendererMessage(forwarded);
@@ -101,26 +94,26 @@ export function registerTerminalBridge(ctx: BridgeContext): void {
 // Extra-terminal spawn for tabs. Registered from initApp once the
 // main terminal, settings and shell env exist; deps carry that
 // per-launch state.
-export function registerTerminalSpawn(ctx: BridgeContext, deps: TerminalSpawnDeps): void {
-    const { log: signale, fsCaps } = ctx;
+export function registerTerminalSpawn(ctx: BootContext, deps: TerminalSpawnDeps): void {
+    const { log, fsCaps } = ctx;
     const { Terminal, settings, cleanEnv, extraTtys, getMainTty } = deps;
-    invoke("terminal", "spawn", async () => {
+    registerInvoke("terminal", "spawn", async () => {
         // Reserve a slot, probe its port, spawn. Any failure gives the slot back: a Terminal throw or
         // busy port used to leak the {} placeholder, and four failures killed tab creation.
         const triedBusy = new Set<number>();
         for (;;) {
             const port = reserveExtraTerminalSlot(extraTtys, triedBusy);
             if (port === null) {
-                signale.error("TTY spawn denied (Reason: exceeded max TTYs number)");
+                log.error("TTY spawn denied (Reason: exceeded max TTYs number)");
                 return { ok: false, error: "max number of ttys reached" };
             }
             if (!(await isPortFree(port))) {
                 releaseExtraTerminalSlot(extraTtys, port);
                 triedBusy.add(port);
-                signale.warn(`Extra TTY port ${port} is in use; trying the next slot.`);
+                log.warn(`Extra TTY port ${port} is in use; trying the next slot.`);
                 continue;
             }
-            signale.pending(`Creating new TTY process on port ${port}`);
+            log.pending(`Creating new TTY process on port ${port}`);
             let term: TerminalLike;
             try {
                 term = new Terminal({
@@ -136,7 +129,7 @@ export function registerTerminalSpawn(ctx: BridgeContext, deps: TerminalSpawnDep
                 });
             } catch (err) {
                 releaseExtraTerminalSlot(extraTtys, port);
-                signale.error(`TTY spawn failed on port ${port}: ${(err as Error).message}`);
+                log.error(`TTY spawn failed on port ${port}: ${(err as Error).message}`);
                 return { ok: false, error: `terminal spawn failed: ${(err as Error).message}` };
             }
             // Wire lifecycle callbacks BEFORE awaiting bind: a shell exiting in the whenListening gap fired
@@ -154,10 +147,10 @@ export function registerTerminalSpawn(ctx: BridgeContext, deps: TerminalSpawnDep
             term.onclosed = (code, signal) => {
                 const wasDead = dead;
                 teardown();
-                if (!wasDead) signale.complete(`TTY exited at ${port}`, code, signal);
+                if (!wasDead) log.complete(`TTY exited at ${port}`, code, signal);
             };
             term.onopened = (pid) => {
-                signale.success(`TTY ${port} connected to frontend (process PID ${pid})`);
+                log.success(`TTY ${port} connected to frontend (process PID ${pid})`);
             };
             term.onresized = () => {};
             term.ondisconnected = () => teardown();
@@ -169,19 +162,19 @@ export function registerTerminalSpawn(ctx: BridgeContext, deps: TerminalSpawnDep
                 teardown();
                 if (isBindConflict(err)) {
                     triedBusy.add(port);
-                    signale.warn(`Extra TTY port ${port} was taken before bind; trying the next slot.`);
+                    log.warn(`Extra TTY port ${port} was taken before bind; trying the next slot.`);
                     continue;
                 }
-                signale.error(`TTY spawn failed on port ${port}: ${(err as Error).message}`);
+                log.error(`TTY spawn failed on port ${port}: ${(err as Error).message}`);
                 return { ok: false, error: `terminal spawn failed: ${(err as Error).message}` };
             }
             if (dead || term._ttyExited) {
                 teardown();
-                signale.error(`TTY spawn failed on port ${port}: shell exited during startup`);
+                log.error(`TTY spawn failed on port ${port}: shell exited during startup`);
                 return { ok: false, error: "terminal spawn failed: shell exited during startup" };
             }
             terminalRegistry.set(term.port, term);
-            signale.success(`New terminal back-end initialized at ${port}`);
+            log.success(`New terminal back-end initialized at ${port}`);
             extraTtys[port] = term;
             return { ok: true, port };
         }

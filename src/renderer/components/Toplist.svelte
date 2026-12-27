@@ -136,7 +136,6 @@
                                 if (ascending) return a.runtime.getTime() - b.runtime.getTime();
                                 else return b.runtime.getTime() - a.runtime.getTime();
                             default:
-                                // default to the same sorting as the toplist
                                 return (b.cpu - a.cpu) * 100 + b.mem - a.mem;
                         }
                     });

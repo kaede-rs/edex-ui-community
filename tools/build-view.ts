@@ -136,9 +136,8 @@ export function assertSupportedBunVersion(version: string = Bun.version): void {
 }
 
 // Every LIB_COPIES entry is loaded by path at runtime; a missing
-// one used to warn and exit 0, shipping a view whose terminal/
-// charts/PDF die on first use. Fail the build instead, before
-// staging is touched. Exported for the missing-lib regression test.
+// one ships a view whose terminal/charts/PDF die on first use, so
+// fail before staging is touched. Exported for the regression test.
 export function resolveLibCopies(roots: string[] = [path.join(root, "node_modules")]): Array<[string, string, string]> {
     const resolved: Array<[string, string, string]> = [];
     const missing: string[] = [];
@@ -155,20 +154,20 @@ export function resolveLibCopies(roots: string[] = [path.join(root, "node_module
     return resolved;
 }
 
-let copiedBytes = 0;
-let copiedFiles = 0;
+let stagedBytes = 0;
+let stagedFiles = 0;
 async function copyTree(from: string, to: string): Promise<void> {
     const stat = fs.statSync(from);
     if (stat.isDirectory()) {
         for (const entry of fs.readdirSync(from, { recursive: true, withFileTypes: true })) {
             if (entry.isFile()) {
-                copiedBytes += fs.statSync(path.join(entry.parentPath, entry.name)).size;
-                copiedFiles++;
+                stagedBytes += fs.statSync(path.join(entry.parentPath, entry.name)).size;
+                stagedFiles++;
             }
         }
     } else {
-        copiedBytes += stat.size;
-        copiedFiles++;
+        stagedBytes += stat.size;
+        stagedFiles++;
     }
     await fs.promises.cp(from, to, { recursive: true });
 }
@@ -219,6 +218,8 @@ async function main(): Promise<void> {
             throw new Error("Bun.build failed: view");
         }
         for (const out of result.outputs) {
+            stagedBytes += out.size;
+            stagedFiles++;
             console.log(`bundle: ${path.basename(out.path)} ${(out.size / 1024).toFixed(1)} KiB`);
         }
     };
@@ -233,8 +234,8 @@ async function main(): Promise<void> {
             throw new Error("Bun.build failed: encom-globe");
         }
         for (const out of result.outputs) {
-            copiedBytes += out.size;
-            copiedFiles++;
+            stagedBytes += out.size;
+            stagedFiles++;
         }
     };
 
@@ -249,8 +250,8 @@ async function main(): Promise<void> {
         const gridDest = path.join(outdir, "assets", "misc", "grid.json");
         fs.mkdirSync(path.dirname(gridDest), { recursive: true });
         fs.writeFileSync(gridDest, gridMinified);
-        copiedBytes += Buffer.byteLength(gridMinified);
-        copiedFiles++;
+        stagedBytes += Buffer.byteLength(gridMinified);
+        stagedFiles++;
 
         // file-icons.json ships in the main copy, not the view: stage minified beside view staging
         // for electrobun's mainAssetCopyMap. Outside outdir — inside duplicates 3.17MB.
@@ -269,8 +270,8 @@ async function main(): Promise<void> {
                     const destPath = path.join(outdir, dest);
                     fs.mkdirSync(path.dirname(destPath), { recursive: true });
                     fs.writeFileSync(destPath, minified);
-                    copiedBytes += Buffer.byteLength(minified);
-                    copiedFiles++;
+                    stagedBytes += Buffer.byteLength(minified);
+                    stagedFiles++;
                 } else {
                     await copyTree(found, path.join(outdir, dest));
                 }
@@ -279,9 +280,12 @@ async function main(): Promise<void> {
     };
 
     await Promise.all([bundle(), globe(), copies()]);
-    fs.writeFileSync(path.join(outdir, "index.html"), indexHtml());
+    const html = indexHtml();
+    fs.writeFileSync(path.join(outdir, "index.html"), html);
+    stagedBytes += Buffer.byteLength(html);
+    stagedFiles++;
     console.log(
-        `copied: ${copiedFiles} files, ${(copiedBytes / 1024 / 1024).toFixed(2)} MiB -> ${path.relative(root, outdir)}/`
+        `staged: ${stagedFiles} files, ${(stagedBytes / 1024 / 1024).toFixed(2)} MiB -> ${path.relative(root, outdir)}/`
     );
 }
 

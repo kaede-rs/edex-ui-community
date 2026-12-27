@@ -1,7 +1,6 @@
-// Write artifacts/SHA256SUMS over the installer and the Electrobun update files
-// (stable-*: update.json, tar.zst payload, checksum.json). Single implementation:
-// CI runs this too. Sums detect corruption only; unsigned builds prove no
-// authorship. Run: bun run checksum (after build:stable).
+// artifacts/SHA256SUMS over the installer + stable-* update files.
+// Single implementation: CI runs this too. Sums detect corruption
+// only; unsigned builds prove no authorship.
 import path from "node:path";
 
 const artifactsDir = path.join(import.meta.dirname, "..", "artifacts");

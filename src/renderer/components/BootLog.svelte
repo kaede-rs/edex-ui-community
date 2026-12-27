@@ -1,16 +1,9 @@
 <script module lang="ts">
-    // Boot log + title screen, ported verbatim from
-    // src/renderer/bootLog.ts. This is an imperative timed sequence
-    // over #boot_screen and document.body classes, driven by the
-    // boot flow (displayLine recursion, skipAnimation, _delay
-    // tables) — it does not fit reactive component state, so the
-    // logic stays module functions exactly as before and the
-    // component below only renders the same <section id="boot_screen">
-    // ui.html had. Mount it where ui.html placed the section, then
-    // call displayLine()/getDisplayName() from the boot flow.
-    // Bare globals from bootLog.ts (edexAppInfo, _delay, initUI,
-    // reportBootFailure, initGraphicalErrorHandling,
-    // initSystemInformationProxy, waitForFonts) are read off window.
+    // Imperative timed sequence over #boot_screen/body classes;
+    // it does not fit reactive state, so the logic stays module
+    // functions and the component only renders the section.
+    // Boot entry points are resolved off window (boot.ts/siProxy
+    // publish them) to avoid an import cycle into boot.
     const w = (): Window => window;
     let i = 0;
     let bootLogLines: string[] | null = null;

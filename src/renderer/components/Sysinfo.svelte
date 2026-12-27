@@ -2,11 +2,7 @@
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
 
-    // Svelte port of classes/sysinfo.class.ts. Markup, ids, child
-    // order (positional CSS selectors) and poll cadences identical;
-    // global CSS untouched.
-
-    // See #255
+    // Child order is load-bearing (positional CSS selectors).
     const os: string = (() => {
         switch (window.edexAppInfo.platform) {
             case "darwin":

@@ -139,6 +139,18 @@ export class SysinfoService {
     private retireTimer: NodeJS.Timeout | null = null;
     private statsTimer: NodeJS.Timeout | null = null;
     private siFallback: Promise<SiModule> | null = null;
+    // Resolved fallback module + whether its persistent win32
+    // powershell.exe is started, so dispose/respawn can release it.
+    private siFallbackModule: SiModule | null = null;
+    private fallbackPowerShellStarted = false;
+    // Abnormal terminations (watchdog/onerror) since the last
+    // successful worker response. Backoff alone resets on a
+    // long-lived worker, so a worker that hangs/crashes after
+    // >5s uptime respawned forever, orphaning a powershell.exe
+    // per cycle on win32; 3 in a row cools the pool down to
+    // main-process fallback for 60s instead.
+    private abnormalTerminations = 0;
+    private abnormalCooldownUntil = 0;
     private disposed = false;
 
     private poller = {
@@ -236,10 +248,14 @@ export class SysinfoService {
         if (this.retireTimer) clearInterval(this.retireTimer);
         if (this.statsTimer) clearInterval(this.statsTimer);
         if (this.respawnTimer) clearTimeout(this.respawnTimer);
+        this.releaseFallbackPowerShell();
         for (const entry of this.workers.values()) {
             entry.intentionalStop = true;
             entry.stopping = true;
-            this.terminateWorker(entry);
+            // keepAlive: dispose is usually followed by process
+            // exit; an unref'd timer let the process die before
+            // the release message landed, orphaning powershell.exe.
+            this.terminateWorker(entry, true);
         }
         for (const [id, pending] of this.queue) {
             clearTimeout(pending.timer);
@@ -249,6 +265,7 @@ export class SysinfoService {
     }
 
     private spawnWorker(): WorkerEntry | null {
+        if (Date.now() < this.abnormalCooldownUntil) return null;
         // Packaged: pre-bundled siWorker.js beside the main bundle
         // (tools/build-worker.ts). Source checkout: the .ts next
         // to this file, which Bun Workers load directly.
@@ -280,6 +297,9 @@ export class SysinfoService {
             consecutiveTimeouts: 0,
         };
         this.backoff.noteFork(Date.now());
+        // A live worker holds its own powershell.exe; the main
+        // fallback's must not linger beside it.
+        this.releaseFallbackPowerShell();
         this.workers.set(entry.id, entry);
         worker.onmessage = (event: MessageEvent<unknown>) => this.onWorkerMessage(entry, event.data);
         // Bun Workers have no exit event; an uncaught error is the
@@ -287,7 +307,11 @@ export class SysinfoService {
         // answer later, then run the exit policy once.
         worker.onerror = (event) => {
             this.log.error(`systeminformation worker error: ${event.message || "unknown"}`);
-            worker.terminate();
+            this.noteAbnormalTermination(entry, "worker error");
+            // Release-then-terminate with the usual grace: an
+            // immediate terminate orphans the worker's win32
+            // powershell.exe if it could still process the release.
+            this.terminateWorker(entry);
             this.onWorkerExit(entry);
         };
         return entry;
@@ -314,6 +338,7 @@ export class SysinfoService {
             owner.lastPendingAt = Date.now();
             owner.consecutiveTimeouts = 0;
         }
+        this.abnormalTerminations = 0;
         if (parsed.ok) pending.resolve(parsed.result);
         else pending.reject(new Error(String(parsed.error ?? "systeminformation worker error")));
     }
@@ -393,14 +418,46 @@ export class SysinfoService {
     // termination), so ask the worker to release it and give the exit command a beat
     // to land before terminating. Non-win32 workers no-op the message. Crash/watchdog
     // paths terminate immediately: a hung worker cannot process the release anyway.
-    private terminateWorker(entry: WorkerEntry): void {
+    private terminateWorker(entry: WorkerEntry, keepAlive = false): void {
         try {
             entry.worker.postMessage({ type: "__edexReleasePowerShell" });
         } catch {
             // Worker already gone; terminate below is still safe.
         }
         const timer = setTimeout(() => entry.worker.terminate(), 250);
-        timer.unref();
+        // Bounded wait: ref'd only on the dispose path, where the
+        // alternative is exiting inside the 250ms grace window.
+        if (!keepAlive) timer.unref();
+    }
+
+    private noteAbnormalTermination(entry: WorkerEntry, cause: string): void {
+        if (entry.intentionalStop || entry.exited) return;
+        this.abnormalTerminations++;
+        if (this.platform === "win32") {
+            this.log.warn(
+                `systeminformation ${cause}: worker terminated abnormally; its powershell.exe ` +
+                    "may be orphaned if the release message could not be processed."
+            );
+        }
+        if (this.abnormalTerminations >= 3) {
+            this.abnormalCooldownUntil = Date.now() + 60000;
+            this.log.error(
+                "systeminformation worker terminated abnormally 3 times without a successful " +
+                    "response; running systeminformation in the main process for 60s instead of respawning."
+            );
+        }
+    }
+
+    private releaseFallbackPowerShell(): void {
+        if (!this.fallbackPowerShellStarted) return;
+        this.fallbackPowerShellStarted = false;
+        const powerShell = this.siFallbackModule as unknown as { powerShellRelease?: () => void } | null;
+        try {
+            powerShell?.powerShellRelease?.();
+        } catch {
+            // Best effort at teardown/respawn; nothing else can
+            // reclaim the child from here.
+        }
     }
 
     private stopWorker(entry: WorkerEntry): void {
@@ -456,6 +513,17 @@ export class SysinfoService {
                 this.siFallback = null;
                 throw err;
             }
+            if (this.disposed) throw new Error("systeminformation service disposed");
+            this.siFallbackModule = si;
+            // Same persistent powershell.exe the worker starts
+            // (siWorker): without it every fallback call on win32
+            // spawned a fresh powershell.exe at poll cadence.
+            // Released on worker respawn and on dispose.
+            if (this.platform === "win32" && !this.fallbackPowerShellStarted) {
+                const powerShell = si as unknown as { powerShellStart?: () => void };
+                powerShell.powerShellStart?.();
+                this.fallbackPowerShellStarted = true;
+            }
             const method = si[type] as (...args: unknown[]) => Promise<unknown>;
             return method(...args);
         }
@@ -472,7 +540,12 @@ export class SysinfoService {
                 dispatchEntry.consecutiveTimeouts++;
                 if (dispatchEntry.consecutiveTimeouts >= 2 && !dispatchEntry.exited) {
                     this.log.error("systeminformation worker timed out twice in a row; terminating it for respawn.");
-                    dispatchEntry.worker.terminate();
+                    this.noteAbnormalTermination(dispatchEntry, "watchdog timeout");
+                    // A worker hung awaiting a child often still
+                    // processes messages, so the release grace can
+                    // save its powershell.exe; immediate terminate
+                    // could not.
+                    this.terminateWorker(dispatchEntry);
                     this.onWorkerExit(dispatchEntry);
                 }
             }, SysinfoService.REQUEST_TIMEOUT_MS);

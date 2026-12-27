@@ -4,8 +4,8 @@ declare global {
     }
 }
 
-// Systeminformation proxy: panel polls answer from main-pushed values, falling back to IPC
-// invoke. boot.ts imports initSystemInformationProxy; also published on window for compat.
+// Panel polls answer from main-pushed values, falling back to
+// IPC invoke.
 const SI_FALLBACKS: Record<string, () => unknown> = {
     processes: () => ({ list: [], all: 0, running: 0, blocked: 0, sleeping: 0, unknown: 0 }),
     processesTop: () => ({ list: [], all: 0 }),
@@ -130,7 +130,6 @@ export function initSystemInformationProxy(): void {
     });
 }
 
-// BootLog resolves initSystemInformationProxy off window (the
-// boot sequence publishes its entry points there).
+// BootLog resolves this off window.
 // eslint-disable-next-line no-restricted-syntax -- pre-existing global; new state goes on window.edexState
 window.initSystemInformationProxy = initSystemInformationProxy;

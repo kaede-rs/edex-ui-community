@@ -7,7 +7,6 @@
 <script lang="ts">
     import Modal from "./Modal.svelte";
     import { quoteShellArg } from "../../lib/shellQuote.js";
-    // ModalHandle type comes from the module script import above.
 
     let props: { handle: FuzzyFinderHandle } = $props();
     // svelte-ignore state_referenced_locally -- handle/props settled at mount, never reassigned
@@ -149,7 +148,6 @@
                 break;
             }
             default:
-            // Do nothing, input event will be triggered
         }
     }
 

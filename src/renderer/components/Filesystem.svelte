@@ -4,9 +4,8 @@
 
     let { deferred = false }: { deferred?: boolean } = $props();
 
-    // Same class string buildShell produced, computed once:
-    // toggles mutate classList imperatively afterwards and Svelte
-    // never re-renders this attribute (no reactive deps).
+    // Computed once: toggles mutate classList imperatively
+    // afterwards; Svelte never re-renders this attribute.
     const initialClass = `${window.settings.hideDotfiles ? "hideDotfiles" : ""} ${window.settings.fsListView ? "list-view" : ""}`;
 
     let container: HTMLElement;

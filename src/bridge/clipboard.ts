@@ -1,20 +1,19 @@
 import { Utils } from "electrobun/main";
-import { invoke } from "./context.js";
-import type { BridgeContext } from "./context.js";
+import { registerInvoke } from "../main/rpcRegistry.js";
+import type { BootContext } from "../main/bootContext.js";
 
-export function registerClipboardBridge(ctx: BridgeContext): void {
+export function registerClipboardBridge(ctx: BootContext): void {
     const { reject } = ctx;
     // Clipboard read cannot be tied to a paste gesture from main (no user-activation proof); kept
     // for the terminal paste shortcut, recorded as residual renderer-compromise impact.
-    // Electrobun returns null for empty clipboard; the renderer contract is a string.
     // Same 1 MiB cap as writeText: an unbounded clipboard must
     // not be hauled into the renderer (paste path) whole.
-    invoke("clipboard", "readText", () => {
+    registerInvoke("clipboard", "readText", () => {
         const text = Utils.clipboardReadText() ?? "";
         if (text.length > 1024 * 1024) reject("clipboard text exceeds 1 MiB");
         return text;
     });
-    invoke("clipboard", "writeText", (text) => {
+    registerInvoke("clipboard", "writeText", (text) => {
         if (typeof text !== "string" || text.length > 1024 * 1024) {
             reject("clipboard text must be a string of at most 1 MiB");
         }

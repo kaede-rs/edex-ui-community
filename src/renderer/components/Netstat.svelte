@@ -2,12 +2,10 @@
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
 
-    // Svelte port of classes/netstat.class.ts. Markup, ids, child
-    // order (positional CSS selectors), 2s poll and update logic
-    // identical; global CSS
-    // untouched. Other panels read window.mods.netstat.offline /
-    // .iface / .ipinfo and call .geoLookup(), so onMount publishes
-    // a compat object with live getters there.
+    // Child order is load-bearing (positional CSS selectors).
+    // Other panels read window.mods.netstat.offline/.iface/
+    // .ipinfo and call .geoLookup(), so onMount publishes a
+    // compat object with live getters there.
     type NetworkInterface = {
         iface: string;
         operstate: string;
@@ -112,14 +110,12 @@
                     }
                 }
             } else {
-                // Find the first external, IPv4 connected networkInterface that has a MAC address set
 
                 while (net.operstate !== "up" || net.internal === true || net.ip4 === "" || net.mac === "") {
                     netID++;
                     if (data[netID]) {
                         net = data[netID] as NetworkInterface;
                     } else {
-                        // No external connection!
                         showOffline();
                         // Return, not break: falling through
                         // would re-label this dead interface
