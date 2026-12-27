@@ -7,11 +7,24 @@
 import fs from "node:fs";
 import path from "node:path";
 
+// checkJs types (tsconfig includes tools/*.js): rules are
+// [pattern, flags, icon] in priority order; a gate is
+// [text, where] with where 0=anywhere, 1=prefix, 2=suffix.
+/** @typedef {[string, string, string]} Rule */
+/** @typedef {[string, number]} Gate */
+/** @typedef {{ index: number, pat: string, flags: string, icon: string, gates: Gate[] | null }} RestRule */
+/** @typedef {[string, number, string]} BucketEntry */
+/** @typedef {Map<string, [number, string]>} ExactMap */
+/** @typedef {Map<string, BucketEntry[]>} BucketMap */
+/** @typedef {[Record<string, number>, number, Array<[number, number, number]>]} AutomatonNode */
+/** @typedef {{ exactCS: ExactMap, exactCI: ExactMap, suffixByExtCS: BucketMap, suffixByExtCI: BucketMap, suffixNoDotCS: BucketMap, suffixNoDotCI: BucketMap, prefixByFirstCS: BucketMap, prefixByFirstCI: BucketMap, rest: RestRule[] }} RuleTables */
+
 const __dirname = import.meta.dirname;
 const repoRoot = path.join(__dirname, "..");
 
 // String matches in the atom config are literal filename suffixes, not
 // regexes: escape backslashes before dots so neither acts as regex syntax.
+/** @param {string} literal @returns {RegExp} */
 const suffixRegExp = (literal) => new RegExp(literal.replace(/\\/g, "\\\\").replace(/\./g, "\\.") + "$", "i");
 
 // Icon SVG is inlined into renderer DOM (innerHTML), so a compromised upstream icon must
@@ -144,8 +157,10 @@ const SVG_ALLOWED_STYLE_PROPS = new Set([
 
 // Out-of-range numeric references decode to U+FFFD in browsers;
 // fromCodePoint would throw RangeError on them instead.
+/** @param {number} n @returns {string} */
 const codePointOrReplacement = (n) => (n <= 0x10ffff ? String.fromCodePoint(n) : "\uFFFD");
 
+/** @param {string} value @returns {string} */
 function decodeEntitiesForCheck(value) {
     return value
         .replace(/&#x([0-9a-f]+);?/gi, (_, hex) => codePointOrReplacement(Number.parseInt(hex, 16)))
@@ -153,7 +168,7 @@ function decodeEntitiesForCheck(value) {
         .replace(
             /&(colon|tab|newline|lpar|rpar|quot|apos|sol|bsol|semi|comma|equals);/gi,
             (_, name) =>
-                ({
+                /** @type {Record<string, string>} */ ({
                     colon: ":",
                     tab: "\t",
                     newline: "\n",
@@ -166,10 +181,11 @@ function decodeEntitiesForCheck(value) {
                     semi: ";",
                     comma: ",",
                     equals: "=",
-                })[name.toLowerCase()]
+                })[name.toLowerCase()] ?? ""
         );
 }
 
+/** @param {string} css @returns {boolean} */
 function cssIsDangerous(css) {
     // Judge the CSS the browser will see: attribute values are
     // entity-decoded before CSS parsing ("url&#40;https://..." is
@@ -184,12 +200,14 @@ function cssIsDangerous(css) {
     if (/(?:image-set|cross-fade)\(/i.test(decoded)) return true;
     const urls = [...decoded.matchAll(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi)];
     if (urls.length !== (decoded.match(/url\(/gi) || []).length) return true;
-    return urls.some((m) => !m[2].trim().startsWith("#"));
+    return urls.some((m) => !(m[2] ?? "").trim().startsWith("#"));
 }
 
 // Split a declaration block on top-level ";" only: a ";" inside
 // url()/quotes/comments does not end a declaration in CSS either.
+/** @param {string} css @returns {string[]} */
 function splitDeclarations(css) {
+    /** @type {string[]} */
     const decls = [];
     let cur = "";
     let depth = 0;
@@ -226,7 +244,9 @@ function splitDeclarations(css) {
 // property must be spelled plainly (f\69ll, &#102;ill and
 // commented spellings drop: fail closed, shipped set is plain),
 // so the name judged here is the name the browser parses.
+/** @param {string} css @returns {{ kept: string[], dropped: boolean }} */
 function cleanDeclarations(css) {
+    /** @type {string[]} */
     const kept = [];
     let dropped = false;
     for (const decl of splitDeclarations(css)) {
@@ -242,6 +262,7 @@ function cleanDeclarations(css) {
     return { kept, dropped };
 }
 
+/** @param {string} css @returns {string} */
 function cleanStyleText(css) {
     // Inlined <style> is document-global: only .stN class-selector
     // rules (the shipped icons' fill/stroke rules, incl. comma
@@ -258,18 +279,20 @@ function cleanStyleText(css) {
     if (!/^\s*(?:\.st\d+\s*(?:,\s*\.st\d+\s*)*\{[^{}]*\}\s*)+$/.test(css)) return "";
     let changed = false;
     const rules = [...css.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, selector, body]) => {
-        const { kept, dropped } = cleanDeclarations(body);
+        const { kept, dropped } = cleanDeclarations(body ?? "");
         if (!dropped) return `${selector}{${body}}`;
         changed = true;
-        return `${selector.trim()}{${kept.join(";")}}`;
+        return `${(selector ?? "").trim()}{${kept.join(";")}}`;
     });
     return changed ? rules.join("") : css;
 }
 
 // Returns the attribute text to keep (raw, or rewritten for a
 // filtered class/style), or null to drop the attribute.
+/** @param {RegExpMatchArray} attr @returns {string | null} */
 function cleanSvgAttr(attr) {
     const [raw, name, doubleQuoted, singleQuoted, unquoted] = attr;
+    if (raw === undefined || name === undefined) return null;
     const lower = name.toLowerCase();
     if (!SVG_ALLOWED_ATTRS.has(lower)) return null;
     const value = doubleQuoted ?? singleQuoted ?? unquoted;
@@ -303,6 +326,7 @@ function cleanSvgAttr(attr) {
     return raw;
 }
 
+/** @param {string} svg @returns {string} */
 export function sanitizeSvg(svg) {
     let out = "";
     let dropName = "";
@@ -312,6 +336,7 @@ export function sanitizeSvg(svg) {
         /<!--[\s\S]*?-->|<!\[CDATA\[([\s\S]*?)\]\]>|<\/?([a-zA-Z][\w:-]*)((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>|[^<]+|</g;
     for (const match of svg.matchAll(token)) {
         const [raw, cdata, name, attrText, selfClose] = match;
+        if (raw === undefined) continue;
         if (cdata !== undefined) {
             // CDATA is unwrapped into <style> text: a "<" inside
             // (</style><img onerror>) would break out of the style
@@ -356,9 +381,9 @@ export function sanitizeSvg(svg) {
             out += raw;
             continue;
         }
-        const attrs = [...attrText.matchAll(/([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/g)];
+        const attrs = [...(attrText ?? "").matchAll(/([^\s/>=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]*)))?/g)];
         const kept = attrs.map(cleanSvgAttr).filter((attr) => attr !== null);
-        const unchanged = kept.length === attrs.length && kept.every((attr, i) => attr === attrs[i][0]);
+        const unchanged = kept.length === attrs.length && kept.every((attr, i) => attr === attrs[i]?.[0]);
         out += unchanged ? raw : `<${name}${kept.map((attr) => ` ${attr}`).join("")}${selfClose ? "/>" : ">"}`;
     }
     return out;
@@ -380,8 +405,10 @@ export function sanitizeSvg(svg) {
 // Caps bound table size only: a rule past a cap stays gated, semantics never change.
 const MAX_EXPANDED_VARIANTS = 128;
 const MAX_QUANTIFIER_LEVEL = 64;
+/** @param {string} pat @returns {string[] | null} */
 function expandLiteral(pat) {
     let i = 0;
+    /** @param {string | undefined} stop @returns {string[] | null} */
     function parseAlt(stop) {
         const done = [];
         let cur = [""];
@@ -431,6 +458,7 @@ function expandLiteral(pat) {
         }
         return [...done, ...cur];
     }
+    /** @returns {string[] | null} */
     function parseAtom() {
         const c = pat[i];
         if (c === "(") {
@@ -445,6 +473,7 @@ function expandLiteral(pat) {
         if (c === "[") {
             let j = i + 1;
             if (pat[j] === "^") return null;
+            /** @type {string[]} */
             const chars = [];
             if (pat[j] === "]") {
                 chars.push("]");
@@ -453,17 +482,17 @@ function expandLiteral(pat) {
             while (j < pat.length && pat[j] !== "]") {
                 if (pat[j] === "\\") {
                     const n = pat[j + 1];
-                    if ("dwsDWSbB".includes(n)) return null;
+                    if (n === undefined || "dwsDWSbB".includes(n)) return null;
                     chars.push(n);
                     j += 2;
                 } else if (pat[j + 1] === "-" && pat[j + 2] && pat[j + 2] !== "]") {
-                    const a = pat[j].charCodeAt(0);
-                    const b = pat[j + 2].charCodeAt(0);
+                    const a = (pat[j] ?? "").charCodeAt(0);
+                    const b = (pat[j + 2] ?? "").charCodeAt(0);
                     if (b - a > 10 || b < a) return null;
                     for (let k = a; k <= b; k++) chars.push(String.fromCharCode(k));
                     j += 3;
                 } else {
-                    chars.push(pat[j]);
+                    chars.push(pat[j] ?? "");
                     j++;
                 }
                 if (chars.length > 16) return null;
@@ -474,15 +503,17 @@ function expandLiteral(pat) {
         }
         if (c === "\\") {
             const n = pat[i + 1];
+            if (n === undefined) return null;
             i += 2;
             if (n === "d") return "0123456789".split("");
             if (n === "s") return [" ", "\t"];
+            /** @type {Record<string, string>} */
             const ctrl = { r: "\r", n: "\n", t: "\t", f: "\f", v: "\v", 0: "\0" };
             if (ctrl[n]) return [ctrl[n]];
             if (/[A-Za-z0-9]/.test(n)) return null;
             return [n];
         }
-        if (".^$*+?{}|()".includes(c)) return null;
+        if (c === undefined || ".^$*+?{}|()".includes(c)) return null;
         i++;
         return [c];
     }
@@ -491,7 +522,9 @@ function expandLiteral(pat) {
 }
 
 // Split on top-level alternation only.
+/** @param {string} pat @returns {string[]} */
 function splitTopAlt(pat) {
+    /** @type {string[]} */
     const parts = [];
     let depth = 0;
     let cur = "";
@@ -525,6 +558,7 @@ function splitTopAlt(pat) {
 // Gates match the lowercased name. Folding is a sound necessary condition only for ASCII (and
 // non-context-sensitive folds when case-insensitive): a case-sensitive non-ASCII gate or
 // sigma/dotted-I folding could miss a real match, so those rules stay ungated.
+/** @param {string} text @param {boolean} ci @returns {string | null} */
 function foldGate(text, ci) {
     if (/[Σσςİı]/.test(text)) return null;
     if (!ci && [...text].some((ch) => ch.charCodeAt(0) > 127)) return null;
@@ -533,17 +567,20 @@ function foldGate(text, ci) {
 
 // Top-level literal runs (required text) with their offsets, so a
 // run touching the pattern start/end can gate positionally.
+/** @param {string} pat @returns {Array<{ text: string, start: number, end: number }>} */
 function literalRuns(pat) {
+    /** @type {Array<{ text: string, start: number, end: number }>} */
     const runs = [];
     let run = "";
     let runStart = 0;
     let depth = 0;
+    /** @param {number} endIdx */
     const flush = (endIdx) => {
         if (run) runs.push({ text: run, start: runStart, end: endIdx });
         run = "";
     };
     for (let i = 0; i < pat.length; i++) {
-        const c = pat[i];
+        const c = pat[i] ?? "";
         if (c === "\\") {
             const n = pat[i + 1];
             if (depth === 0 && n && !"dwsDWSbB123456789".includes(n)) {
@@ -589,7 +626,9 @@ function literalRuns(pat) {
 // Gate: [text, where], where 0 = anywhere, 1 = name prefix,
 // 2 = name suffix. A regex is a candidate only if at least one
 // of its gates occurs in the (lowercased) name at that position.
+/** @param {string} pat @param {boolean} ci @returns {Gate | null} */
 function runGate(pat, ci) {
+    /** @type {Gate | null} */
     let best = null;
     let bestScore = 0;
     for (const r of literalRuns(pat)) {
@@ -610,6 +649,7 @@ function runGate(pat, ci) {
 
 // A required top-level group whose alternatives each expand to
 // literals (or carry a literal run) gates on any alternative.
+/** @param {string} pat @param {boolean} ci @returns {Gate[] | null} */
 function groupAltGates(pat, ci) {
     for (let i = 0; i < pat.length; i++) {
         const c = pat[i];
@@ -645,6 +685,8 @@ function groupAltGates(pat, ci) {
             if (after !== "?" && after !== "*" && !body.startsWith("?")) {
                 const groupAtStart = i === 0 || (i === 1 && pat[0] === "^");
                 const groupAtEnd = j === pat.length - 1 || (j === pat.length - 2 && pat.endsWith("$"));
+                /** @type {Gate[]} */
+                /** @type {Gate[]} */
                 const gates = [];
                 let ok = true;
                 for (const alt of splitTopAlt(body)) {
@@ -679,6 +721,7 @@ function groupAltGates(pat, ci) {
     return null;
 }
 
+/** @param {string} pat @param {boolean} ci @returns {Gate[] | null} */
 function branchGates(pat, ci) {
     let body = pat;
     let anchorStart = false;
@@ -695,6 +738,7 @@ function branchGates(pat, ci) {
         const lits = expandLiteral(body);
         if (lits && lits.length && lits.length <= 32 && lits.every((l) => l.length >= 2)) {
             const where = anchorStart ? 1 : anchorEnd ? 2 : 0;
+            /** @type {Gate[]} */
             const gates = [];
             let ok = true;
             for (const lit of lits) {
@@ -716,9 +760,11 @@ function branchGates(pat, ci) {
 }
 
 // Null = ungated (always a candidate; only a handful of rules).
+/** @param {string} pat @param {boolean} ci @returns {Gate[] | null} */
 function gatesFor(pat, ci) {
     const branches = splitTopAlt(pat);
     if (branches.length === 1) return branchGates(pat, ci);
+    /** @type {Gate[]} */
     const gates = [];
     for (const branch of branches) {
         const branchGateList = branchGates(branch, ci);
@@ -730,20 +776,32 @@ function gatesFor(pat, ci) {
 
 // Classify rules into tables + gated regexes. Suffix literals bucket by extension (after last
 // dot): a name ending in the literal necessarily has it. Dotless suffixes bucket by last char.
+/** @param {Rule[]} rules @returns {RuleTables} */
 function classifyRules(rules) {
+    /** @type {ExactMap} */
     const exactCS = new Map();
+    /** @type {ExactMap} */
     const exactCI = new Map();
+    /** @type {BucketMap} */
     const suffixByExtCS = new Map();
+    /** @type {BucketMap} */
     const suffixByExtCI = new Map();
+    /** @type {BucketMap} */
     const suffixNoDotCS = new Map();
+    /** @type {BucketMap} */
     const suffixNoDotCI = new Map();
+    /** @type {BucketMap} */
     const prefixByFirstCS = new Map();
+    /** @type {BucketMap} */
     const prefixByFirstCI = new Map();
+    /** @type {RestRule[]} */
     const rest = [];
+    /** @param {ExactMap} map @param {string} key @param {number} index @param {string} icon */
     const putExact = (map, key, index, icon) => {
         const current = map.get(key);
-        if (!current || index < current[0]) map.set(key, [index, icon]);
+        if (!current || index < (current[0] ?? Infinity)) map.set(key, [index, icon]);
     };
+    /** @param {BucketMap} map @param {string} key @param {BucketEntry} entry */
     const pushBucket = (map, key, entry) => {
         let bucket = map.get(key);
         if (!bucket) map.set(key, (bucket = []));
@@ -780,7 +838,8 @@ function classifyRules(rules) {
                 putExact(ci ? exactCI : exactCS, key, index, icon);
             } else if (anchorEnd) {
                 const dot = key.lastIndexOf(".");
-                if (dot === -1) pushBucket(ci ? suffixNoDotCI : suffixNoDotCS, key[key.length - 1], [key, index, icon]);
+                if (dot === -1)
+                    pushBucket(ci ? suffixNoDotCI : suffixNoDotCS, key[key.length - 1] ?? "", [key, index, icon]);
                 else pushBucket(ci ? suffixByExtCI : suffixByExtCS, key.slice(dot + 1), [key, index, icon]);
             } else {
                 pushBucket(ci ? prefixByFirstCI : prefixByFirstCS, key[0] ?? "", [key, index, icon]);
@@ -803,7 +862,9 @@ function classifyRules(rules) {
 // Aho-Corasick over gate texts (code-unit transitions, matching
 // the runtime scan). Node: [transitions, failLink, outputs],
 // output: [restPosition, gateLength, where].
+/** @param {RestRule[]} rest @returns {AutomatonNode[]} */
 function buildGateAutomaton(rest) {
+    /** @type {AutomatonNode[]} */
     const nodes = [[{}, 0, []]];
     rest.forEach((rule, pos) => {
         if (!rule.gates) return;
@@ -811,26 +872,35 @@ function buildGateAutomaton(rest) {
             let v = 0;
             for (let i = 0; i < gate.length; i++) {
                 const ch = gate[i];
-                let next = nodes[v][0][ch];
+                const node = nodes[v];
+                if (!node || ch === undefined) break;
+                let next = node[0][ch];
                 if (next === undefined) {
                     next = nodes.length;
-                    nodes[v][0][ch] = next;
+                    node[0][ch] = next;
                     nodes.push([{}, 0, []]);
                 }
                 v = next;
             }
-            nodes[v][2].push([pos, gate.length, where]);
+            nodes[v]?.[2].push([pos, gate.length, where]);
         }
     });
+    /** @type {number[]} */
     const queue = [];
-    for (const v of Object.values(nodes[0][0])) queue.push(v);
+    const root = nodes[0];
+    if (root) for (const v of Object.values(root[0])) queue.push(v);
     while (queue.length) {
         const v = queue.shift();
-        for (const [ch, u] of Object.entries(nodes[v][0])) {
-            let f = nodes[v][1];
-            while (f && nodes[f][0][ch] === undefined) f = nodes[f][1];
-            nodes[u][1] = nodes[f][0][ch] ?? 0;
-            nodes[u][2].push(...nodes[nodes[u][1]][2]);
+        if (v === undefined) break;
+        const node = nodes[v];
+        if (!node) continue;
+        for (const [ch, u] of Object.entries(node[0])) {
+            let f = node[1];
+            while (f && nodes[f]?.[0][ch] === undefined) f = nodes[f]?.[1] ?? 0;
+            const uNode = nodes[u];
+            if (!uNode) continue;
+            uNode[1] = nodes[f]?.[0][ch] ?? 0;
+            uNode[2].push(...(nodes[uNode[1]]?.[2] ?? []));
             queue.push(u);
         }
     }
@@ -934,10 +1004,12 @@ export default matchIcon;
 // Render file-icons-match.js from rules ([pattern, flags, icon], priority order). Pure:
 // byte-identical regeneration, checkable without upstream clones. Raw rules (~90KB) are not
 // emitted — the shipped matcher never reads them; they live in the test fixture for the oracle.
+/** @param {Rule[]} rules @returns {string} */
 export function renderMatchScript(rules) {
     const tables = classifyRules(rules);
     const automaton = buildGateAutomaton(tables.rest);
     const ungatedRest = tables.rest.map((rule, pos) => (rule.gates ? -1 : pos)).filter((pos) => pos >= 0);
+    /** @param {Map<string, unknown>} map @returns {string} */
     const mapLiteral = (map) => `new Map(${JSON.stringify([...map])})`;
     const lines = [
         "// Script-generated matcher (see header); typed surface is",
@@ -971,6 +1043,7 @@ export function renderMatchScript(rules) {
 
 // Render the rules fixture: raw rules kept out of the shipped matcher, used only as the parity
 // oracle. Pure like renderMatchScript, so the fixture is byte-pinned too.
+/** @param {Rule[]} rules @returns {string} */
 export function renderMatchRulesFixture(rules) {
     const lines = [
         "// Script-generated by tools/file-icons-generator.js; do not",
@@ -988,6 +1061,7 @@ export function renderMatchRulesFixture(rules) {
 
 async function main() {
     const { default: CSON } = await import("cson-parser");
+    /** @type {Record<string, { width: number | string, height: number | string, svg: string }>} */
     var fileIconsObject = {};
     // Get file icons from fontawesome
     fs.readdirSync(path.join(__dirname, "file-icons", "font-awesome", "svgs", "brands")).forEach((icon) => {
@@ -997,8 +1071,10 @@ async function main() {
             encoding: "utf8",
         });
 
+        /** @type {string | number} */
         let width = text.slice(text.indexOf('viewBox="0 0 ') + 13);
         width = Number(width.slice(0, width.indexOf(" ")));
+        /** @type {string | number} */
         let height = text.slice(text.indexOf('viewBox="0 0 ') + 13 + width.toString().length + 1);
         height = Number(height.slice(0, height.indexOf('"')));
         let svg = text.slice(text.indexOf(">") + 1);
@@ -1018,8 +1094,10 @@ async function main() {
 
         const text = fs.readFileSync(path.join(__dirname, "file-icons", "source", "svg", icon), { encoding: "utf8" });
 
+        /** @type {string | number} */
         let width = text.slice(text.indexOf('width="') + 7);
         width = Number(width.slice(0, width.indexOf("px")));
+        /** @type {string | number} */
         let height = text.slice(text.indexOf('height="') + 8);
         height = Number(height.slice(0, height.indexOf("px")));
         let svg = text.slice(text.indexOf(">") + 1);
@@ -1042,8 +1120,10 @@ async function main() {
             encoding: "utf8",
         });
 
+        /** @type {string | number} */
         let width = text.slice(text.indexOf('width="') + 7);
         width = Number(width.slice(0, width.indexOf("px")));
+        /** @type {string | number} */
         let height = text.slice(text.indexOf('height="') + 8);
         height = Number(height.slice(0, height.indexOf("px")));
         let svg = text.slice(text.indexOf(">") + 1);
@@ -1064,8 +1144,10 @@ async function main() {
 
         const text = fs.readFileSync(path.join(__dirname, "file-icons", "mfixx", "svg", icon), { encoding: "utf8" });
 
+        /** @type {string | number} */
         let width = text.slice(text.indexOf('width="') + 7);
         width = Number(width.slice(0, width.indexOf("px")));
+        /** @type {string | number} */
         let height = text.slice(text.indexOf('height="') + 8);
         height = Number(height.slice(0, height.indexOf("px")));
         let svg = text.slice(text.indexOf(">") + 1);
@@ -1089,8 +1171,9 @@ async function main() {
         });
 
         const dimensions = text.match(/viewBox="0 0 (\d+) (\d+)"/);
-        const width = dimensions[1];
-        const height = dimensions[2];
+        if (!dimensions) throw new Error(`no viewBox dimensions in bytesize icon ${icon}`);
+        const width = dimensions[1] ?? "";
+        const height = dimensions[2] ?? "";
 
         let svg = text.slice(text.indexOf(">") + 1);
         svg = svg.replace("</svg>", "");
@@ -1149,14 +1232,15 @@ async function main() {
         height: 24,
         svg: '<path d="M 14.9994,6.99807L 14.9994,10.9981L 15.9994,10.9981L 15.9994,12.9981L 12.9994,12.9981L 12.9994,4.99807L 14.9994,4.99807L 11.9994,0.998068L 8.9994,4.99807L 10.9994,4.99807L 10.9994,12.9981L 7.9994,12.9981L 7.9994,10.9281C 8.7034,10.5611 9.1994,9.84707 9.1994,8.99807C 9.1994,7.78307 8.2144,6.79807 6.9994,6.79807C 5.7844,6.79807 4.7994,7.78307 4.7994,8.99807C 4.7994,9.84707 5.2954,10.5611 5.9994,10.9281L 5.9994,12.9981C 5.9994,14.1031 6.8934,14.9981 7.9994,14.9981L 10.9994,14.9981L 10.9994,18.0491C 10.2894,18.4141 9.7994,19.1451 9.7994,19.9981C 9.7994,21.2131 10.7844,22.1981 11.9994,22.1981C 13.2144,22.1981 14.1994,21.2131 14.1994,19.9981C 14.1994,19.1451 13.7084,18.4141 12.9994,18.0491L 12.9994,14.9981L 15.9994,14.9981C 17.1044,14.9981 17.9994,14.1031 17.9994,12.9981L 17.9994,10.9981L 18.9994,10.9981L 18.9994,6.99807L 14.9994,6.99807 Z"/>',
     };
-    fileIconsObject.audio = fileIconsObject.volume;
+    const volume = fileIconsObject.volume;
+    if (volume) fileIconsObject.audio = volume;
     // No active content reaches the shipped JSON, whichever
     // upstream clone (or override above) it came from.
     for (const icon of Object.values(fileIconsObject)) icon.svg = sanitizeSvg(icon.svg);
     // Write the file
     fs.writeFileSync(
         path.join(repoRoot, "src", "assets", "icons", "file-icons.json"),
-        JSON.stringify(fileIconsObject, "", 4)
+        JSON.stringify(fileIconsObject, null, 4)
     );
     console.log("Wrote file-icons.json");
 
@@ -1166,13 +1250,16 @@ async function main() {
     const atomConfig = CSON.parse(
         fs.readFileSync(path.join(__dirname, "file-icons", "atom", "config.cson"), { encoding: "utf8" })
     );
+    /** @type {Rule[]} */
     const rules = [];
+    /** @param {Record<string, { icon: string, match: string | RegExp | Array<Array<string | RegExp>>, alias?: string | RegExp }>} section */
     const collectRules = (section) => {
         for (const key of Object.keys(section)) {
             const config = section[key];
+            if (!config) continue;
             const icon = config.icon.startsWith("_") ? config.icon.slice(1) : config.icon;
             const matches = Array.isArray(config.match)
-                ? config.match.map((entry) => entry[0])
+                ? config.match.map((entry) => entry[0] ?? "")
                 : [config.match, ...(config.alias ? [config.alias] : [])];
             for (const match of matches) {
                 const regex = typeof match === "string" ? suffixRegExp(match) : match;

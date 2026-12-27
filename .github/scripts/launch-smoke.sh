@@ -26,6 +26,13 @@
 #      --nointro), EDEX_SMOKE_INSTALLER (1 = installer mode).
 set -u
 
+if [ "$#" -lt 2 ]; then
+    echo "usage: launch-smoke.sh <log-file> <executable> [screenshot]" >&2
+    exit 2
+fi
+# Actions always sets RUNNER_OS; default it so a local run
+# without it reaches the launch instead of dying on set -u.
+RUNNER_OS="${RUNNER_OS:-}"
 LOG="$1"
 LAUNCHER="$2"
 SCREENSHOT="${3:-}"

@@ -18,7 +18,7 @@
     },
     "scripts": {
         "start": "bun run build:bundles:dev && hutch electrobun dev",
-        "lint": "bun lint --no-script . && bun check && bun node_modules/svelte-check/bin/svelte-check --incremental && bun fmt --check",
+        "lint": "bun tools/lint.ts",
         "test:unit": "bun test tests/unit",
         "test:coverage": "bun test tests/unit --coverage",
         "checksum": "bun tools/checksum-artifacts.js",

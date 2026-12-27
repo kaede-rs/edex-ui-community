@@ -41,11 +41,40 @@ Notes:
 - Arch/Omarchy equivalents of the Ubuntu CI packages are untested; the README says so honestly instead of guessing `pacman` commands. Note CEF runs through XWayland on Wayland compositors.
 - Disk weight: the installer is large, mostly bundled CEF (size in the README's Platform status; measured 198,563,462 bytes for `linux-x64-eDEX-UICommunity-Setup.tar.gz`). `build-output/` and `artifacts/` are build products, not committed. `bun run checksum` writes `artifacts/SHA256SUMS` for a local stable build, covering the same files CI sums.
 
+## Dependency and toolchain pins
+
+`bun.lock` (installed with `--frozen-lockfile`) is what makes an
+install reproducible; the ranges in `package.json` only decide
+what a bump may move. The mix there is deliberate in these cases,
+and plain fact in the rest:
+
+- Exact, Dependabot-ignored, bumped manually: `mime-types` and
+  `pretty-bytes` are parity oracles (the tests pin behaviour
+  against those exact versions), and `@types/bun` tracks the Bun
+  pin in `.bun-version` — bump the two together.
+- Exact, Dependabot-bumped like everything else: `cson-parser`,
+  `color`, `howler`, `smoothie`, `systeminformation`, `valibot`.
+  No special reason is recorded for these; treat a bump PR for one
+  the same as a caret bump and judge it by the checks.
+- Caret ranges (the `@xterm/*` packages, `augmented-ui`,
+  `maxmind`, `pdfjs-dist`, `happy-dom`, `svelte`, `svelte-check`):
+  Dependabot proposes minor/patch bumps weekly as one grouped PR;
+  majors stay separate PRs. `typescript` is `"6"` (major-only)
+  because svelte-check does not support TypeScript 7 yet.
+- Bun itself: `engines.bun` (`>=1.5.0`) is the floor the code
+  requires (the view build's vendor minify is only correct on
+  Bun >= 1.5 and asserts it), while `.bun-version` (`1.5.0`) is
+  the exact version CI installs and `@types/bun` matches. A newer
+  local Bun satisfies `engines`; CI still runs the pinned one
+  until `.bun-version` and `@types/bun` are bumped together. The
+  weekly pin-check workflow reports when the Bun/Electrobun/Hutch
+  pins fall behind upstream stable; it never edits them.
+
 ## Checks your PR must pass
 
 CI runs on every push and PR to `main`, and can be started manually (`workflow_dispatch`) (`.github/workflows/ci.yml`):
 
-1. `bun run lint` — `bun lint` (Bun >= 1.5, rules in `bunfig.toml`), plus `bun check`, `svelte-check` and `bun fmt --check`. Zero errors **and zero warnings**. `no-unused-vars` is an error. New `window.*` globals and new `innerHTML` assignments warn (`no-restricted-syntax`): put new shared renderer state on `window.edexState`, and build DOM with `textContent`/DOM APIs (or escape every interpolation and justify the site with a per-site disable); pre-existing sites carry per-site disables with reasons and must not be copied.
+1. `bun run lint` — `bun lint` (Bun >= 1.5, rules in `bunfig.toml`), `bun check`, `svelte-check` and `bun fmt --check`, run concurrently by `tools/lint.ts` (each step's output printed whole under its header; any step failing fails the run). Zero errors **and zero warnings**. `no-unused-vars` is an error. New `window.*` globals and new `innerHTML` assignments warn (`no-restricted-syntax`): put new shared renderer state on `window.edexState`, and build DOM with `textContent`/DOM APIs (or escape every interpolation and justify the site with a per-site disable); pre-existing sites carry per-site disables with reasons and must not be copied.
 2. `bun run test:unit` — `bun test` over `tests/unit/`. `bun run test:coverage` adds Bun's coverage report; coverage is lib-heavy by design, so read it as a map of what is _not_ covered.
 3. `bun audit --audit-level=moderate`.
 4. Installer builds (`bun run build:stable`: view + worker bundles, then `hutch electrobun build --env=stable`, unsigned) as a matrix over Linux x64/arm64, Windows x64 and macOS arm64 — the non-Linux-x64 legs also run the unit tests on their own OS (Linux x64's run in the dedicated `test-unit` job above, which the build job depends on), and each leg uploads its installer with its `stable-*` update files (update.json, tar.zst payload, checksum.json) and a `SHA256SUMS` covering exactly those files (the macOS leg also uploads a `codesign.log` recording the bundle's signature state; reporting only, never a gate). Which legs are verified on real hardware is stated once, in the README's [Platform status](README.md#how-do-i-get-it). The verify step also arch-checks the bundled bun/CEF inside the update payload, not just the installer. Plus a launch smoke on the same four legs (gating on Linux x64, non-gating on the other legs until promoted per the criteria in `ci.yml`), started only after lint/unit/audit pass: it builds the dev app and the stable installer, boots both (Xvfb on Linux), waits for the frontend to connect, and uploads the launch logs either way.

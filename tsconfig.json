@@ -1,5 +1,7 @@
 {
-    // Whole-tree strict check (bun check): every .ts source;
+    // Whole-tree strict check (bun check): every .ts source plus
+    // the tools/*.js scripts (checkJs; the file-icons generator's
+    // SVG sanitizer is a trust boundary, so it is typed too).
     // .svelte components are checked by svelte-check instead.
     // exactOptionalPropertyTypes + noUncheckedIndexedAccess apply to
     // all converted code. Emit is Bun.build (tools/build-view.ts);
@@ -14,7 +16,7 @@
         "skipLibCheck": true,
         "noEmit": true,
         "allowJs": true,
-        "checkJs": false,
+        "checkJs": true,
         "allowImportingTsExtensions": true,
         "forceConsistentCasingInFileNames": true,
         "types": ["bun"],
@@ -24,5 +26,5 @@
             "electrobun/view": ["./.hutch/devkit/api/browser/index.ts"]
         }
     },
-    "include": ["src/**/*.ts", "tools/*.ts", "electrobun.config.ts", "hutch.config.ts"]
+    "include": ["src/**/*.ts", "tools/*.ts", "tools/*.js", "electrobun.config.ts", "hutch.config.ts"]
 }

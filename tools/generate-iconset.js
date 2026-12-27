@@ -6,8 +6,10 @@
 import fs from "node:fs";
 import path from "node:path";
 
+/** @type {any} -- sharp is fetched on demand, never installed, so it has no types here */
 let sharp;
 try {
+    // @ts-expect-error -- sharp@0.35.6 is not a project dependency (see header)
     sharp = (await import("sharp@0.35.6")).default;
 } catch {
     console.error("sharp@0.35.6 is required: run as `bun --install=fallback tools/generate-iconset.js`.");
@@ -21,6 +23,7 @@ const outDir = path.join(root, "media", "icon.iconset");
 // Apple's iconset naming: each point size at 1x and @2x. The
 // pixel sizes repeat (128@2x is 256px, same as 256x256), so
 // render each pixel size once and copy it to every name.
+/** @type {Array<[string, number]>} */
 const entries = [
     ["icon_16x16.png", 16],
     ["icon_16x16@2x.png", 32],
@@ -35,6 +38,7 @@ const entries = [
 ];
 
 fs.mkdirSync(outDir, { recursive: true });
+/** @type {Map<number, Buffer>} */
 const rendered = new Map();
 for (const [name, size] of entries) {
     if (!rendered.has(size)) {
@@ -46,6 +50,8 @@ for (const [name, size] of entries) {
             await sharp(source, { density: 300, limitInputPixels: false }).resize(size, size).png().toBuffer()
         );
     }
-    fs.writeFileSync(path.join(outDir, name), rendered.get(size));
+    const png = rendered.get(size);
+    if (!png) throw new Error(`icon size ${size} was not rendered`);
+    fs.writeFileSync(path.join(outDir, name), png);
     console.log(`${name} (${size}x${size})`);
 }

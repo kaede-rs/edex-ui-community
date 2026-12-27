@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 const artifactsDir = path.join(import.meta.dirname, "..", "artifacts");
+/** @type {Set<string>} */
 const artifacts = new Set();
 for await (const name of new Bun.Glob("*.{dmg,zip,tar.gz}").scan({ cwd: artifactsDir })) {
     artifacts.add(name);
@@ -27,6 +28,7 @@ if (files.length === 0) {
     console.error("No installer artifacts found in artifacts/ (run `bun run build:stable` first)");
     process.exit(1);
 }
+/** @type {string[]} */
 const lines = [];
 for (const name of files) {
     // Streamed: installers are ~189MiB, do not load one into memory.

@@ -69,9 +69,9 @@ const CSP = [
 
 // Stylesheet order is visual contract (cascade).
 // Panel CSS stays lazy: renderer appends those links at boot.
-function indexHtml(): string {
+export function indexHtml(): string {
     return `<!doctype html>
-<html>
+<html lang="en">
     <head>
         <meta charset="utf-8" />
         <meta http-equiv="Content-Security-Policy" content="${CSP}" />
@@ -164,9 +164,10 @@ let stagedFiles = 0;
 // and takes the old path. Transform keys
 // also carry the Bun version (minifier output is version-shaped);
 // bump CACHE_VERSION when a transform or the staged shape changes
-// in a way the input hash cannot see. Staging hardlinks from the
-// cache (copy fallback where links are unavailable); build/ is
-// disposable, deleting it resets the cache.
+// in a way the input hash cannot see. Staging copies from the
+// cache, never hardlinks: an in-place edit of a staged file
+// must not corrupt the cache entry the next build stages.
+// build/ is disposable, deleting it resets the cache.
 const cacheDir = path.join(root, "build/view-cache");
 const CACHE_VERSION = "1";
 
@@ -251,19 +252,16 @@ function cacheKey(kind: string, input: string, extra: string): string {
     return key;
 }
 
-function linkTree(from: string, to: string): void {
+// Exported for the cache-aliasing regression test.
+export function copyTree(from: string, to: string): void {
     const stat = fs.statSync(from);
     if (stat.isDirectory()) {
         fs.mkdirSync(to, { recursive: true });
-        for (const name of fs.readdirSync(from)) linkTree(path.join(from, name), path.join(to, name));
+        for (const name of fs.readdirSync(from)) copyTree(path.join(from, name), path.join(to, name));
         return;
     }
     fs.mkdirSync(path.dirname(to), { recursive: true });
-    try {
-        fs.linkSync(from, to);
-    } catch {
-        fs.copyFileSync(from, to);
-    }
+    fs.copyFileSync(from, to);
     stagedBytes += stat.size;
     stagedFiles++;
 }
@@ -271,7 +269,7 @@ function linkTree(from: string, to: string): void {
 // populate(tmp) must create the staged file/tree at tmp; it is
 // renamed into the cache whole, so a cache entry is never
 // half-written (a concurrent build that loses the rename race
-// links the winner's identical entry).
+// stages the winner's identical entry).
 async function ensureCacheEntry(key: string, populate: (tmp: string) => Promise<void>): Promise<string> {
     const entry = path.join(cacheDir, key);
     if (!fs.existsSync(entry)) {
@@ -292,7 +290,7 @@ async function ensureCacheEntry(key: string, populate: (tmp: string) => Promise<
 }
 
 async function stageCached(key: string, dest: string, populate: (tmp: string) => Promise<void>): Promise<void> {
-    linkTree(await ensureCacheEntry(key, populate), dest);
+    copyTree(await ensureCacheEntry(key, populate), dest);
 }
 
 // Bundle cache: Bun.build is the warm-build cost, so skip it when

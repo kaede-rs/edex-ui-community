@@ -49,6 +49,72 @@ confirmation dialogs for the persistence-affecting and
 otherwise sensitive ones. No `--no-sandbox` Chromium flag is passed, so
 CEF's own process sandbox remains at its default.
 
+## Themes and keyboard layouts are trusted customization
+
+Theme and on-screen-keyboard files in the config directory are
+user-installed customization with code-equivalent trust; only
+install ones you trust, and review a file you did not write
+before using it:
+
+- **Themes**: colour/font values are validated and overwritten
+  with their safe form at load, and `injectCSS` is purified of
+  `</style>` breakout, `@import` and `url()`-style resource
+  loads. What remains is still arbitrary CSS inside the app
+  page: a theme can restyle, hide or overlay interface elements
+  (including visually spoofing prompts), even though it cannot
+  load remote resources or break out of its `<style>` element.
+- **Keyboard layouts**: each key's `cmd` (and `shift_cmd`,
+  `ctrl_cmd` and friends) is a string typed into the terminal
+  when the key is pressed. A layout can therefore put arbitrary
+  text — including a carriage return, which runs it as a shell
+  command — behind an innocent-looking key. Treat a layout file
+  like a shell script you are about to run.
+
+Reports that a theme or layout the user installed can do these
+things are describing this documented trust, not a vulnerability.
+A bundled theme/layout doing so, or a file escaping these bounds
+(remote loads, script execution), is a vulnerability — report it
+as above.
+
+## Downloads: unsigned installers and SHA256SUMS
+
+Fork builds are unsigned (no code-signing certificate, no Apple
+notarization), so SmartScreen/Gatekeeper warnings on first launch
+are expected; they are not a reason to bypass those warnings for
+a file from anywhere other than this repository's releases/CI
+artifacts. The in-app update check only shows a notice (see
+below) — it downloads and installs nothing, so updating means
+downloading the new installer yourself.
+
+Each CI build leg uploads its installer
+(`linux-x64-eDEX-UICommunity-Setup.tar.gz`,
+`linux-arm64-eDEX-UICommunity-Setup.tar.gz`,
+`win-x64-eDEX-UICommunity-Setup.zip` or
+`macos-arm64-eDEX-UICommunity.dmg`), its `stable-*` Electrobun
+update files, and a `SHA256SUMS` covering exactly those files.
+To verify a download, put the installer and `SHA256SUMS` from the
+same release/artifact in one directory and check the installer's
+line (the sums also cover the `stable-*` files, which you may
+not have downloaded):
+
+```sh
+# Linux
+grep 'linux-x64-eDEX-UICommunity-Setup.tar.gz' SHA256SUMS | sha256sum --check -
+# macOS
+grep 'macos-arm64-eDEX-UICommunity.dmg' SHA256SUMS | shasum -a 256 --check -
+```
+
+```powershell
+# Windows: compare this hash with the installer's line in SHA256SUMS
+(Get-FileHash .\win-x64-eDEX-UICommunity-Setup.zip -Algorithm SHA256).Hash
+```
+
+A mismatch means the file is corrupted or was replaced: do not
+run it, download it again. A match only proves the file is the
+one the sums were written for — the sums are unsigned, so anyone
+who could replace the artifact could replace `SHA256SUMS` with
+it. They detect corruption, not authorship.
+
 ## Residual renderer risks (accepted, not bugs)
 
 The renderer is shell-equivalent by design: it drives a real

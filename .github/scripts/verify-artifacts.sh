@@ -134,6 +134,13 @@ else
     [ "$RUNNER_OS" = "macOS" ] && hdiutil detach "$arch_tmp/mnt" || true
     exit 1
 fi
+if [ -z "$arch_report" ]; then
+    # An empty report (lipo/file produced nothing) must not skip
+    # the arch check: unverified is a failed leg, not a pass.
+    echo "::error::installer arch report is empty for $arch_target; arch cannot be verified (fail-closed)"
+    [ "$RUNNER_OS" = "macOS" ] && hdiutil detach "$arch_tmp/mnt" || true
+    exit 1
+fi
 if [ -n "$arch_report" ]; then
     echo "installer binary arch-checked: $arch_target"
     echo "installer arch report: $arch_report"
