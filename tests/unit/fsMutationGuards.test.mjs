@@ -115,9 +115,9 @@ test("write confirmation: real target, old -> new size, preview + hash shown", a
 test("log sink: boot logger sanitizes every line (newline/ESC forgery)", () => {
     const boot = fs.readFileSync(new URL("../../src/main/boot.ts", import.meta.url), "utf-8");
     assert.match(boot, /const line = sanitizeConfirmText\(raw\.length > 8192/);
-    // The sink transform itself: forged lines are marked, ESC dies.
+    // The sink transform itself: forged lines collapse to one line, ESC dies.
     const forged = sanitizeConfirmText("evil\n[info] forged\x1b[31mred");
-    assert.ok(forged.includes("\u240a\n[info] forged"));
+    assert.ok(forged.includes("\u240a[info] forged"));
     assert.ok(!forged.includes("\x1b"));
 });
 

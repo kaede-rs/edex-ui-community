@@ -220,3 +220,64 @@ test("fit correction: keyed on window size, fullscreen values unchanged", () => 
     assert.deepEqual(terminalFitCorrection(1920, 1080, 12), { x: 1, y: -1 });
     assert.deepEqual(terminalFitCorrection(0, 0, 15), { x: 1, y: 0 });
 });
+
+function flakyRenameFs(failures, code = "EPERM") {
+    let renames = 0;
+    return {
+        renames: () => renames,
+        openSync: fs.openSync,
+        fchmodSync: fs.fchmodSync,
+        writeFileSync: fs.writeFileSync,
+        fdatasyncSync: fs.fdatasyncSync,
+        fsyncSync: fs.fsyncSync,
+        closeSync: fs.closeSync,
+        unlinkSync: fs.unlinkSync,
+        renameSync(from, to) {
+            renames++;
+            if (renames <= failures) {
+                const err = new Error(`rename ${code}`);
+                err.code = code;
+                throw err;
+            }
+            return fs.renameSync(from, to);
+        },
+    };
+}
+
+test("atomic write: transient rename EPERM/EBUSY retries, other errors do not", async (t) => {
+    const dir = tmpDir("edex-atomic-retry-");
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const file = path.join(dir, "settings.json");
+    fs.writeFileSync(file, "old");
+    const flaky = flakyRenameFs(2, "EPERM");
+    writeFileAtomicSync(file, "new", flaky, { renameRetryDelaysMs: [0, 0, 0] });
+    assert.equal(fs.readFileSync(file, "utf-8"), "new");
+    assert.equal(flaky.renames(), 3);
+
+    let asyncRenames = 0;
+    const flakyAsync = {
+        promises: {
+            open: fs.promises.open,
+            unlink: fs.promises.unlink,
+            copyFile: fs.promises.copyFile,
+            rename: async (from, to) => {
+                asyncRenames++;
+                if (asyncRenames <= 1) {
+                    const err = new Error("rename EBUSY");
+                    err.code = "EBUSY";
+                    throw err;
+                }
+                return fs.promises.rename(from, to);
+            },
+        },
+    };
+    await writeFileAtomic(file, "async-new", flakyAsync, { renameRetryDelaysMs: [0, 0] });
+    assert.equal(fs.readFileSync(file, "utf-8"), "async-new");
+    assert.equal(asyncRenames, 2);
+
+    const permanent = flakyRenameFs(99, "EACCES");
+    assert.throws(() => writeFileAtomicSync(file, "nope", permanent, { renameRetryDelaysMs: [0, 0] }), /rename EACCES/);
+    assert.equal(permanent.renames(), 1, "non-transient rename errors are not retried");
+    assert.equal(fs.readFileSync(file, "utf-8"), "async-new", "original kept on failure");
+    assert.deepEqual(fs.readdirSync(dir), ["settings.json"], "temp cleaned up");
+});

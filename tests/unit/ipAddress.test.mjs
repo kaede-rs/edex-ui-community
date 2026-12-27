@@ -49,3 +49,17 @@ test("garbage rejected", () => {
         assert.equal(isPublicIp(ip), false, String(ip));
     }
 });
+
+test("isPublicIp: hex IPv4-mapped forms classify by the embedded address", () => {
+    for (const ip of [
+        "::ffff:7f00:1",
+        "::ffff:7f00:0001",
+        "0:0:0:0:0:ffff:7f00:1",
+        "::ffff:a00:1",
+        "::ffff:c0a8:101",
+    ]) {
+        assert.equal(isPublicIp(ip), false, ip);
+    }
+    assert.equal(isPublicIp("::ffff:808:808"), true, "8.8.8.8 in hex mapped form is public");
+    assert.equal(isPublicIp("::ffff:8.8.8.8"), true);
+});

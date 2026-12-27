@@ -7,7 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import { safeParseSysinfoCall } from "../lib/sysinfoSchema.js";
 import { createWorkerBackoff } from "../lib/workerBackoff.js";
-import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue } from "../lib/siPollSchedule.js";
+import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue, hasCpuTemperature } from "../lib/siPollSchedule.js";
 
 export type SysinfoPush = (channel: string, payload: unknown) => void;
 
@@ -166,6 +166,10 @@ export class SysinfoService {
         iface: null as string | null,
         timer: null as NodeJS.Timeout | null,
         lastRunAt: new Map<string, number>(),
+        // Learned exclusions (cpuTemperature on a sensorless
+        // machine): polling stops, direct calls answer the empty
+        // shape without spawning si again.
+        excludedTypes: new Set<string>(),
         lastPushedValue: new Map<string, unknown>(),
         lastPushedAt: new Map<string, number>(),
         ticking: false,
@@ -692,6 +696,13 @@ export class SysinfoService {
     // aggregated poller.
     private callSysinfo(type: string, normalizedArgs: readonly unknown[]): Promise<unknown> {
         this.lastCallAt = Date.now();
+        // Learned sensorless: answer the empty shape directly.
+        // Without this the renderer's pushed value expires and
+        // its bridge-call fallback respawns si every panel poll,
+        // undoing the poll exclusion.
+        if (type === "cpuTemperature" && this.poller.excludedTypes.has(type)) {
+            return Promise.resolve({ main: null, cores: [], max: null });
+        }
         const siType = SysinfoService.PROCESS_VIEWS.has(type) ? "processes" : type;
         const key = `${siType}:${JSON.stringify(normalizedArgs)}`;
         const ttl = SysinfoService.CACHE_TTL_MS[type];
@@ -703,6 +714,12 @@ export class SysinfoService {
         if (existing) return existing.then((v) => this.transformResult(type, v));
         const promise = this.dispatch(siType, normalizedArgs)
             .then((value) => {
+                if (siType === "cpuTemperature" && !hasCpuTemperature(value)) {
+                    if (!this.poller.excludedTypes.has(siType)) {
+                        this.poller.excludedTypes.add(siType);
+                        this.log.info("sysinfo: no CPU temperature sensor; cpuTemperature polling stopped.");
+                    }
+                }
                 if (ttl !== undefined) {
                     if (this.cache.size >= SysinfoService.CACHE_MAX_ENTRIES) {
                         this.cache.delete(this.cache.keys().next().value as string);
@@ -729,7 +746,8 @@ export class SysinfoService {
             poller.lastRunAt,
             Date.now(),
             Boolean(poller.iface),
-            this.platform
+            this.platform,
+            poller.excludedTypes
         );
         if (!due.length) {
             this.schedulePollTimer();
@@ -826,6 +844,7 @@ export class SysinfoService {
             // lastRunAt stays unset and would pin the delay at the
             // 100ms floor forever.
             if (entry.excludePlatforms?.includes(this.platform)) continue;
+            if (poller.excludedTypes.has(entry.type)) continue;
             const last = poller.lastRunAt.get(entry.type);
             delay = Math.min(delay, last === undefined ? 0 : last + entry.intervalMs - now);
         }

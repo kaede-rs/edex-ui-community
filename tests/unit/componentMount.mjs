@@ -8,7 +8,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Window } from "happy-dom";
 import { sveltePlugin } from "../../tools/svelte-plugin.ts";
-import { sleep } from "./waitFor.mjs";
+import { sleep, waitFor } from "./waitFor.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -180,6 +180,14 @@ export function createComponentHarness({ name, entry, setup, afterSetup, stubLaz
     }
 
     return { ensure, cleanup };
+}
+
+// Close every open modal and wait until the registry empties
+// (the close blink removes entries asynchronously). Shared by
+// the modal/component test files that each carried a copy.
+export async function closeAllModals(dom) {
+    for (const modal of Object.values(dom.window.modals)) modal.close();
+    await waitFor(() => Object.keys(dom.window.modals).length === 0, "modals closed and removed");
 }
 
 // Identity _escapeHtml stub: component tests assert structure,

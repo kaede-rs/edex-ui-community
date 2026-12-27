@@ -1,5 +1,6 @@
-// Shared bridge-test helpers: settings validation verdict and the
-// rpcRegistry invoke envelope, previously copy-pasted per test file.
+// Shared bridge-test helpers: settings validation verdict, the
+// rpcRegistry invoke envelope, and a fake BootContext, previously
+// copy-pasted per test file.
 import { safeParseSettings } from "../../src/lib/settingsSchema.ts";
 import { dispatchInvoke } from "../../src/main/rpcRegistry.ts";
 
@@ -10,3 +11,91 @@ export function settingsError(input) {
 }
 
 export const invoke = (ns, method, args = []) => dispatchInvoke({ ns, method, args });
+
+// Fake BootContext (src/main/bootContext.ts) with inert defaults:
+// confirmations allow, nothing is pushed to a renderer, paths
+// point at /nonexistent (settings/shortcuts files keep the
+// relative names several bridge tests assert on), and every log
+// level is a no-op. Tests override only the fields they exercise
+// — a field a handler needs but the test did not think about
+// still behaves plausibly instead of throwing on undefined.
+// Deliberately does NOT reset the RPC registry: callers register
+// several bridges in sequence, and resetting here would wipe a
+// bridge registered from an earlier ctx. Reset explicitly.
+// paths/log/flags merge shallowly so one path can be overridden
+// without restating the rest; every other override replaces.
+export function makeBridgeCtx(overrides = {}) {
+    const { paths, log, flags, ...rest } = overrides;
+    return {
+        log: {
+            fatal() {},
+            error() {},
+            warn() {},
+            info() {},
+            debug() {},
+            note() {},
+            success() {},
+            pending() {},
+            watch() {},
+            complete() {},
+            start() {},
+            time() {},
+            timeEnd() {},
+            ...log,
+        },
+        version: "0.0.0-test",
+        platform: "linux",
+        resolvedShell: null,
+        setResolvedShell() {},
+        isPackaged: false,
+        flags: { nointro: false, nocursor: false, ...flags },
+        paths: {
+            userDataDir: "/nonexistent",
+            settingsFile: "settings.json",
+            shortcutsFile: "shortcuts.json",
+            lastWindowStateFile: "lastWindowState.json",
+            versionsLogFile: "versions_log.json",
+            themesDir: "/nonexistent/themes",
+            kblayoutsDir: "/nonexistent/keyboards",
+            fontsDir: "/nonexistent/fonts",
+            assetsDir: "/nonexistent/assets",
+            innerThemesDir: "/nonexistent/assets/themes",
+            innerKblayoutsDir: "/nonexistent/assets/keyboards",
+            innerFontsDir: "/nonexistent/assets/fonts",
+            ...paths,
+        },
+        mirrorReady: Promise.resolve(),
+        loadFileIcons: () => ({}),
+        matchIcon: null,
+        win: null,
+        getWin: () => {
+            throw new Error("makeBridgeCtx: no window (override getWin)");
+        },
+        actualTerminalPort: null,
+        setActualTerminalPort() {},
+        bootTiming() {},
+        readJsonFile: () => null,
+        readSettingsSync: () => ({}),
+        reject: (message) => {
+            throw new Error(message);
+        },
+        confirmInMain: async () => ({ allowed: true }),
+        requireAbsolutePath: (value) => value,
+        requireName: (value) => value,
+        validateSettingsSemantics: async () => {},
+        writeFileAtomicSync: () => {},
+        fsCaps: undefined,
+        pushToRenderer: () => false,
+        getAllDisplays: () => [],
+        getPrimaryDisplay: () => {
+            throw new Error("makeBridgeCtx: no display (override getPrimaryDisplay)");
+        },
+        registerGlobalShortcut: () => true,
+        unregisterAllGlobalShortcuts() {},
+        openExternal: () => true,
+        openPath: () => true,
+        quit() {},
+        relaunch() {},
+        ...rest,
+    };
+}

@@ -2,7 +2,7 @@
 // binaries are not updates to this fork.
 import { createCachedCall } from "../lib/cachedCall.js";
 import { httpsJson } from "../lib/httpsJson.js";
-import { compareUpdateStatus } from "../lib/updateStatus.js";
+import { compareUpdateStatus, pickUpdateAssetUrl } from "../lib/updateStatus.js";
 import { registerInvoke } from "../main/rpcRegistry.js";
 import type { BootContext } from "../main/bootContext.js";
 
@@ -44,7 +44,7 @@ export function registerUpdateBridge(ctx: BootContext): void {
                 timeoutMs: 5000,
                 maxBytes: 1024 * 1024,
                 label: "GitHub API",
-            })) as { tag_name?: unknown; html_url?: unknown };
+            })) as { tag_name?: unknown; html_url?: unknown; assets?: unknown };
             if (typeof release.tag_name !== "string" || !/^v?\d+\.\d+\.\d+$/.test(release.tag_name)) {
                 throw new Error("GitHub release has no valid version tag");
             }
@@ -63,7 +63,15 @@ export function registerUpdateBridge(ctx: BootContext): void {
             } else {
                 log.info(`UpdateChecker: New version ${release.tag_name} available.`);
             }
-            return { status, tag: release.tag_name, url: releaseUrl.href };
+            // Update available: link this platform/arch
+            // installer's direct download when the release
+            // carries it (CI asset naming), else the release
+            // page. Latest/dev keep the release page.
+            const assetUrl =
+                status === "available"
+                    ? pickUpdateAssetUrl(release.assets, process.platform, process.arch, UPDATE_REPOSITORY)
+                    : null;
+            return { status, tag: release.tag_name, url: assetUrl ?? releaseUrl.href };
         } catch (err) {
             log.note("UpdateChecker: Could not fetch latest release from GitHub's API.");
             log.debug(`Error: ${err}`);

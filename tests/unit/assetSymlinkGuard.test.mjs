@@ -5,13 +5,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import * as fs from "node:fs";
-import * as path from "node:path";
+import fs from "node:fs";
+import path from "node:path";
 import { registerAssetsBridge } from "../../src/bridge/assets.ts";
 import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
 import { readJsonFile } from "../../src/lib/jsonFile.ts";
 import { tmpDir, trySymlink } from "./fsHelpers.mjs";
+import { makeBridgeCtx } from "./bridgeHelpers.mjs";
 
 function setup(t, matchIcon = (name) => (name.endsWith(".txt") ? "file-text" : undefined)) {
     const userData = tmpDir("edex-assets-guard-");
@@ -26,18 +27,14 @@ function setup(t, matchIcon = (name) => (name.endsWith(".txt") ? "file-text" : u
     fs.writeFileSync(settingsFile, JSON.stringify({ maxmindLicenseKey: "secret" }));
     const caps = new FsCapabilities({ protectedFiles: [settingsFile] });
     resetRPCRegistry();
-    registerAssetsBridge({
-        paths: { themesDir, kblayoutsDir, assetsDir: userData },
-        mirrorReady: Promise.resolve(),
-        requireName: (value) => value,
-        readJsonFile,
-        reject: (message) => {
-            throw new Error(message);
-        },
-        loadFileIcons: () => ({}),
-        matchIcon,
-        fsCaps: caps,
-    });
+    registerAssetsBridge(
+        makeBridgeCtx({
+            paths: { themesDir, kblayoutsDir, assetsDir: userData },
+            readJsonFile,
+            matchIcon,
+            fsCaps: caps,
+        })
+    );
     const invoke = (method, args = []) => dispatchInvoke({ ns: "assets", method, args });
     return { userData, themesDir, kblayoutsDir, settingsFile, invoke };
 }

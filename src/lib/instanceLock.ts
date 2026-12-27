@@ -183,6 +183,35 @@ function createLockFile(lockFile: string, record: LockRecord): void {
     }
 }
 
+// Put a displaced lock record back into the slot: linkSync fails
+// rather than clobbering a lock that retook it; filesystems
+// without hard links copy the record back with exclusive create,
+// likewise failing rather than clobbering. False = slot retaken
+// or restore impossible; the moved file is the holder's record.
+function restoreDisplacedLock(
+    lockFile: string,
+    movedName: string,
+    movedRaw: string,
+    linkSync: (from: string, to: string) => void
+): boolean {
+    try {
+        linkSync(movedName, lockFile);
+        return true;
+    } catch {
+        try {
+            const fd = fs.openSync(lockFile, "wx");
+            try {
+                fs.writeSync(fd, movedRaw);
+            } finally {
+                fs.closeSync(fd);
+            }
+            return true;
+        } catch {
+            return false;
+        }
+    }
+}
+
 export async function acquireInstanceLock(
     userDataDir: string,
     options: AcquireInstanceLockOptions = {}
@@ -251,14 +280,37 @@ export async function acquireInstanceLock(
             // the answer an ambiguous-holder probe (sleep/wake
             // stale heartbeat) waits for.
             const touchHeartbeat = (): void => {
+                // Check-then-utimes by path could touch a
+                // successor's lock if the slot changed hands
+                // between read and touch. Pin the inode with an
+                // fd instead: a replaced path leaves us touching
+                // the old (unlinked) file, never the successor's.
+                // Rename-aside would open an empty-slot window a
+                // second starter could claim, so no rename here.
+                let fd: number;
                 try {
-                    const current = parseLockRecord(readLockRaw(lockFile));
+                    fd = fs.openSync(lockFile, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+                } catch {
+                    return; // Lock gone; release() handles cleanup.
+                }
+                try {
+                    const stat = fs.fstatSync(fd);
+                    if (!stat.isFile() || stat.size > MAX_LOCK_BYTES) return;
+                    const buffer = Buffer.alloc(stat.size);
+                    const read = fs.readSync(fd, buffer, 0, buffer.length, 0);
+                    const current = parseLockRecord(buffer.subarray(0, read).toString("utf-8"));
                     if (current?.token === token) {
                         const now = new Date();
-                        fs.utimesSync(lockFile, now, now);
+                        fs.futimesSync(fd, now, now);
                     }
                 } catch {
-                    // Lock gone/replaced; release() handles cleanup.
+                    // Lock replaced mid-touch; next tick re-reads.
+                } finally {
+                    try {
+                        fs.closeSync(fd);
+                    } catch {
+                        // Already closed.
+                    }
                 }
             };
             const heartbeat = setInterval(touchHeartbeat, 30_000);
@@ -270,12 +322,38 @@ export async function acquireInstanceLock(
                     released = true;
                     clearInterval(heartbeat);
                     watcher?.close();
+                    // Token check then unlink by path is not
+                    // atomic: a successor that took the slot after
+                    // our lock was judged stale (sleep/wake) would
+                    // lose its lock to our release. Rename aside
+                    // first (stale-clear's method), verify the
+                    // moved record is ours, else put it back.
+                    const releaseName = `${lockFile}.release-${process.pid}-${randomBytes(4).toString("hex")}`;
                     try {
-                        if (parseLockRecord(readLockRaw(lockFile))?.token === token) {
-                            fs.unlinkSync(lockFile);
-                        }
+                        renameSync(lockFile, releaseName);
                     } catch {
-                        // Already gone; nothing to release.
+                        return; // Already gone; nothing to release.
+                    }
+                    let movedRaw = "";
+                    let moved: LockRecord | null = null;
+                    let movedGone = false;
+                    try {
+                        movedRaw = readLockRaw(releaseName);
+                        moved = parseLockRecord(movedRaw);
+                    } catch {
+                        movedGone = true;
+                    }
+                    if (!movedGone && moved?.token !== token) {
+                        // Displaced a successor (or its half-written
+                        // record): restore it; if a third lock
+                        // retook the slot, leave the moved file as
+                        // that holder's only record.
+                        if (!restoreDisplacedLock(lockFile, releaseName, movedRaw, linkSync)) return;
+                    }
+                    try {
+                        fs.unlinkSync(releaseName);
+                    } catch {
+                        // Already gone.
                     }
                 },
                 onFocusRequest: (callback) => {
@@ -365,27 +443,7 @@ export async function acquireInstanceLock(
                       moved.startTime === record.startTime &&
                       moved.createdAt === record.createdAt);
             if (!isStaleRecord) {
-                let restored = false;
-                if (!movedGone) {
-                    try {
-                        linkSync(staleName, lockFile);
-                        restored = true;
-                    } catch {
-                        // No hard links: copy the record back with exclusive create, likewise failing rather than
-                        // clobbering a lock that retook the slot. Heartbeat/release token checks work on the copy.
-                        try {
-                            const fd = fs.openSync(lockFile, "wx");
-                            try {
-                                fs.writeSync(fd, movedRaw);
-                            } finally {
-                                fs.closeSync(fd);
-                            }
-                            restored = true;
-                        } catch {
-                            // Slot retaken or restore impossible.
-                        }
-                    }
-                }
+                const restored = !movedGone && restoreDisplacedLock(lockFile, staleName, movedRaw, linkSync);
                 if (!restored && !movedGone && moved !== null && lockHolderAlive(moved, staleName)) {
                     // A live holder's lock was displaced and cannot be put back (third lock took the slot, or both
                     // restore paths refused). Deleting + retrying could leave two holders, so bow out: leave the

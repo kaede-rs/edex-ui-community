@@ -272,16 +272,16 @@ test("update check cache: concurrent dedupe, success TTL, failure cooldown", asy
     assert.equal(calls, 3, "retry after failure cooldown");
 });
 
-test("sanitizeConfirmText replaces controls and bidi/zero-width chars, keeps text and newlines", () => {
+test("sanitizeConfirmText replaces controls and bidi/zero-width chars, value newlines become the marker", () => {
     const R = "\uFFFD";
     // The spoofing case: U+202E would visually reorder the path
     // so the user approves a different file than shown.
     assert.equal(sanitizeConfirmText("gpj\u202Eexe.jpg"), `gpj${R}exe.jpg`);
     // C0 controls (tab included), DEL and C1 controls go;
-    // newlines stay for multi-line details but are visualised
-    // with a ␊ marker so an embedded one cannot fake structure.
-    assert.equal(sanitizeConfirmText("a\u0000b\tc\rd\u001fe\u007ff\u009fg"), `a${R}b${R}c\u240a\nd${R}e${R}f${R}g`);
-    assert.equal(sanitizeConfirmText("line1\nline2"), "line1\u240a\nline2");
+    // value newlines become ␊ alone (no real newline follows),
+    // so an embedded one cannot fake a structural line.
+    assert.equal(sanitizeConfirmText("a\u0000b\tc\rd\u001fe\u007ff\u009fg"), `a${R}b${R}c\u240ad${R}e${R}f${R}g`);
+    assert.equal(sanitizeConfirmText("line1\nline2"), "line1\u240aline2");
     // Bidi marks/embeddings/isolates, zero-width chars, BOM.
     for (const ch of ["\u061c", "\u200b", "\u200e", "\u200f", "\u202a", "\u202e", "\u2066", "\u2069", "\ufeff"]) {
         assert.equal(sanitizeConfirmText(`x${ch}y`), `x${R}y`, `U+${ch.codePointAt(0).toString(16)}`);

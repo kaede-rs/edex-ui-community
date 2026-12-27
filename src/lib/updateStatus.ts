@@ -64,3 +64,54 @@ export function compareUpdateStatus(current: string, tag: string): UpdateStatus 
     if (order === 0) return "latest";
     return order < 0 ? "dev" : "available";
 }
+
+// Release installer name per platform/arch, as CI builds them
+// (ci.yml matrix prefixes + README): linux x64/arm64 tar.gz,
+// win x64 zip, macos arm64 dmg. Legs CI does not build (win
+// arm64, macos x64) have no asset: null, caller links the
+// release page instead of a download that 404s.
+export function updateAssetName(platform: string, arch: string): string | null {
+    switch (`${platform}/${arch}`) {
+        case "linux/x64":
+            return "linux-x64-eDEX-UICommunity-Setup.tar.gz";
+        case "linux/arm64":
+            return "linux-arm64-eDEX-UICommunity-Setup.tar.gz";
+        case "win32/x64":
+            return "win-x64-eDEX-UICommunity-Setup.zip";
+        case "darwin/arm64":
+            return "macos-arm64-eDEX-UICommunity.dmg";
+        default:
+            return null;
+    }
+}
+
+// Direct download URL for this platform's installer from a
+// release's asset list, or null when the release carries no such
+// asset (older/manual releases) — the caller then links the
+// release page. The URL must stay on the configured repository's
+// release-download path: it is handed to the OS opener, so an
+// off-repo asset URL in a spoofed API response never reaches it.
+export function pickUpdateAssetUrl(assets: unknown, platform: string, arch: string, repository: string): string | null {
+    const wanted = updateAssetName(platform, arch);
+    if (!wanted || !Array.isArray(assets)) return null;
+    for (const asset of assets) {
+        if (!asset || typeof asset !== "object") continue;
+        const { name, browser_download_url: url } = asset as { name?: unknown; browser_download_url?: unknown };
+        if (name !== wanted || typeof url !== "string") continue;
+        try {
+            const parsed = new URL(url);
+            if (
+                parsed.protocol === "https:" &&
+                parsed.host === "github.com" &&
+                parsed.pathname.startsWith(`/${repository}/releases/download/`) &&
+                parsed.pathname.endsWith(`/${wanted}`)
+            ) {
+                return parsed.href;
+            }
+        } catch {
+            // Malformed URL: not a download link.
+        }
+        return null;
+    }
+    return null;
+}

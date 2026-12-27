@@ -235,6 +235,8 @@ test("sensitive paths: wallets and credential profiles denied, neighbours allowe
     for (const target of [
         "/home/x/.electrum/wallets/default_wallet",
         "/home/x/.bitcoin/wallet.dat",
+        // wallet.dat is sensitive by bare name, copies included.
+        "/home/x/project/wallet.dat",
         "/home/x/.ethereum/keystore/UTC--2026",
         "/home/x/.config/Exodus/exodus.wallet",
         "/home/x/.config/opera/Cookies",
@@ -249,7 +251,6 @@ test("sensitive paths: wallets and credential profiles denied, neighbours allowe
     for (const target of [
         "/home/x/project/element/index.ts",
         "/home/x/project/opera/notes.txt",
-        "/home/x/project/wallet.dat",
         "/home/x/project/service.json",
         "/home/x/.config/myapp/settings.toml",
     ]) {

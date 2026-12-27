@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { invoke } from "./bridgeHelpers.mjs";
+import { invoke, makeBridgeCtx } from "./bridgeHelpers.mjs";
 import { createRequire } from "node:module";
-import * as fs from "node:fs";
-import * as path from "node:path";
+import fs from "node:fs";
+import path from "node:path";
 
 const require = createRequire(import.meta.url);
 const { dispatchSend, registerSend, resetRPCRegistry } = require("../../src/main/rpcRegistry.ts");
@@ -20,23 +20,9 @@ const tmpDir = () => makeTmpDir("edex-race-");
 
 function fakeCtx(overrides = {}) {
     resetRPCRegistry();
-    return {
-        paths: { shortcutsFile: "shortcuts.json", lastWindowStateFile: "lastWindowState.json" },
-        readJsonFile: () => [],
-        writeFileAtomicSync: () => {},
-        confirmInMain: async () => ({ allowed: true }),
-        reject: (message) => {
-            throw new Error(message);
-        },
-        requireAbsolutePath: (value) => value,
-        registerGlobalShortcut: () => true,
-        unregisterAllGlobalShortcuts() {},
-        pushToRenderer: () => false,
-        openExternal: () => true,
-        openPath: () => true,
-        log: { warn() {}, note() {}, debug() {}, info() {} },
-        ...overrides,
-    };
+    // readJsonFile defaults to an empty shortcuts list here,
+    // not makeBridgeCtx's null.
+    return makeBridgeCtx({ readJsonFile: () => [], ...overrides });
 }
 
 test(

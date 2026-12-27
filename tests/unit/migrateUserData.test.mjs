@@ -199,13 +199,22 @@ test(
     }
 );
 
-test("migrate: copy-cap tail counts as failure, holds marker, lands next boot", () => {
+// Explicit timeout: the cap is a fixed 10000 files (no injection
+// seam), so this copies 10000 real files; under parallel load
+// that passes the 5s default test timeout.
+test("migrate: copy-cap tail counts as failure, holds marker, lands next boot", { timeout: 60000 }, () => {
     const { base, oldDir, newDir } = tmpDirs();
     try {
         fs.writeFileSync(path.join(oldDir, "settings.json"), '{"theme":"blade"}');
         fs.mkdirSync(path.join(oldDir, "themes"));
+        // Hardlinks to one seed: creating 10001 files is setup,
+        // not the behaviour under test (the copies still land as
+        // independent files). Seed sits outside oldDir so it is
+        // not itself a migration candidate.
+        const seed = path.join(base, "seed.json");
+        fs.writeFileSync(seed, "{}");
         for (let i = 0; i < 10001; i++) {
-            fs.writeFileSync(path.join(oldDir, "themes", `t${i}.json`), "{}");
+            fs.linkSync(seed, path.join(oldDir, "themes", `t${i}.json`));
         }
         const marker = path.join(newDir, ".edex-migration-pending");
         const copied = migrateUserData(newDir, oldDir, () => {});
@@ -258,4 +267,42 @@ test("migrate: vanished source settings drop the pending marker", () => {
     } finally {
         fs.rmSync(base, { recursive: true, force: true });
     }
+});
+
+test("migration plan: '..' is a segment check, my..theme.json copies", () => {
+    const { copies, skipped } = planUserDataMigration(
+        [
+            { rel: "themes/my..theme.json", type: "file" },
+            { rel: "themes/../settings.json", type: "file" },
+            { rel: "themes/..hidden.json", type: "file" },
+        ],
+        []
+    );
+    assert.deepEqual(copies, ["themes/my..theme.json", "themes/..hidden.json"]);
+    assert.deepEqual(skipped, ["themes/../settings.json"]);
+});
+
+test("migration copy: content and mode land, no temp left, existing dest kept", (t) => {
+    const base = tmpDir("edex-migrate-atomic-");
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    const oldDir = path.join(base, "old");
+    const newDir = path.join(base, "new");
+    fs.mkdirSync(path.join(oldDir, "themes"), { recursive: true });
+    fs.mkdirSync(path.join(newDir, "themes"), { recursive: true });
+    fs.writeFileSync(path.join(oldDir, "settings.json"), '{"shell":"bash"}', { mode: 0o600 });
+    fs.writeFileSync(path.join(oldDir, "themes", "my..theme.json"), "{}");
+    fs.writeFileSync(path.join(oldDir, "themes", "keep.json"), "old");
+    fs.writeFileSync(path.join(newDir, "themes", "keep.json"), "new");
+    const copied = migrateUserData(newDir, oldDir, () => {});
+    assert.deepEqual(copied.sort(), ["settings.json", "themes/my..theme.json"]);
+    assert.equal(fs.readFileSync(path.join(newDir, "settings.json"), "utf-8"), '{"shell":"bash"}');
+    if (process.platform !== "win32") {
+        assert.equal(fs.statSync(path.join(newDir, "settings.json")).mode & 0o777, 0o600);
+    }
+    assert.equal(fs.readFileSync(path.join(newDir, "themes", "keep.json"), "utf-8"), "new");
+    const leftovers = [
+        ...fs.readdirSync(newDir),
+        ...fs.readdirSync(path.join(newDir, "themes")).map((name) => `themes/${name}`),
+    ].filter((name) => name.includes("tmp"));
+    assert.deepEqual(leftovers, [], "no migration temp files left behind");
 });

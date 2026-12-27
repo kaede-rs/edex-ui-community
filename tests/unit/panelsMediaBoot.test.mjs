@@ -336,9 +336,25 @@ test("MediaPlayer video: fullscreen toggle state; mediaUrl failure logs and leav
         await new Promise((resolve) => setTimeout(resolve, 0));
         button.click();
         assert.equal(fullscreenRequests, 1);
+        // UI follows fullscreenchange only: a request that has
+        // not landed (or is rejected) must not hide controls
+        // or the cursor on a windowed player.
+        assert.equal(container.getAttribute("data-fullscreen"), "false");
+        assert.equal(button.getAttribute("data-state"), "go-fullscreen");
+        Object.defineProperty(document, "fullscreenElement", { value: container, configurable: true });
+        document.dispatchEvent(new w.Event("fullscreenchange"));
         assert.equal(container.getAttribute("data-fullscreen"), "true");
         assert.equal(button.getAttribute("data-state"), "cancel-fullscreen");
         assert.match(button.innerHTML, /data-icon="fullscreen-exit"/);
+        assert.equal(container.style.cursor, "none");
+        assert.ok(mounted.target.querySelector(".media_controls").classList.contains("fullscreen_hidden"));
+        // Esc exit: same event path restores cursor/controls.
+        Object.defineProperty(document, "fullscreenElement", { value: null, configurable: true });
+        document.dispatchEvent(new w.Event("fullscreenchange"));
+        assert.equal(container.getAttribute("data-fullscreen"), "false");
+        assert.equal(button.getAttribute("data-state"), "go-fullscreen");
+        assert.equal(container.style.cursor, "default");
+        assert.ok(!mounted.target.querySelector(".media_controls").classList.contains("fullscreen_hidden"));
     } finally {
         await unmountInto(mounted);
     }

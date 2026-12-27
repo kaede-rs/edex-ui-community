@@ -1,6 +1,6 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { createComponentHarness, stubEscapeHtml } from "./componentMount.mjs";
+import { createComponentHarness, stubEscapeHtml, closeAllModals as closeModals } from "./componentMount.mjs";
 import { waitFor, sleep } from "./waitFor.mjs";
 
 let dom;
@@ -70,10 +70,7 @@ before(
     { timeout: 120000 }
 );
 
-async function closeAllModals() {
-    for (const modal of Object.values(dom.window.modals)) modal.close();
-    await waitFor(() => Object.keys(dom.window.modals).length === 0, "modals removed");
-}
+const closeAllModals = () => closeModals(dom);
 
 test("Toplist does not mutate siProxy's shared process list", async () => {
     const w = dom.window;

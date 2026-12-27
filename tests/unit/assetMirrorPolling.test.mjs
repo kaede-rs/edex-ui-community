@@ -34,6 +34,12 @@ test("mirrorAssetsAsync matches sync semantics: fresh copy, user edit preserved,
     assert.equal(fs.readFileSync(path.join(dest, "blade.json"), "utf-8"), '{"v":2}');
     // Atomic manifest/copy writes leave no temp files behind.
     assert.deepEqual(fs.readdirSync(dest).sort(), [".edex-mirror-manifest", "blade.json", "tron.json"]);
+    // Legacy dest with no manifest entry is preserved, not clobbered.
+    const legacyDest = path.join(base, "legacy");
+    fs.mkdirSync(legacyDest);
+    fs.writeFileSync(path.join(legacyDest, "tron.json"), '{"legacy":true}');
+    await mirrorAssetsAsync(src, legacyDest);
+    assert.equal(fs.readFileSync(path.join(legacyDest, "tron.json"), "utf-8"), '{"legacy":true}');
 });
 
 import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue } from "../../src/lib/siPollSchedule.ts";

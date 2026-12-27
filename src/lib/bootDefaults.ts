@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { shellBasename } from "./shellQuote.js";
 
 export interface DefaultSettings {
     shell: string;
@@ -102,4 +103,17 @@ export function defaultSettings(
         maxmindAccountId: "",
         maxmindLicenseKey: "",
     };
+}
+
+// shellArgs belong to the configured shell: when it does not
+// resolve and boot falls back to a different shell, its args go
+// with it — bash's --login (or fish's -C) handed to powershell.exe
+// exits immediately and the terminal never opens. Same basename
+// (configured /opt/bash missing, stock bash found) keeps them.
+export function shellArgsAfterFallback(
+    configuredShell: string,
+    fallbackShell: string,
+    shellArgs: readonly string[]
+): string[] {
+    return shellBasename(configuredShell) === shellBasename(fallbackShell) ? [...shellArgs] : [];
 }

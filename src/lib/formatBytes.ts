@@ -37,10 +37,16 @@ export function formatNetworkBytes(number: number): string {
 // Disk/file sizes: 1024-based, "KB", 2 decimals. Kept distinct from the
 // network format above so neither display changes.
 export function formatDiskSize(bytes: number, decimals?: number): string {
-    if (bytes === 0) return "0 Bytes";
+    // Non-finite/negative sizes come from broken sysinfo rows, not
+    // disks: NaN/Infinity read as 0, negatives keep their sign.
+    if (!Number.isFinite(bytes) || bytes === 0) return "0 Bytes";
     const base = 1024;
-    const places = decimals || 2;
+    const places = decimals ?? 2;
     const units = ["Bytes", "KB", "MB", "GB", "TB", "PB", "EB", "ZB", "YB"];
-    const exponent = Math.floor(Math.log(bytes) / Math.log(base));
-    return parseFloat((bytes / Math.pow(base, exponent)).toFixed(places)) + " " + units[exponent];
+    const sign = bytes < 0 ? "-" : "";
+    const magnitude = Math.abs(bytes);
+    // Sub-byte magnitudes and past-YB sizes clamp into the table
+    // instead of indexing units[-1] / units[9] as "undefined".
+    const exponent = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log(magnitude) / Math.log(base))));
+    return sign + parseFloat((magnitude / Math.pow(base, exponent)).toFixed(places)) + " " + units[exponent];
 }

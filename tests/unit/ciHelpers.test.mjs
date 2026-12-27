@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 // .github/scripts/ci-helpers.sh: candidate discovery extracted from
 // ci.yml. Fallback picks must warn with the real name; bun/helper
@@ -120,6 +120,163 @@ test("install_linux_deps puts extras before the shared package set", posixOnly, 
     );
 });
 
+// .github/scripts/verify-artifacts.sh: the build leg's verify
+// step, extracted from ci.yml. Fixture artifacts are text files,
+// so the expected arch token is file(1)'s "ASCII"; the checksum
+// tool is stubbed through a fake `bun` on PATH (the real tool is
+// exercised by CI itself and its set assertion is what is under
+// test here). Needs tar/zstd/file, which the verify step itself
+// requires on every runner.
+test("verify-artifacts.sh: exact set + arch passes; prefix/arch/extra-stable/SHA-set fail", posixOnly, (t) => {
+    for (const tool of ["tar", "zstd", "file"]) {
+        if (spawnSync(tool, ["--version"], { encoding: "utf8" }).error) {
+            return t.skip(`${tool} not available for the verify fixture`);
+        }
+    }
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-verify-"));
+    const artifacts = path.join(dir, "artifacts");
+    fs.mkdirSync(artifacts, { recursive: true });
+    // The script sources ci-helpers.sh relative to the repo root.
+    fs.mkdirSync(path.join(dir, ".github", "scripts"), { recursive: true });
+    fs.copyFileSync(helpers, path.join(dir, ".github", "scripts", "ci-helpers.sh"));
+    const stage = path.join(dir, "stage");
+    fs.mkdirSync(path.join(stage, "bin", "cef"), { recursive: true });
+    fs.writeFileSync(path.join(stage, "installer"), "fake installer\n");
+    fs.writeFileSync(path.join(stage, "bin", "bun"), "fake bun\n");
+    fs.writeFileSync(path.join(stage, "bin", "cef", "libcef.so"), "fake cef\n");
+    execFileSync("tar", ["-czf", path.join(artifacts, "linux-x64-eDEX-Setup.tar.gz"), "-C", stage, "./installer"]);
+    const payloadTar = execFileSync("tar", ["-cf", "-", "-C", stage, "bin"]);
+    execFileSync("zstd", ["-q", "-o", path.join(artifacts, "stable-linux-x64-v1.tar.zst")], { input: payloadTar });
+    fs.writeFileSync(path.join(artifacts, "stable-linux-x64-update.json"), "{}");
+    fs.writeFileSync(path.join(artifacts, "stable-linux-x64-checksum.json"), "{}");
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+        path.join(bin, "bun"),
+        [
+            "#!/bin/sh",
+            "cd artifacts || exit 1",
+            'if [ "$EDEX_STUB_SUMS" = wrong ]; then printf "deadbeef  only-this.txt\\n" > SHA256SUMS; exit 0; fi',
+            'for f in *-Setup.tar.gz stable-*; do printf "deadbeef  %s\\n" "$f"; done > SHA256SUMS',
+            "",
+        ].join("\n")
+    );
+    fs.chmodSync(path.join(bin, "bun"), 0o755);
+
+    const script = path.join(root, ".github", "scripts", "verify-artifacts.sh");
+    const runVerify = (args, env = {}) =>
+        spawnSync("/bin/bash", [script, ...args], {
+            cwd: dir,
+            encoding: "utf8",
+            env: {
+                ...process.env,
+                PATH: `${bin}:${process.env.PATH}`,
+                RUNNER_OS: "Linux",
+                RUNNER_TEMP: dir,
+                ...env,
+            },
+        });
+    const good = ["artifacts/*-Setup.tar.gz", "linux-x64-", "stable-linux-x64-update.json", "ASCII"];
+
+    const ok = runVerify(good);
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /installer arch report: .*ASCII/);
+    assert.match(ok.stdout, /bundled binary arch-checked: bin\/bun/);
+    assert.match(ok.stdout, /bundled binary arch-checked: bin\/cef\/libcef\.so/);
+
+    const badPrefix = runVerify([good[0], "win-x64-", good[2], good[3]]);
+    assert.equal(badPrefix.status, 1);
+    assert.match(badPrefix.stdout, /does not start with expected prefix win-x64-/);
+
+    const badArch = runVerify([good[0], good[1], good[2], "x86-64"]);
+    assert.equal(badArch.status, 1);
+    assert.match(badArch.stdout, /installer binary arch does not contain expected x86-64/);
+
+    fs.writeFileSync(path.join(artifacts, "stable-extra.txt"), "stray");
+    const extra = runVerify(good);
+    assert.equal(extra.status, 1);
+    assert.match(extra.stdout, /expected exactly 3 stable-\* files/);
+    fs.rmSync(path.join(artifacts, "stable-extra.txt"));
+
+    const wrongSums = runVerify(good, { EDEX_STUB_SUMS: "wrong" });
+    assert.equal(wrongSums.status, 1);
+    assert.match(wrongSums.stdout, /SHA256SUMS covers a different file set than the upload/);
+
+    assert.equal(runVerify([]).status, 2, "usage error without the four matrix arguments");
+});
+
+// .github/scripts/check-pins.sh: pin extraction from the three
+// single sources + staleness verdict, with curl stubbed by URL.
+test("check-pins.sh: current pins pass, a behind pin and an API failure go red", posixOnly, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-pins-"));
+    fs.writeFileSync(path.join(dir, ".bun-version"), "1.5.0\n");
+    fs.writeFileSync(
+        path.join(dir, "hutch.config.ts"),
+        'export default {\n    electrobun: { version: "2.0.8" },\n    packageManager: "bun",\n};\n'
+    );
+    fs.mkdirSync(path.join(dir, ".github", "actions", "setup-hutch"), { recursive: true });
+    fs.writeFileSync(
+        path.join(dir, ".github", "actions", "setup-hutch", "action.yml"),
+        [
+            "inputs:",
+            "    version:",
+            "        description: Hutch version to install",
+            '        default: "0.31.0"',
+            "    install-sh-sha256:",
+            '        default: "deadbeef"',
+            "",
+        ].join("\n")
+    );
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+        path.join(bin, "curl"),
+        [
+            "#!/bin/sh",
+            'if [ "$EDEX_CURL_FAIL" = 1 ]; then exit 22; fi',
+            'for arg in "$@"; do url="$arg"; done',
+            'case "$url" in',
+            '    *oven-sh/bun*) printf \'{"tag_name": "%s"}\\n\' "$EDEX_TAG_BUN" ;;',
+            '    *blackboardsh/electrobun*) printf \'{"tag_name": "%s"}\\n\' "$EDEX_TAG_ELECTROBUN" ;;',
+            '    *hutch.blackboard.sh*) printf \'{"version": "%s"}\\n\' "$EDEX_TAG_HUTCH" ;;',
+            "    *) exit 22 ;;",
+            "esac",
+            "",
+        ].join("\n")
+    );
+    fs.chmodSync(path.join(bin, "curl"), 0o755);
+
+    const script = path.join(root, ".github", "scripts", "check-pins.sh");
+    const runPins = (env = {}) =>
+        spawnSync("/bin/bash", [script], {
+            cwd: dir,
+            encoding: "utf8",
+            env: {
+                ...process.env,
+                PATH: `${bin}:${process.env.PATH}`,
+                GH_TOKEN: "",
+                EDEX_TAG_BUN: "bun-v1.5.0",
+                EDEX_TAG_ELECTROBUN: "v2.0.8",
+                EDEX_TAG_HUTCH: "0.31.0",
+                ...env,
+            },
+        });
+
+    const current = runPins();
+    assert.equal(current.status, 0, current.stdout + current.stderr);
+    assert.match(current.stdout, /Bun: 1\.5\.0 \(current\)/);
+    assert.match(current.stdout, /Electrobun: 2\.0\.8 \(current\)/);
+    assert.match(current.stdout, /Hutch: 0\.31\.0 \(current\)/);
+
+    const behind = runPins({ EDEX_TAG_BUN: "bun-v1.6.0" });
+    assert.equal(behind.status, 1);
+    assert.match(behind.stdout, /::warning::Bun pin 1\.5\.0 is behind latest stable 1\.6\.0/);
+
+    const apiDown = runPins({ EDEX_CURL_FAIL: "1" });
+    assert.equal(apiDown.status, 1);
+    assert.match(apiDown.stdout, /::error::Bun: could not read latest stable release/);
+});
+
 test("CI config pins: installer hashes in hutch cache key, main-only save, payload count is an error", () => {
     const hutch = fs.readFileSync(path.join(root, ".github", "actions", "setup-hutch", "action.yml"), "utf8");
     assert.equal(hutch.match(/inputs\.install-sh-sha256 \}\}-\$\{\{ inputs\.install-ps1-sha256/g)?.length, 2);
@@ -140,14 +297,22 @@ test("CI config pins: installer hashes in hutch cache key, main-only save, paylo
     assert.match(project, /cache-mode == 'save' && github\.ref != 'refs\/heads\/main'/);
 
     const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
-    assert.match(ci, /::error::expected exactly 1 update payload/);
-    assert.match(ci, /::error::expected exactly 1 checksum\.json/);
-    assert.match(ci, /::error::expected exactly 3 stable-\* files/);
-    assert.match(ci, /::error::SHA256SUMS covers a different file set than the upload/);
+    // The verify step body lives in verify-artifacts.sh
+    // (fixture-tested above); ci.yml only passes the matrix
+    // values, quoted so the installer glob expands in the script.
+    assert.match(ci, /bash \.github\/scripts\/verify-artifacts\.sh/);
+    assert.match(ci, /'\$\{\{ matrix\.installer \}\}' '\$\{\{ matrix\.prefix \}\}'/);
+    assert.match(ci, /'\$\{\{ matrix\.update \}\}' '\$\{\{ matrix\.arch \}\}'/);
+    assert.doesNotMatch(ci, /payload_members/);
+    const verify = fs.readFileSync(path.join(root, ".github", "scripts", "verify-artifacts.sh"), "utf8");
+    assert.match(verify, /::error::expected exactly 1 update payload/);
+    assert.match(verify, /::error::expected exactly 1 checksum\.json/);
+    assert.match(verify, /::error::expected exactly 3 stable-\* files/);
+    assert.match(verify, /::error::SHA256SUMS covers a different file set than the upload/);
     // Arch is judged after `file`'s path colon, never on the path.
-    assert.match(ci, /arch_desc="\$\{arch_report#\*:\}"/);
+    assert.match(verify, /arch_desc="\$\{arch_report#\*:\}"/);
     // SHA256SUMS names are read whole (spaced names survive):
     // never awk's second field, which truncates at the first space.
-    assert.doesNotMatch(ci, /awk '\{print \$2\}'/);
+    assert.doesNotMatch(verify, /awk '\{print \$2\}'/);
     assert.doesNotMatch(ci, /Expand-Archive|apt-get/);
 });

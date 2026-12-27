@@ -1,6 +1,6 @@
 // useAppShortcut ready guards + shell-trigger dispatch: during the intro term/fsDisp/mods/keyboard do not
 // exist yet, and a global shortcut must be dropped (false), never throw.
-import test from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createOpenFuzzyFinder, createUseAppShortcut, handleShortcutTrigger } from "../../src/renderer/appShortcut.ts";
 import { APP_SHORTCUT_ACTIONS } from "../../src/lib/shortcutsPolicy.ts";

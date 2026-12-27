@@ -9,6 +9,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import { tmpDir, trySymlink } from "./fsHelpers.mjs";
+import { makeBridgeCtx } from "./bridgeHelpers.mjs";
 
 const require = createRequire(import.meta.url);
 const { registerFileBytes } = require("../../src/main/fileBytesServer.ts");
@@ -38,23 +39,13 @@ test("fileBytes: path swapped for a FIFO after registration refuses instead of b
 
 function settingsCtx({ readJsonFile, confirmInMain, writes }) {
     resetRPCRegistry();
-    registerSettingsBridge({
-        paths: {
-            settingsFile: "settings.json",
-            shortcutsFile: "shortcuts.json",
-            lastWindowStateFile: "lastWindowState.json",
-            userDataDir: "/nonexistent",
-        },
-        readSettingsSync: () => ({}),
-        validateSettingsSemantics: async () => {},
-        readJsonFile,
-        writeFileAtomicSync: (file, data) => writes.push(JSON.parse(data)),
-        confirmInMain,
-        reject: (message) => {
-            throw new Error(message);
-        },
-        log: { warn() {}, note() {}, debug() {}, info() {} },
-    });
+    registerSettingsBridge(
+        makeBridgeCtx({
+            readJsonFile,
+            writeFileAtomicSync: (file, data) => writes.push(JSON.parse(data)),
+            confirmInMain,
+        })
+    );
     return (settings) => dispatchInvoke({ ns: "settings", method: "saveSettings", args: [settings] });
 }
 

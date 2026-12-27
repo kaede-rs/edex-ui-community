@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { invoke } from "./bridgeHelpers.mjs";
+import { invoke, makeBridgeCtx } from "./bridgeHelpers.mjs";
 import { createRequire } from "node:module";
-import * as fs from "node:fs";
-import * as path from "node:path";
+import fs from "node:fs";
+import path from "node:path";
 
 const require = createRequire(import.meta.url);
 const { registerInvoke, resetRPCRegistry, sanitizeRpcName } = require("../../src/main/rpcRegistry.ts");
@@ -21,34 +21,7 @@ import { tmpDir } from "./fsHelpers.mjs";
 
 function fakeCtx(overrides = {}) {
     resetRPCRegistry();
-    return {
-        paths: {
-            shortcutsFile: "shortcuts.json",
-            settingsFile: "settings.json",
-            lastWindowStateFile: "lastWindowState.json",
-            userDataDir: "/nonexistent",
-            themesDir: "/nonexistent/themes",
-            kblayoutsDir: "/nonexistent/keyboards",
-            assetsDir: "/nonexistent/assets",
-        },
-        readJsonFile: () => null,
-        readSettingsSync: () => ({}),
-        validateSettingsSemantics: async () => {},
-        writeFileAtomicSync: () => {},
-        confirmInMain: async () => ({ allowed: true }),
-        reject: (message) => {
-            throw new Error(message);
-        },
-        registerGlobalShortcut: () => true,
-        unregisterAllGlobalShortcuts() {},
-        pushToRenderer: () => false,
-        requireName: (value) => value,
-        mirrorReady: Promise.resolve(),
-        loadFileIcons: () => ({}),
-        log: { warn() {}, note() {}, debug() {}, info() {} },
-        win: null,
-        ...overrides,
-    };
+    return makeBridgeCtx(overrides);
 }
 
 test("navigation rules pin the view to views://mainview/*", () => {

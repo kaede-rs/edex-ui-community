@@ -475,3 +475,23 @@ test("bytes/media serving refuses a hardlink name gained after registration", as
     assert.equal((await fetch(marker.__edexBytesUrl)).status, 410);
     assert.equal((await fetch(mediaUrl)).status, 410);
 });
+
+test("UNC: granted share does not make the server root listable", () => {
+    const caps = new FsCapabilities({
+        platform: "win32",
+        pathImpl: path.win32,
+        fsImpl: {
+            realpathSync: (p) => p,
+            statSync: () => ({ dev: 1, ino: 1 }),
+        },
+    });
+    const share = "\\\\server\\share";
+    assert.equal(caps.grantMount(share, true), true);
+    assert.deepEqual(caps.canList(share), { ok: true, grant: true });
+    assert.deepEqual(caps.canList(`${share}\\sub`), { ok: true, grant: true });
+    // Ancestor display-only listing must not enumerate the
+    // server's shares: the server root is not a directory the
+    // user opened.
+    assert.deepEqual(caps.canList("\\\\server"), { ok: false, grant: false });
+    assert.deepEqual(caps.canList("\\\\?\\UNC\\server"), { ok: false, grant: false });
+});

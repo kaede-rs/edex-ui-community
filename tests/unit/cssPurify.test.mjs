@@ -13,6 +13,13 @@ test("purifyCSS: remote-resource and breakout constructs are stripped", () => {
         "a { background: \\75 rl(https://evil.example/x.png); }",
         "a { background: \\url(https://evil.example/x.png); }",
         "a { background: image-set('https://evil.example/x.png' 1x); }",
+        "a { background: image('https://evil.example/x.png'); }",
+        "a { background: image(url(https://evil.example/x.png)); }",
+        "a { background: cross-fade(url(https://evil.example/x.png) 50%, red); }",
+        "a { background: element(#evil); }",
+        "a { background: paint(evil); }",
+        "a { background: \\69mage('https://evil.example/x.png'); }",
+        "a { background: cross\\2d fade(url(https://evil.example/x.png) 50%, red); }",
         "a { width: expression(alert(1)); }",
         "a { background: javascript:alert(1); }",
         "</style><script>alert(1)</script>",
@@ -24,6 +31,16 @@ test("purifyCSS: remote-resource and breakout constructs are stripped", () => {
         assert.ok(!out.includes("expression"), `${css} -> ${out}`);
         assert.ok(!out.includes("<"), `${css} -> ${out}`);
     }
+});
+
+test("purifyCSS: image/cross-fade/element/paint functions are removed whole", () => {
+    for (const fn of ["image", "cross-fade", "element", "paint"]) {
+        const out = purifyCSS(`a { background: ${fn}(whatever); color: red; }`);
+        assert.ok(!out.includes(fn), `${fn} -> ${out}`);
+        assert.ok(out.includes("color: red"), `${fn} -> ${out}`);
+    }
+    // Nested url inside cross-fade leaves no residue behind.
+    assert.equal(purifyCSS("a { background: cross-fade(url(x.png) 50%, red); }"), "a { background: ; }");
 });
 
 test("purifyCSS: benign CSS and non-string inputs", () => {

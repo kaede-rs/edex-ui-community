@@ -19,6 +19,13 @@ export const SENSITIVE_SEGMENTS = new Set([
     // mail credentials, same class as .mozilla/.thunderbird.
     ".librewolf",
     ".betterbird",
+    // Floorp/Waterfox (Firefox forks) home profiles, same class.
+    ".floorp",
+    ".waterfox",
+    // Tor Browser / Mullvad Browser profile trees (cookies,
+    // session store; Tor's also holds onion-service state).
+    "tor browser",
+    "mullvad browser",
     // A credentials directory anywhere (systemd /run/credentials/<service>/, ~/.config/credentials):
     // the segment itself is denied, so everything under it is too.
     "credentials",
@@ -145,6 +152,12 @@ export const SENSITIVE_PAIRS = new Set([
     "app/org.signal.signal",
     "app/org.telegram.desktop",
     "app/com.discordapp.discord",
+    // Flatpak password managers: vault + session keys. KeePassXC
+    // also keeps its config (recent DB paths, key files) there.
+    "app/com.bitwarden.desktop",
+    "app/org.keepassxc.keepassxc",
+    // Snap Bitwarden (~/snap/bitwarden/current/.config/...).
+    "snap/bitwarden",
     // Solana CLI keypair (~/.config/solana/id.json): id.json
     // alone is a plausible project file, the pair is not.
     "solana/id.json",
@@ -219,6 +232,11 @@ const SENSITIVE_FILES = new Set([
     "credentials.tfrc.json",
     // HashiCorp Vault token (~/.vault-token).
     ".vault-token",
+    // Crypto wallet by bare name (the .bitcoin/ pair above misses
+    // copies/backups elsewhere) and the saved-credentials RDP
+    // profile, which embeds the target account.
+    "wallet.dat",
+    "login.rdp",
 ]);
 
 // Build/package files whose contents run commands at the next
@@ -325,6 +343,8 @@ export function isSensitiveBasename(base: string): boolean {
         base.endsWith(".kdbx") ||
         // Private keys / keystores / VPN profiles with embedded
         // credentials (PuTTY, PKCS#12, Java keystores, OpenVPN).
+        // Apple push/auth private key (AuthKey_<id>.p8).
+        base.endsWith(".p8") ||
         base.endsWith(".ppk") ||
         base.endsWith(".p12") ||
         base.endsWith(".pfx") ||

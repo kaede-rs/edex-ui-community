@@ -4,7 +4,7 @@
 // geo.ready rejection.
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { createComponentHarness, stubEscapeHtml } from "./componentMount.mjs";
+import { createComponentHarness, stubEscapeHtml, closeAllModals as closeModals } from "./componentMount.mjs";
 import { attachFilesystem } from "./filesystemHarness.mjs";
 import { waitFor } from "./waitFor.mjs";
 
@@ -108,10 +108,7 @@ before(
     { timeout: 120000 }
 );
 
-async function closeAllModals() {
-    for (const modal of Object.values(dom.window.modals)) modal.close();
-    await waitFor(() => Object.keys(dom.window.modals).length === 0, "modals closed and removed");
-}
+const closeAllModals = () => closeModals(dom);
 
 test("boot guards: F11/resize/focus before settings+shortcuts publish do not throw or latch", async () => {
     const w = dom.window;

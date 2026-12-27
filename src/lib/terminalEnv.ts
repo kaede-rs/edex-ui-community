@@ -43,3 +43,28 @@ export function stripProxyEnv(env: Record<string, string | undefined>): void {
         if (PROXY_ENV_KEYS.has(key.toLowerCase())) delete env[key];
     }
 }
+
+// Layer env records (login-shell env, app defaults, settings.env)
+// into the spawn env. Windows names are case-insensitive, so a
+// settings PATH beside a login-shell Path would leave both keys
+// in the spawn env and which one the shell reads is undefined:
+// on win32 each layer folds over any differently-cased twin,
+// later layers winning. POSIX keys stay case-sensitive.
+export function mergeTerminalEnv(
+    ...layersAndPlatform: [...Array<Record<string, string>>, string]
+): Record<string, string> {
+    const platform = layersAndPlatform[layersAndPlatform.length - 1] as string;
+    const layers = layersAndPlatform.slice(0, -1) as Array<Record<string, string>>;
+    const out: Record<string, string> = {};
+    for (const layer of layers) {
+        for (const [key, value] of Object.entries(layer)) {
+            if (platform === "win32") {
+                for (const existing of Object.keys(out)) {
+                    if (existing !== key && existing.toLowerCase() === key.toLowerCase()) delete out[existing];
+                }
+            }
+            out[key] = value;
+        }
+    }
+    return out;
+}

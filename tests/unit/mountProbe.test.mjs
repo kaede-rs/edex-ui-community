@@ -5,7 +5,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createMountRootRefresher } from "../../src/bridge/fs.ts";
 
-import { waitFor, assertStays, sleep } from "./waitFor.mjs";
+import { sleep } from "./waitFor.mjs";
+import { installFakeTimers } from "./fakeTimers.mjs";
+
+// Fake timers throughout: the refresher reads Date.now and
+// setTimeout directly, and wall-clock TTL/timeout waits were a
+// parallel-run flake source (load preempts past the windows).
+// advance() drives the same interleaving deterministically.
 
 test("hung stat: refresh times out, previous roots kept, late result discarded", async () => {
     let roots = ["/", "/Volumes/Previous"];
@@ -45,33 +51,37 @@ test("hung stat: refresh times out, previous roots kept, late result discarded",
         ttlMs: 120,
     });
 
-    const started = Date.now();
-    await refresh();
-    const timedOutAt = Date.now();
-    const elapsed = Date.now() - started;
-    assert.ok(elapsed < 1000, `refresh returned after the timeout, not the hang (${elapsed}ms)`);
-    assert.deepEqual(roots, ["/", "/Volumes/Previous"], "previous roots maintained on timeout");
-    assert.equal(errors.length, 1);
-    assert.match(errors[0].message, /timed out after 50ms/);
+    const timers = installFakeTimers();
+    try {
+        const pending = refresh();
+        await timers.advance(50);
+        await pending;
+        assert.deepEqual(roots, ["/", "/Volumes/Previous"], "previous roots maintained on timeout");
+        assert.equal(errors.length, 1);
+        assert.match(errors[0].message, /timed out after 50ms/);
 
-    // The hung stat finally answers: its stale result must not
-    // be applied over the roots kept at timeout.
-    releaseHungStat();
-    await assertStays(
-        () => roots.length === 2 && roots[0] === "/" && roots[1] === "/Volumes/Previous",
-        "late probe result discarded",
-        50
-    );
-    assert.deepEqual(roots, ["/", "/Volumes/Previous"], "late probe result discarded");
+        // The hung stat finally answers: its stale result must
+        // not be applied over the roots kept at timeout.
+        releaseHungStat();
+        await timers.advance(50);
+        assert.deepEqual(roots, ["/", "/Volumes/Previous"], "late probe result discarded");
 
-    // Within the TTL no re-probe (a hung drive is not stat-ed on
-    // every call); past it, the next call retries.
-    await refresh();
-    assert.equal(probes, 1, "TTL gates re-probe after a timeout");
-    await waitFor(() => Date.now() >= timedOutAt + 150, "past the 120ms TTL");
-    await refresh();
-    assert.equal(probes, 2, "retry after the TTL");
-    assert.deepEqual(roots, ["C:\\", "D:\\", "Z:\\"], "healthy retry applies fresh roots");
+        // Within the TTL no re-probe (a hung drive is not
+        // stat-ed on every call); past it, the next call retries.
+        // refreshedAt is the timeout instant (fake t=50), so the
+        // TTL boundary is t=170.
+        await refresh();
+        assert.equal(probes, 1, "TTL gates re-probe after a timeout");
+        await timers.advance(69);
+        await refresh();
+        assert.equal(probes, 1, "still inside the 120ms TTL");
+        await timers.advance(1);
+        await refresh();
+        assert.equal(probes, 2, "retry after the TTL");
+        assert.deepEqual(roots, ["C:\\", "D:\\", "Z:\\"], "healthy retry applies fresh roots");
+    } finally {
+        timers.restore();
+    }
 });
 
 test("concurrent callers share one in-flight probe; failure keeps previous roots", async () => {
@@ -89,7 +99,14 @@ test("concurrent callers share one in-flight probe; failure keeps previous roots
         timeoutMs: 1000,
         ttlMs: 3000,
     });
-    await Promise.all([refresh(), refresh(), refresh()]);
+    const timers = installFakeTimers();
+    try {
+        const pending = Promise.all([refresh(), refresh(), refresh()]);
+        await timers.advance(30);
+        await pending;
+    } finally {
+        timers.restore();
+    }
     assert.equal(probes, 1, "one shared probe");
     assert.deepEqual(roots, ["/"], "failed probe keeps previous roots");
     assert.equal(errors.length, 1);

@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { invoke, makeBridgeCtx } from "./bridgeHelpers.mjs";
+import { ConfirmQueue } from "../../src/lib/confirmQueue.ts";
 
 const require = createRequire(import.meta.url);
 const { MAX_SHORTCUTS, DEFAULT_SHORTCUTS, darwinCmdTrigger } = require("../../src/lib/shortcutsPolicy.ts");
@@ -38,31 +40,13 @@ function appShortcuts(count) {
 
 function fakeCtx(onDisk, warnings) {
     resetRPCRegistry();
-    return {
-        paths: {
-            shortcutsFile: "shortcuts.json",
-            settingsFile: "settings.json",
-            lastWindowStateFile: "lastWindowState.json",
-            userDataDir: "/nonexistent",
-        },
+    // platform defaults to linux in makeBridgeCtx: expectations
+    // below count user entries, and a darwin host would add a Cmd
+    // twin per Ctrl trigger. Darwin tests override ctx.platform.
+    return makeBridgeCtx({
         readJsonFile: () => onDisk,
-        readSettingsSync: () => ({}),
-        validateSettingsSemantics: async () => {},
-        writeFileAtomicSync: () => {},
-        confirmInMain: async () => ({ allowed: true }),
-        reject: (message) => {
-            throw new Error(message);
-        },
-        registerGlobalShortcut: () => true,
-        unregisterAllGlobalShortcuts() {},
-        pushToRenderer: () => false,
         log: { warn: (message) => warnings.push(message) },
-        win: null,
-        // Pin non-darwin by default: expectations below count user
-        // entries, and a darwin host would add a Cmd twin per Ctrl
-        // trigger. Darwin tests override ctx.platform explicitly.
-        platform: "linux",
-    };
+    });
 }
 
 test("registerAll truncates over-cap lists instead of rejecting, warns once", async () => {
@@ -258,4 +242,69 @@ test("registerAll entry guards: defaults/TAB_X/extra keys register, bad entries 
     forwarded.get("Ctrl+Alt+L")();
     assert.equal(pushed.at(-1).custom, 1);
     assert.equal(pushed.at(-1).linebreak, true);
+});
+
+function shortcutsCtx(confirmInMain, registered, unregisters = { count: 0 }) {
+    resetRPCRegistry();
+    registerShortcutsBridge(
+        makeBridgeCtx({
+            readJsonFile: () => [],
+            confirmInMain,
+            registerGlobalShortcut: (trigger) => {
+                registered.push(trigger);
+                return true;
+            },
+            unregisterAllGlobalShortcuts() {
+                unregisters.count++;
+            },
+        })
+    );
+}
+
+test("registerAll: unregisterAll during the confirm dialog discards the registration", async () => {
+    const shell = { type: "shell", trigger: "Ctrl+Alt+X", action: "id", enabled: true };
+    const registered = [];
+    let allowDialog;
+    shortcutsCtx(
+        () =>
+            new Promise((resolve) => {
+                allowDialog = () => resolve({ allowed: true });
+            }),
+        registered
+    );
+    const pending = invoke("shortcuts", "registerAll", [[shell]]);
+    // Blur lands while the dialog is open; Allow afterwards must
+    // not resurrect global shortcuts for an unfocused window.
+    await invoke("shortcuts", "unregisterAll");
+    allowDialog();
+    const result = await pending;
+    assert.deepEqual(result, { registered: [], failed: [] });
+    assert.deepEqual(registered, [], "nothing registered after unregisterAll");
+    resetRPCRegistry();
+});
+
+test("registerAll: focus spam coalesces to one dialog, only the latest registers", async () => {
+    const shell = { type: "shell", trigger: "Ctrl+Alt+X", action: "id", enabled: true };
+    const registered = [];
+    let dialogs = 0;
+    let allowDialog;
+    const queue = new ConfirmQueue(
+        () =>
+            new Promise((resolve) => {
+                dialogs++;
+                allowDialog = () => resolve(true);
+            })
+    );
+    shortcutsCtx((title, detail, contentKey) => queue.confirmDetailed(title, detail, contentKey), registered);
+    const first = invoke("shortcuts", "registerAll", [[shell]]);
+    const second = invoke("shortcuts", "registerAll", [[shell]]);
+    // ConfirmQueue starts the dialog on its serial tail.
+    await new Promise((resolve) => setImmediate(resolve));
+    allowDialog();
+    const [firstResult, secondResult] = await Promise.all([first, second]);
+    assert.equal(dialogs, 1, "identical pending confirmations coalesce via contentKey");
+    assert.deepEqual(firstResult, { registered: [], failed: [] }, "superseded registration discarded");
+    assert.deepEqual(secondResult.registered, ["Ctrl+Alt+X"]);
+    assert.deepEqual(registered, ["Ctrl+Alt+X"], "registered exactly once");
+    resetRPCRegistry();
 });

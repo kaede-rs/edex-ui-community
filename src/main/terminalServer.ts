@@ -128,6 +128,23 @@ const OUT_TRIM_SLACK = 1024 * 1024;
 // count resets and output resumes on bufferedAmount alone until
 // the next ack window fills.
 const TERMINAL_ACK_PREFIX = "\0edex-ack:";
+
+// A frame is an ack only when it is exactly the prefix plus a
+// canonical count no larger than the chars actually sent and not
+// yet acked. Prefix-only matching consumed pasted text that
+// happened to start with the prefix (and any count at all, which
+// also let a paste reopen the flow-control window). Anything
+// else is terminal input. Renderer acks aggregate to at most the
+// sent amount, so the cap never rejects a genuine ack outside
+// the timeout-reset path, where the frame falls through as input
+// rather than silently reopening the window.
+export function parseTerminalAck(text: string, unackedChars: number): number | null {
+    if (!text.startsWith(TERMINAL_ACK_PREFIX)) return null;
+    const count = text.slice(TERMINAL_ACK_PREFIX.length);
+    if (!/^[1-9]\d*$/.test(count)) return null;
+    const acked = Number(count);
+    return Number.isSafeInteger(acked) && acked <= unackedChars ? acked : null;
+}
 const UNACKED_CAP = 1024 * 1024;
 const ACK_TIMEOUT_MS = 3000;
 
@@ -543,9 +560,9 @@ export class TerminalServer {
                     message: (ws, msg) => {
                         if (ws !== this._client) return;
                         const text = normalizeWsMessage(msg);
-                        if (text.startsWith(TERMINAL_ACK_PREFIX)) {
-                            const acked = Number(text.slice(TERMINAL_ACK_PREFIX.length));
-                            if (Number.isInteger(acked) && acked > 0) this._onAck(acked);
+                        const acked = parseTerminalAck(text, this._unackedChars);
+                        if (acked !== null) {
+                            this._onAck(acked);
                             return;
                         }
                         // Socket is token-authenticated and loopback-only.

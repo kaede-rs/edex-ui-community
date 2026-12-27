@@ -220,8 +220,8 @@ test("compareUpdateStatus: v prefix optional on either side", () => {
 });
 
 test("sanitizeConfirmText: newlines visualised, tag characters replaced", () => {
-    assert.equal(sanitizeConfirmText("a\nb"), "a\u240a\nb");
-    assert.equal(sanitizeConfirmText("a\r\nb\rc\u2028d"), "a\u240a\nb\u240a\nc\u240a\nd");
+    assert.equal(sanitizeConfirmText("a\nb"), "a\u240ab");
+    assert.equal(sanitizeConfirmText("a\r\nb\rc\u2028d"), "a\u240ab\u240ac\u240ad");
     // Tag characters (invisible payload) and bidi overrides go.
     assert.equal(sanitizeConfirmText("a\u{E0041}\u{E007F}b"), "a\uFFFD\uFFFDb");
     assert.equal(sanitizeConfirmText("a\u202eb"), "a\uFFFDb");

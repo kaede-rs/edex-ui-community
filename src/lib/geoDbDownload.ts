@@ -168,6 +168,17 @@ async function writeMeta(cacheDir: string, meta: GeoDbMeta): Promise<void> {
     await writeFileAtomic(metaPathFor(cacheDir), Buffer.from(JSON.stringify(meta)));
 }
 
+// Meta is bookkeeping beside a usable DB: a failed meta write
+// (full disk, planted directory) must not reject an ensure that
+// already has the database. The next ensure re-checks instead.
+async function writeMetaBestEffort(cacheDir: string, meta: GeoDbMeta): Promise<void> {
+    try {
+        await writeMeta(cacheDir, meta);
+    } catch {
+        // See above: DB path still returns.
+    }
+}
+
 // Hash the DB on disk (streamed: ~70MB must not buffer whole).
 // False on any read failure, size drift, or hash mismatch.
 async function dbIntact(cacheDir: string): Promise<boolean> {
@@ -200,9 +211,37 @@ async function dbIntact(cacheDir: string): Promise<boolean> {
     }
 }
 
+// Geo operations on one cacheDir serialize on a per-directory
+// chain: credential removal fires deleteGeoDb without awaiting it
+// (settings save already landed), and an ensureGeoDb racing it
+// could re-download after the delete (DB kept without a license)
+// or have its fresh copy deleted under it. Queue order is call
+// order, so the later operation's outcome is the final state.
+const geoOpChains = new Map<string, Promise<unknown>>();
+
+function enqueueGeoOp<T>(cacheDir: string, op: () => Promise<T>): Promise<T> {
+    const previous = geoOpChains.get(cacheDir) ?? Promise.resolve();
+    const run = previous.then(op, op);
+    // The chain itself never rejects, and drops its entry once
+    // drained so the map stays bounded by in-flight directories.
+    const settled = run.then(
+        () => undefined,
+        () => undefined
+    );
+    geoOpChains.set(cacheDir, settled);
+    void settled.then(() => {
+        if (geoOpChains.get(cacheDir) === settled) geoOpChains.delete(cacheDir);
+    });
+    return run;
+}
+
 // Delete the cached database and its metadata. Used when the
 // license key is removed and when a stale copy cannot refresh.
-export async function deleteGeoDb(cacheDir: string): Promise<void> {
+export function deleteGeoDb(cacheDir: string): Promise<void> {
+    return enqueueGeoOp(cacheDir, () => deleteGeoDbFiles(cacheDir));
+}
+
+async function deleteGeoDbFiles(cacheDir: string): Promise<void> {
     await fs.promises.rm(dbPathFor(cacheDir), { force: true });
     await fs.promises.rm(metaPathFor(cacheDir), { force: true });
     await fs.promises.rm(checksumPathFor(cacheDir), { force: true });
@@ -296,7 +335,11 @@ export interface EnsureGeoDbOptions {
     now?: number;
 }
 
-export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {}): Promise<string> {
+export function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {}): Promise<string> {
+    return enqueueGeoOp(cacheDir, () => ensureGeoDbNow(cacheDir, opts));
+}
+
+async function ensureGeoDbNow(cacheDir: string, opts: EnsureGeoDbOptions = {}): Promise<string> {
     const fetchImpl = opts.fetchImpl || fetch;
     const downloadUrl = opts.downloadUrl || MAXMIND_DOWNLOAD_URL;
     const now = opts.now ?? Date.now();
@@ -312,7 +355,7 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
         // No credentials: never download, and never silently keep
         // using a copy we cannot refresh (undated copies count as
         // expired).
-        if (hasDb && ageMs > MAX_DB_AGE_MS) await deleteGeoDb(cacheDir);
+        if (hasDb && ageMs > MAX_DB_AGE_MS) await deleteGeoDbFiles(cacheDir);
         throw new Error(
             "GeoIP is enabled but no MaxMind account ID / license key is configured; " +
                 "add them in Settings (geoIpLookup) or disable GeoIP"
@@ -338,7 +381,7 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
             // verifies: confirmed current, so the age clock restarts
             // without re-downloading the tarball. A corrupt/legacy
             // copy falls through and re-downloads instead.
-            await writeMeta(cacheDir, { downloadedAt: now, lastCheckedAt: now });
+            await writeMetaBestEffort(cacheDir, { downloadedAt: now, lastCheckedAt: now });
             return dbPath;
         }
 
@@ -358,16 +401,16 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
         await writeFileAtomic(dbPath, db);
         await writeFileAtomic(checksumPathFor(cacheDir), Buffer.from(remoteChecksum));
         await writeFileAtomic(dbChecksumPathFor(cacheDir), Buffer.from(await sha256HexChunked(db)));
-        await writeMeta(cacheDir, { downloadedAt: now, lastCheckedAt: now });
+        await writeMetaBestEffort(cacheDir, { downloadedAt: now, lastCheckedAt: now });
         return dbPath;
     } catch (err) {
         if (hasDb && ageMs <= MAX_DB_AGE_MS) {
             // Refresh failed but the copy is within its 30 days:
             // keep using it, and do not retry until tomorrow.
-            if (meta) await writeMeta(cacheDir, { downloadedAt: meta.downloadedAt, lastCheckedAt: now });
+            if (meta) await writeMetaBestEffort(cacheDir, { downloadedAt: meta.downloadedAt, lastCheckedAt: now });
             return dbPath;
         }
-        if (hasDb) await deleteGeoDb(cacheDir); // expired and unrefreshable
+        if (hasDb) await deleteGeoDbFiles(cacheDir); // expired and unrefreshable
         throw err;
     }
 }
@@ -375,7 +418,11 @@ export async function ensureGeoDb(cacheDir: string, opts: EnsureGeoDbOptions = {
 // Delete a cached copy that is past the 30-day EULA window (or of
 // unknown age). Called when
 // GeoIP cannot refresh: disabled, or enabled without credentials.
-export async function pruneExpiredGeoDb(cacheDir: string, now: number = Date.now()): Promise<boolean> {
+export function pruneExpiredGeoDb(cacheDir: string, now: number = Date.now()): Promise<boolean> {
+    return enqueueGeoOp(cacheDir, () => pruneExpiredGeoDbNow(cacheDir, now));
+}
+
+async function pruneExpiredGeoDbNow(cacheDir: string, now: number): Promise<boolean> {
     const hasDb = await fs.promises
         .stat(dbPathFor(cacheDir))
         .then((stat) => stat.isFile())
@@ -383,6 +430,6 @@ export async function pruneExpiredGeoDb(cacheDir: string, now: number = Date.now
     if (!hasDb) return false;
     const meta = await readMeta(cacheDir);
     if (meta && now - meta.downloadedAt <= MAX_DB_AGE_MS) return false;
-    await deleteGeoDb(cacheDir);
+    await deleteGeoDbFiles(cacheDir);
     return true;
 }

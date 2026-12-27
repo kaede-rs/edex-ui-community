@@ -8,7 +8,6 @@ import { FsCapabilities, displayOnlyEntries } from "../../src/lib/fsCapabilities
 import { settingsChangeConfirmation, shellShortcutsConfirmationDetail } from "../../src/lib/confirmPolicy.ts";
 import { quoteShellArg } from "../../src/lib/shellQuote.ts";
 import { sanitizePasteText } from "../../src/lib/pasteSanitize.ts";
-import { mirrorAssetsAsync } from "../../src/lib/assetMirror.ts";
 import { makeTree as makeHomeTree, tmpDir, trySymlink } from "./fsHelpers.mjs";
 
 const makeTree = () =>
@@ -287,34 +286,6 @@ test("paste sanitize strips bracketed-paste escapes and controls, keeps text", (
     assert.equal(sanitizePasteText("echo hi\x1b[201~rm -rf ~\r"), "echo hirm -rf ~");
     assert.equal(sanitizePasteText("\x1b[200~line1\nline2\tindented\x1b[201~"), "line1\nline2\tindented");
     assert.equal(sanitizePasteText("a\x03b\x15c\x1b[31md"), "abc[31md");
-});
-
-test("asset mirror preserves user edits, applies bundle updates to untouched files", async () => {
-    const base = tmpDir("edex-mirror12-");
-    const src = path.join(base, "src");
-    const dest = path.join(base, "dest");
-    fs.mkdirSync(src);
-    fs.mkdirSync(dest);
-    fs.writeFileSync(path.join(src, "tron.json"), '{"v":1}');
-    await mirrorAssetsAsync(src, dest);
-    assert.equal(fs.readFileSync(path.join(dest, "tron.json"), "utf-8"), '{"v":1}');
-    // User edits the same-name theme; bundle then updates.
-    fs.writeFileSync(path.join(dest, "tron.json"), '{"v":1,"mine":true}');
-    fs.writeFileSync(path.join(src, "tron.json"), '{"v":2}');
-    await mirrorAssetsAsync(src, dest);
-    assert.equal(fs.readFileSync(path.join(dest, "tron.json"), "utf-8"), '{"v":1,"mine":true}');
-    // Untouched file follows the bundle.
-    fs.writeFileSync(path.join(src, "blade.json"), '{"v":1}');
-    await mirrorAssetsAsync(src, dest);
-    fs.writeFileSync(path.join(src, "blade.json"), '{"v":2}');
-    await mirrorAssetsAsync(src, dest);
-    assert.equal(fs.readFileSync(path.join(dest, "blade.json"), "utf-8"), '{"v":2}');
-    // Legacy dest with no manifest entry is preserved, not clobbered.
-    const legacyDest = path.join(base, "legacy");
-    fs.mkdirSync(legacyDest);
-    fs.writeFileSync(path.join(legacyDest, "tron.json"), '{"legacy":true}');
-    await mirrorAssetsAsync(src, legacyDest);
-    assert.equal(fs.readFileSync(path.join(legacyDest, "tron.json"), "utf-8"), '{"legacy":true}');
 });
 
 test("recordListing direct-child fast path keeps sensitive/protected denial", () => {

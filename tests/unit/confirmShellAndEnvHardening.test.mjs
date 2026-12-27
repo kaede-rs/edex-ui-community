@@ -350,11 +350,11 @@ test("rpc token bucket: clock rollback does not ban later invokes", async () => 
 });
 
 test("confirm text: value newlines marked, structural detail newlines plain", () => {
-    assert.equal(sanitizeConfirmText("/tmp/a\nb"), "/tmp/a\u240a\nb");
+    assert.equal(sanitizeConfirmText("/tmp/a\nb"), "/tmp/a\u240ab");
     const detail = `Open this file?\n\n${sanitizeConfirmText("/tmp/a\nb")}\n\nIt may run a program.`;
     assert.equal(sanitizeConfirmDetail(detail), detail);
     // Smuggled line separators still mark in detail context.
-    assert.equal(sanitizeConfirmDetail("a\rb\u2028c"), "a\u240a\nb\u240a\nc");
+    assert.equal(sanitizeConfirmDetail("a\rb\u2028c"), "a\u240ab\u240ac");
     // Controls/bidi still replaced in both contexts.
     assert.equal(sanitizeConfirmDetail("a\u202eb\u0007c"), "a\uFFFDb\uFFFDc");
 });
@@ -449,11 +449,11 @@ test("confirm refusal wiring: reasons reach rejects, embedded values are value-s
     // Path newline marked; size, hash and preview lines follow (missing file = new).
     assert.match(
         confirms.at(-1).detail,
-        /^\/tmp\/a\u240a\nb\/.bashrc\nNew file: 1 bytes\nSHA-256 \(new content\): [0-9a-f]{64}\nNew content preview \(first 1 of 1 lines\):\nx$/
+        /^\/tmp\/a\u240ab\/.bashrc\nNew file: 1 bytes\nSHA-256 \(new content\): [0-9a-f]{64}\nNew content preview \(first 1 of 1 lines\):\nx$/
     );
     // grantMount: \r and U+2028 in the mount path are marked too.
     await assert.rejects(invoke("fs", "grantMount", ["/mnt/a\rb\u2028c"]), /grantMount denied: too many confirmation/);
-    assert.ok(confirms.at(-1).detail.includes("/mnt/a\u240a\nb\u240a\nc"), confirms.at(-1).detail);
+    assert.ok(confirms.at(-1).detail.includes("/mnt/a\u240ab\u240ac"), confirms.at(-1).detail);
 
     // openExternal: dialog failure is not reported as a user cancel.
     resetRPCRegistry();

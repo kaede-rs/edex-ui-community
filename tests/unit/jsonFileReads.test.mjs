@@ -3,8 +3,8 @@
 // time than at fstat is still read whole up to the cap).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as path from "node:path";
+import fs from "node:fs";
+import path from "node:path";
 import { readJsonFile } from "../../src/lib/jsonFile.ts";
 import { tmpDir } from "./fsHelpers.mjs";
 

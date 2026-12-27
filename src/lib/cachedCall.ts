@@ -25,7 +25,11 @@ export function createCachedCall<T>(fetchValue: () => Promise<T>, options: Cache
             return cached.rejected ? Promise.reject(cached.error) : Promise.resolve(cached.value as T);
         }
         if (inFlight) return inFlight;
-        inFlight = fetchValue()
+        // Deferred call: a synchronous throw from fetchValue must
+        // land in the rejection/cooldown path below, not escape
+        // the wrapper as a throw the caller never promised to catch.
+        inFlight = Promise.resolve()
+            .then(fetchValue)
             .then((value) => {
                 const failed = options.isFailure?.(value) ?? false;
                 cached = {

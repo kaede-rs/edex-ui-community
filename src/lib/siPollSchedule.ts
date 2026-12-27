@@ -47,10 +47,14 @@ export function duePollEntries(
     lastRunAt: Map<string, number>,
     now: number,
     hasIface: boolean,
-    platform: string = process.platform
+    platform: string = process.platform,
+    // Learned exclusions: types whose value this machine cannot
+    // produce (cpuTemperature with no sensor), found by polling.
+    excludedTypes?: ReadonlySet<string>
 ): SiPollEntry[] {
     return schedule.filter((entry) => {
         if (entry.excludePlatforms?.includes(platform)) return false;
+        if (excludedTypes?.has(entry.type)) return false;
         if (entry.needsIface && !hasIface) return false;
         const last = lastRunAt.get(entry.type);
         return last === undefined || now - last >= entry.intervalMs;
@@ -64,10 +68,21 @@ export function diffPushValue<T>(previous: unknown, value: T): { changed: boolea
     return { changed: !deepEqual(previous, value), value };
 }
 
+function isPlainObject(value: object): boolean {
+    const proto: unknown = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
+}
+
 function deepEqual(a: unknown, b: unknown): boolean {
-    if (a === b) return true;
+    // Object.is: NaN equals NaN (a sensor row reporting NaN every
+    // tick is unchanged, not a push per tick).
+    if (Object.is(a, b)) return true;
     if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
     if (Array.isArray(a) !== Array.isArray(b)) return false;
+    // Date/class instances compare by reference only (Object.is
+    // above): their own enumerable keys say nothing about value,
+    // so two distinct Dates must not read as equal.
+    if (!Array.isArray(a) && !(isPlainObject(a) && isPlainObject(b))) return false;
     const recordA = a as Record<string, unknown>;
     const recordB = b as Record<string, unknown>;
     const keysA = Object.keys(recordA);
@@ -78,4 +93,16 @@ function deepEqual(a: unknown, b: unknown): boolean {
         }
     }
     return true;
+}
+
+// A cpuTemperature reading with no usable number anywhere means
+// this machine exposes no sensor (VMs, many desktops): the value
+// will read "--°C" forever, so the poller learns to stop paying
+// the sensors exec for it. 0 is a reading, not an absence.
+export function hasCpuTemperature(value: unknown): boolean {
+    if (!value || typeof value !== "object") return false;
+    const record = value as { main?: unknown; max?: unknown; cores?: unknown };
+    const usable = (entry: unknown): boolean => typeof entry === "number" && Number.isFinite(entry);
+    if (usable(record.main) || usable(record.max)) return true;
+    return Array.isArray(record.cores) && record.cores.some(usable);
 }

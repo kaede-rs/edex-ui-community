@@ -17,6 +17,7 @@ import { assertStays } from "./waitFor.mjs";
 import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
 import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
 import { minifyJson } from "../../tools/build-view.ts";
+import { makeBridgeCtx } from "./bridgeHelpers.mjs";
 
 // fileURLToPath, not URL.pathname: on Windows the latter
 // yields "/C:/..." which fs/path cannot open.
@@ -26,17 +27,12 @@ const tmpDir = () => makeTmpDir("edex-reliability-");
 
 test("matchIcons accepts a full 20000-entry listing, rejects 20001", async () => {
     resetRPCRegistry();
-    registerAssetsBridge({
-        paths: { themesDir: "/nonexistent", kblayoutsDir: "/nonexistent", assetsDir: "/nonexistent" },
-        mirrorReady: Promise.resolve(),
-        requireName: (value) => value,
-        readJsonFile: () => ({}),
-        reject: (message) => {
-            throw new Error(message);
-        },
-        loadFileIcons: () => ({}),
-        matchIcon: () => "file",
-    });
+    registerAssetsBridge(
+        makeBridgeCtx({
+            readJsonFile: () => ({}),
+            matchIcon: () => "file",
+        })
+    );
     const matchIcons = (names) => dispatchInvoke({ ns: "assets", method: "matchIcons", args: [names] });
     // listDir accepts up to 20000 entries; matching their icons
     // must not reject in the 10001-20000 range.

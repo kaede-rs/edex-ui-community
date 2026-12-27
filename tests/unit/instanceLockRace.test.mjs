@@ -108,3 +108,44 @@ test("displaced dead lock that cannot be restored does not bow out", async () =>
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+test("instance lock: live holder with stale heartbeat (sleep/wake) is probed, not cleared", async (t) => {
+    const dir = makeTmpDir("edex-lock-wake-");
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const lockFile = path.join(dir, ".instance.lock");
+    const record = JSON.stringify({ pid: process.ppid, token: "holder", startTime: null, createdAt: Date.now() });
+    fs.writeFileSync(lockFile, record);
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    fs.utimesSync(lockFile, stale, stale);
+    // Holder wakes and answers the focus request by refreshing
+    // its heartbeat, as the focus watcher now does.
+    const toucher = setTimeout(() => {
+        const now = new Date();
+        fs.utimesSync(lockFile, now, now);
+    }, 100);
+    try {
+        const lock = await acquireInstanceLock(dir, { heartbeatWaitMs: 2000 });
+        assert.equal(lock, null, "second launch bows out to the live holder");
+        assert.equal(fs.readFileSync(lockFile, "utf-8"), record, "holder lock untouched");
+        assert.ok(fs.existsSync(path.join(dir, ".instance.focus")), "focus requested");
+    } finally {
+        clearTimeout(toucher);
+    }
+});
+
+test("instance lock: stale heartbeat with recycled pid and no answer clears after the probe", async (t) => {
+    const dir = makeTmpDir("edex-lock-recycled-");
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const lockFile = path.join(dir, ".instance.lock");
+    // ppid is alive but is not the holder (pid recycled after a
+    // crash): nobody answers the focus probe, so the lock clears.
+    fs.writeFileSync(
+        lockFile,
+        JSON.stringify({ pid: process.ppid, token: "crashed", startTime: null, createdAt: Date.now() })
+    );
+    const stale = new Date(Date.now() - 10 * 60 * 1000);
+    fs.utimesSync(lockFile, stale, stale);
+    const lock = await acquireInstanceLock(dir, { heartbeatWaitMs: 300 });
+    assert.ok(lock, "unanswered probe: stale lock cleared and acquired");
+    lock.release();
+});

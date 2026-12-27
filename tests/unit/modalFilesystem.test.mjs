@@ -1,6 +1,6 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import { createComponentHarness, modalTerminalWindowSetup } from "./componentMount.mjs";
+import { createComponentHarness, modalTerminalWindowSetup, closeAllModals as closeModals } from "./componentMount.mjs";
 import { attachFilesystem } from "./filesystemHarness.mjs";
 import { waitFor, assertStays } from "./waitFor.mjs";
 import { clampLongTimers } from "./fakeTimers.mjs";
@@ -33,10 +33,7 @@ before(
     { timeout: 120000 }
 );
 
-async function closeAllModals() {
-    for (const modal of Object.values(dom.window.modals)) modal.close();
-    await waitFor(() => Object.keys(dom.window.modals).length === 0, "modals closed and removed");
-}
+const closeAllModals = () => closeModals(dom);
 
 test("Modal onclose assigned after construction fires on close and can unmount a child", async () => {
     const { Modal, mount, unmount, flushSync, Clock } = bundle;

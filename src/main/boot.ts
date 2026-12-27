@@ -14,9 +14,9 @@ import { mirrorAssetsAsync } from "../lib/assetMirror.js";
 import { needsGeometryFallback, planWindowGeometry } from "../lib/windowGeometry.js";
 import { migrateSettingsCwd } from "../lib/migrateCwd.js";
 import { migrateUserData, migrationSourceCandidates } from "../lib/migrateUserData.js";
-import { defaultSettings, defaultShell } from "../lib/bootDefaults.js";
+import { defaultSettings, defaultShell, shellArgsAfterFallback } from "../lib/bootDefaults.js";
 import { resolveExecutable } from "../lib/resolveExecutable.js";
-import { stripProxyEnv } from "../lib/terminalEnv.js";
+import { mergeTerminalEnv, stripProxyEnv } from "../lib/terminalEnv.js";
 import { readShellEnv } from "../lib/shellEnv.js";
 import { DEFAULT_SHORTCUTS } from "../lib/shortcutsPolicy.js";
 import { writeFileAtomic, writeFileAtomicSync } from "../lib/atomicWrite.js";
@@ -53,9 +53,9 @@ function makeLogger(): BootLogger {
             // messages, unknown settings keys, shell/cwd values and
             // unknown terminal commands all carry untrusted text, and
             // a raw newline/ESC in any of them forges log lines or
-            // drives the terminal reading the log. Newlines are
-            // marked (␊) so stacks stay readable but no continuation
-            // can impersonate a [level] line; length is capped so one
+            // drives the terminal reading the log. Newlines become
+            // ␊ alone, so no continuation can impersonate a [level]
+            // line; length is capped so one
             // value cannot flood the log.
             const raw = args.map((a) => (a instanceof Error ? a.stack || a.message : String(a))).join(" ");
             const line = sanitizeConfirmText(raw.length > 8192 ? `${raw.slice(0, 8192)}…` : raw);
@@ -755,9 +755,20 @@ async function loadAndResolveSettings(ctx: BootContext, deps: InitDeps): Promise
         // Configured shell did not resolve: $SHELL (if it is an
         // existing executable), else the platform stock shell
         // (zsh on macOS, bash on Linux, PowerShell on Windows).
+        const configuredShell = settings.shell;
         const fallback = defaultShell(process.platform);
         log.warn(`Configured shell not found; falling back to ${fallback}.`);
         settings.shell = resolveExecutable(fallback) ?? fallback;
+        // shellArgs belong to the configured shell: a different
+        // fallback shell must not inherit them (bash --login
+        // handed to powershell.exe exits at once).
+        const keptArgs = shellArgsAfterFallback(configuredShell, settings.shell, settings.shellArgs);
+        if (keptArgs.length !== settings.shellArgs.length) {
+            log.warn(
+                `Dropping shellArgs for ${configuredShell}; they do not apply to fallback shell ${settings.shell}.`
+            );
+            settings.shellArgs = keptArgs;
+        }
     }
     log.info(`Shell found at ${settings.shell}`);
     // Publish the shell the terminal will actually speak for renderer quoting (fallback, symlink
@@ -812,19 +823,22 @@ async function startTerminal(
     cleanEnvPromise: Promise<Record<string, string | undefined>>
 ): Promise<void> {
     const cleanEnv = await cleanEnvPromise;
-    const terminalEnv: Record<string, string> = {};
+    const baseEnv: Record<string, string> = {};
     for (const [key, value] of Object.entries(cleanEnv)) {
-        if (typeof value === "string") terminalEnv[key] = value;
+        if (typeof value === "string") baseEnv[key] = value;
     }
-    Object.assign(
-        terminalEnv,
+    // mergeTerminalEnv folds win32 case twins (login-shell Path
+    // vs settings PATH) so the spawn env carries one spelling.
+    const terminalEnv = mergeTerminalEnv(
+        baseEnv,
         {
             TERM: "xterm-256color",
             COLORTERM: "truecolor",
             TERM_PROGRAM: "eDEX-UI",
             TERM_PROGRAM_VERSION: ctx.version,
         },
-        settings.env
+        settings.env,
+        process.platform
     );
 
     await hooks.startTerminal(ctx, {
@@ -1035,13 +1049,28 @@ function createWindow(ctx: BootContext, settings: BootSettings, deps: InitDeps):
     // Electrobun has no leave-full-screen event; detect the
     // transition on resize (fullscreen exit resizes the window).
     let wasFullscreen = wantFullscreen;
-    window.on("resize", () => {
+    // Drag-resize fires per pixel; coalesce pushes to one per
+    // 16ms reading the latest size, and skip unchanged sizes.
+    // The fullscreen-exit transition still reports immediately.
+    let lastPushedSize: { width: number; height: number } | null = null;
+    let resizePushTimer: ReturnType<typeof setTimeout> | null = null;
+    const pushResize = (): void => {
+        resizePushTimer = null;
         if (destroyed) return;
         const size = window.getSize();
+        if (lastPushedSize && lastPushedSize.width === size.width && lastPushedSize.height === size.height) return;
+        lastPushedSize = { width: size.width, height: size.height };
         pushToRenderer("edex:window:resize", [size.width, size.height]);
+    };
+    window.on("resize", () => {
+        if (destroyed) return;
         const isFullscreen = window.isFullScreen();
         if (wasFullscreen && !isFullscreen) pushToRenderer("edex:window:leave-full-screen");
         wasFullscreen = isFullscreen;
+        if (!resizePushTimer) {
+            resizePushTimer = setTimeout(pushResize, 16);
+            resizePushTimer.unref();
+        }
     });
     window.on("close", () => {
         destroyed = true;

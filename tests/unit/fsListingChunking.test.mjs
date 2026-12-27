@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as fs from "node:fs";
-import * as path from "node:path";
+import fs from "node:fs";
+import path from "node:path";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
 import { registerFsBridge } from "../../src/bridge/fs.ts";
 import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { tmpDir, trySymlink } from "./fsHelpers.mjs";
+import { makeBridgeCtx } from "./bridgeHelpers.mjs";
 
 function entries(dir, count, extra = {}) {
     return Array.from({ length: count }, (_, i) => ({
@@ -513,4 +514,37 @@ test("win32 8.3-spelled hints/pin (plain realpath form) record; spelled escape s
     assert.equal(caps.canRead(`${spelled}\\sublink.txt`), true, "8.3 component below the root expands");
     assert.equal(caps.canRead(`${spelled}\\escape.txt`), false, "spelled escape hint still refused");
     assert.equal(caps.listedEntries.has(`${spelled}\\escape.txt`.toLowerCase()), false, "escape hint unrecorded");
+});
+
+test("listDir: entry kinds come from lstat, not Dirent type bits (DT_UNKNOWN)", async (t) => {
+    const base = fs.realpathSync(tmpDir("edex-dtunknown-"));
+    t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+    fs.writeFileSync(path.join(base, "a.txt"), "hello");
+    fs.mkdirSync(path.join(base, "subdir"));
+    const linked = trySymlink(path.join(base, "a.txt"), path.join(base, "b.txt"));
+    const caps = new FsCapabilities({ seedRoots: [base] });
+    resetRPCRegistry();
+    registerFsBridge(makeBridgeCtx({ fsCaps: caps }));
+    // DT_UNKNOWN filesystem: every Dirent type predicate is false.
+    const names = ["a.txt", "subdir", ...(linked ? ["b.txt"] : [])];
+    const originalOpendir = fs.promises.opendir;
+    fs.promises.opendir = async () => ({
+        [Symbol.asyncIterator]: async function* () {
+            for (const name of names) {
+                yield { name, isDirectory: () => false, isFile: () => false, isSymbolicLink: () => false };
+            }
+        },
+        close: async () => {},
+    });
+    try {
+        const list = await dispatchInvoke({ ns: "fs", method: "listDir", args: [base] });
+        const byName = new Map(list.map((entry) => [entry.name, entry.kind]));
+        assert.equal(byName.get("a.txt"), 2, "file kind from lstat");
+        assert.equal(byName.get("subdir"), 1, "directory kind from lstat");
+        if (linked) assert.equal(byName.get("b.txt"), 4 | 2, "symlink-to-file kind from lstat + target");
+        assert.equal(caps.canRead(path.join(base, "a.txt")), true, "recording still grants the file");
+    } finally {
+        fs.promises.opendir = originalOpendir;
+        resetRPCRegistry();
+    }
 });

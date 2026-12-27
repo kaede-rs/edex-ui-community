@@ -136,9 +136,16 @@ const WRITE_CONFIRM_EXEMPT_EXTENSIONS = new Set([
     ".mhtml",
     ".svg",
 ]);
-export const WRITE_CONFIRM_EXTENSIONS: ReadonlySet<string> = new Set(
-    [...REFUSED_EXTENSIONS].filter((ext) => !WRITE_CONFIRM_EXEMPT_EXTENSIONS.has(ext))
-);
+// Types opening stays a confirmation (unknown-type path) but
+// writing confirms like the refused set: kernel drivers / EFI
+// binaries / Android packages / ActiveX controls are persistence
+// or install payloads, and .theme/.searchconnector-ms apply
+// system configuration when the written file is later opened.
+const WRITE_CONFIRM_ONLY_EXTENSIONS = new Set([".sys", ".efi", ".apk", ".ocx", ".theme", ".searchconnector-ms"]);
+export const WRITE_CONFIRM_EXTENSIONS: ReadonlySet<string> = new Set([
+    ...[...REFUSED_EXTENSIONS].filter((ext) => !WRITE_CONFIRM_EXEMPT_EXTENSIONS.has(ext)),
+    ...WRITE_CONFIRM_ONLY_EXTENSIONS,
+]);
 
 // Package dirs whose association does more than show a folder (sparsebundle mounts,
 // photoslibrary opens Photos, xcodeproj runs project build behaviour): legitimate to open, but

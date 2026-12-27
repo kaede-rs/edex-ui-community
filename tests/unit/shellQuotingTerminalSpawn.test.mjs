@@ -1,7 +1,7 @@
 // Shell/terminal regressions: quoting follows the shell main spawned, relative cd avoids CDPATH/$OLDPWD,
 // win32 fallbacks avoid bash/$PWD, config reads size-capped/sanitized, icon cache bounded, boot log literal
 // (createTextNode paints it, so HTML entities would show verbatim).
-import test from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,6 +12,7 @@ import { terminalFallbackShell, terminalSpawnCwd } from "../../src/main/terminal
 import { registerAppBridge } from "../../src/bridge/app.ts";
 import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 import { tmpDir } from "./fsHelpers.mjs";
+import { makeBridgeCtx } from "./bridgeHelpers.mjs";
 
 function readSource(rel) {
     return fs.readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
@@ -58,17 +59,14 @@ test("effectiveShellForQuoting: fallback/symlink/wrapper decide the quoting rule
 
 test("getAppInfo carries resolvedShell; renderer quotes with it, not settings.shell", async () => {
     resetRPCRegistry();
-    registerAppBridge({
-        version: "0.0.0",
-        bootTiming: () => {},
-        paths: { userDataDir: "/tmp", themesDir: "/tmp", kblayoutsDir: "/tmp", fontsDir: "/tmp" },
-        flags: { nointro: false, nocursor: false },
-        actualTerminalPort: 3000,
-        resolvedShell: "/bin/bash",
-        getAllDisplays: () => [],
-        quit: () => {},
-        relaunch: () => {},
-    });
+    registerAppBridge(
+        makeBridgeCtx({
+            version: "0.0.0",
+            paths: { userDataDir: "/tmp", themesDir: "/tmp", kblayoutsDir: "/tmp", fontsDir: "/tmp" },
+            actualTerminalPort: 3000,
+            resolvedShell: "/bin/bash",
+        })
+    );
     const info = await dispatchInvoke({ ns: "app", method: "getAppInfo", args: [] });
     assert.equal(info.resolvedShell, "/bin/bash");
     for (const rel of ["src/renderer/components/filesystemState.ts", "src/renderer/components/FuzzyFinder.svelte"]) {
