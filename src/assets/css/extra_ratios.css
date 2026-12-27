@@ -96,11 +96,18 @@
     }
 }
 
-@media (aspect-ratio > 1/1) and (aspect-ratio <= 22/15) {
-    /* Tuned at 5:4 / 4:3. */
+/* Hiding the filesystem outright is only safe near the
+   5:4 / 4:3 ratios the narrow layout was tuned at; the
+   wider narrow band (e.g. 1280x900 = 1.42) has room for
+   it and must not lose the panel. */
+@media (aspect-ratio > 1/1) and (aspect-ratio <= 27/20) {
     section#filesystem {
         display: none;
     }
+}
+
+@media (aspect-ratio > 1/1) and (aspect-ratio <= 22/15) {
+    /* Tuned at 5:4 / 4:3. */
 
     div.keyboard_row#row_1 > div.keyboard_enter {
         height: 4.9vh;

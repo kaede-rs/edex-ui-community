@@ -199,6 +199,11 @@ export function installIntroSkip(): void {
     window.addEventListener("mousedown", skip, true);
 }
 export function removeIntroSkip(): void {
+    // Terminal reveal: the skip class must not outlive the
+    // intro, or every later animation (blinks included) runs
+    // at 0.01s for the whole session. Final UI is unchanged:
+    // skipped transitions already landed on their end state.
+    document.body.classList.remove("skip-animation");
     if (!window.edexState._skipIntro) return;
     window.removeEventListener("keydown", window.edexState._skipIntro, true);
     window.removeEventListener("mousedown", window.edexState._skipIntro, true);

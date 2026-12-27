@@ -144,7 +144,11 @@ div.keyboard_key > svg {
     height: calc(100% - 1vh);
     top: 0.5vh !important;
     opacity: 1 !important;
-    fill: rgb(var(--color_r), var(--color_g), var(--color_b));
+    /* currentColor, not the theme rgb: active/blink/caps/fn
+       invert the label via color, and the icon must follow
+       or it vanishes into the inverted background. Normal
+       state inherits the same theme color from body. */
+    fill: currentColor;
 }
 
 div.keyboard_key > *:not(h1) {

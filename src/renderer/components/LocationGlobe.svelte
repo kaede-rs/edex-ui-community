@@ -177,10 +177,17 @@
     }
 
     async function updateConOnlineConnection(): Promise<void> {
-        const newgeo = (w.mods.netstat.ipinfo as { geo?: unknown } | null)?.geo as { latitude: number; longitude: number } | null;
-        if (!newgeo) throw new Error("No geo record for external IP");
-        newgeo.latitude = Math.round(newgeo.latitude * 10000) / 10000;
-        newgeo.longitude = Math.round(newgeo.longitude * 10000) / 10000;
+        const sharedGeo = (w.mods.netstat.ipinfo as { geo?: unknown } | null)?.geo as {
+            latitude: number;
+            longitude: number;
+        } | null;
+        if (!sharedGeo) throw new Error("No geo record for external IP");
+        // Copy before rounding: ipinfo.geo is shared with
+        // netstat/conninfo, which display the full precision.
+        const newgeo = {
+            latitude: Math.round(sharedGeo.latitude * 10000) / 10000,
+            longitude: Math.round(sharedGeo.longitude * 10000) / 10000,
+        };
         if (newgeo.latitude !== lastgeo.latitude || newgeo.longitude !== lastgeo.longitude) {
             headerInfo.innerText = `${newgeo.latitude}, ${newgeo.longitude}`;
             pinEpoch++;
@@ -344,7 +351,26 @@
             }
             globe.addConstellation(constellation);
             } catch (e) {
+                // Failure can land after placeholder.remove()
+                // (init/constellation): undo the partial build
+                // and restore the placeholder, or the retry
+                // guard below (placeholder.isConnected) can
+                // never pass and the panel stays blank.
+                const partial = globe;
                 globe = undefined;
+                animateWanted = false;
+                cancelAnimationFrame(rafId);
+                rafId = 0;
+                observer?.disconnect();
+                observer = undefined;
+                if (resizeHandler) window.removeEventListener("resize", resizeHandler);
+                resizeHandler = undefined;
+                resizeThrottler?.cancel();
+                resizeThrottler = undefined;
+                partial?.domElement.remove();
+                if (!placeholder.isConnected) {
+                    container.insertBefore(placeholder, container.querySelector("h3"));
+                }
                 console.warn("LocationGlobe: globe construction failed", e);
                 w.edex.log.log("error", `LocationGlobe: globe construction failed (attempt ${attempt}): ${String(e)}`);
                 if (attempt < 2 && !destroyed && placeholder.isConnected) {

@@ -54,10 +54,10 @@ export function createMainTerminal(): void {
         `
         <ul id="main_shell_tabs" role="tablist" aria-label="Shell tabs">
             <li id="shell_tab0" data-shell-tab="0" class="active" role="tab" tabindex="0" aria-selected="true"><p>MAIN SHELL</p></li>
-            <li id="shell_tab1" data-shell-tab="1" role="tab" tabindex="0" aria-selected="false"><p>EMPTY</p></li>
-            <li id="shell_tab2" data-shell-tab="2" role="tab" tabindex="0" aria-selected="false"><p>EMPTY</p></li>
-            <li id="shell_tab3" data-shell-tab="3" role="tab" tabindex="0" aria-selected="false"><p>EMPTY</p></li>
-            <li id="shell_tab4" data-shell-tab="4" role="tab" tabindex="0" aria-selected="false"><p>EMPTY</p></li>
+            <li id="shell_tab1" data-shell-tab="1" role="tab" tabindex="-1" aria-selected="false"><p>EMPTY</p></li>
+            <li id="shell_tab2" data-shell-tab="2" role="tab" tabindex="-1" aria-selected="false"><p>EMPTY</p></li>
+            <li id="shell_tab3" data-shell-tab="3" role="tab" tabindex="-1" aria-selected="false"><p>EMPTY</p></li>
+            <li id="shell_tab4" data-shell-tab="4" role="tab" tabindex="-1" aria-selected="false"><p>EMPTY</p></li>
         </ul>
         <div id="main_shell_innercontainer">
             <pre id="terminal0" class="active"></pre>
@@ -73,9 +73,30 @@ export function createMainTerminal(): void {
         if (tab) window.focusShellTab(Number(tab.dataset.shellTab)).catch((err: unknown) => console.warn(err));
     });
     shellTabs.addEventListener("keydown", (e) => {
-        if (e.key !== "Enter" && e.key !== " ") return;
         const tab = (e.target as HTMLElement).closest<HTMLElement>("[data-shell-tab]");
         if (!tab) return;
+        // Roving tabindex: arrows/Home/End move focus only
+        // (manual activation — activating an empty tab spawns
+        // a terminal, so arrows must not trigger it).
+        const tabs = [...shellTabs.querySelectorAll<HTMLElement>("[data-shell-tab]")];
+        const index = tabs.indexOf(tab);
+        const next =
+            e.key === "ArrowRight"
+                ? (index + 1) % tabs.length
+                : e.key === "ArrowLeft"
+                  ? (index - 1 + tabs.length) % tabs.length
+                  : e.key === "Home"
+                    ? 0
+                    : e.key === "End"
+                      ? tabs.length - 1
+                      : -1;
+        if (next !== -1) {
+            e.preventDefault();
+            tabs.forEach((t, i) => (t.tabIndex = i === next ? 0 : -1));
+            (tabs[next] as HTMLElement).focus();
+            return;
+        }
+        if (e.key !== "Enter" && e.key !== " ") return;
         e.preventDefault();
         window.focusShellTab(Number(tab.dataset.shellTab)).catch((err: unknown) => console.warn(err));
     });
@@ -269,10 +290,12 @@ publish("focusShellTab", async (tabIndex: number): Promise<void> => {
         document.querySelectorAll(`ul#main_shell_tabs > li:not(:nth-child(${tabIndex + 1}))`).forEach((e) => {
             e.setAttribute("class", "");
             e.setAttribute("aria-selected", "false");
+            (e as HTMLElement).tabIndex = -1;
         });
         const activeTab = document.getElementById("shell_tab" + tabIndex) as HTMLElement;
         activeTab.setAttribute("class", "active");
         activeTab.setAttribute("aria-selected", "true");
+        activeTab.tabIndex = 0;
 
         document
             .querySelectorAll(`div#main_shell_innercontainer > pre:not(:nth-child(${tabIndex + 1}))`)

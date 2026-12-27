@@ -39,4 +39,5 @@
     export const state = filesystem;
 </script>
 
-<section id="filesystem" style="width: 0px; margin-right: 0px;" class={initialClass} bind:this={container}><h3 class="title"><p>FILESYSTEM</p><p id="fs_disp_title_dir"></p></h3><div id="fs_disp_container" bind:this={filesContainer}></div><div id="fs_space_bar" role="button" tabindex="0" aria-label="Exit disk view" bind:this={spaceBarEl}><h1>EXIT DISPLAY</h1><h3 bind:this={spaceBarText}>Calculating available space...</h3><progress value="100" max="100" bind:this={spaceBarProgress}></progress></div></section>
+<section id="filesystem" style="width: 0px; margin-right: 0px;" class={initialClass} bind:this={container}><h3 class="title"><p>FILESYSTEM</p><p id="fs_disp_title_dir"></p></h3><div id="fs_disp_container" bind:this={filesContainer}></div><!-- role/tabindex/aria-label are set by filesystemState only
+     in disk view, the one state where this bar is a button. --><div id="fs_space_bar" bind:this={spaceBarEl}><h1>EXIT DISPLAY</h1><h3 bind:this={spaceBarText}>Calculating available space...</h3><progress value="100" max="100" bind:this={spaceBarProgress}></progress></div></section>

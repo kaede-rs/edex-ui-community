@@ -309,29 +309,49 @@
             draggedModal.dragHeight = rect.height;
         }
 
+        // One end path for mouseup/touchend and the exits that
+        // never deliver them: touchcancel, window blur (mouseup
+        // outside the window), and a move with no button held.
+        // Without it the window listeners outlived the drag and
+        // the modal followed the pointer on re-entry.
+        let dragging = false;
+        function endDrag(): void {
+            if (!dragging) return;
+            dragging = false;
+            window.removeEventListener("mousemove", modalMousemoveHandler);
+            window.removeEventListener("mouseup", endDrag);
+            window.removeEventListener("touchmove", modalTouchmoveHandler);
+            window.removeEventListener("touchend", endDrag);
+            window.removeEventListener("touchcancel", endDrag);
+            window.removeEventListener("blur", endDrag);
+            applyDragStyle(false);
+        }
+        function beginDragListeners(): void {
+            dragging = true;
+            applyDragStyle(true);
+            window.addEventListener("blur", endDrag);
+        }
+
         function modalMousedownHandler(e: MouseEvent): void {
             beginDrag();
             draggedModal.lastMouseX = e.clientX;
             draggedModal.lastMouseY = e.clientY;
 
-            applyDragStyle(true);
-
+            beginDragListeners();
             window.addEventListener("mousemove", modalMousemoveHandler);
-            window.addEventListener("mouseup", modalMouseupHandler);
+            window.addEventListener("mouseup", endDrag);
         }
         function modalMousemoveHandler(e: MouseEvent): void {
+            if (e.buttons === 0) {
+                endDrag();
+                return;
+            }
             draggedModal.posX = draggedModal.posX + (e.clientX - draggedModal.lastMouseX);
             draggedModal.posY = draggedModal.posY + (e.clientY - draggedModal.lastMouseY);
             draggedModal.lastMouseX = e.clientX;
             draggedModal.lastMouseY = e.clientY;
 
             applyDragStyle(true);
-        }
-        function modalMouseupHandler(): void {
-            window.removeEventListener("mousemove", modalMousemoveHandler);
-            applyDragStyle(false);
-
-            window.removeEventListener("mouseup", modalMouseupHandler);
         }
         dragTarget.addEventListener("mousedown", modalMousedownHandler);
 
@@ -340,10 +360,10 @@
             draggedModal.lastMouseX = (e.changedTouches[0] as Touch).clientX;
             draggedModal.lastMouseY = (e.changedTouches[0] as Touch).clientY;
 
-            applyDragStyle(true);
-
+            beginDragListeners();
             window.addEventListener("touchmove", modalTouchmoveHandler);
-            window.addEventListener("touchend", modalTouchendHandler);
+            window.addEventListener("touchend", endDrag);
+            window.addEventListener("touchcancel", endDrag);
         }
         function modalTouchmoveHandler(e: TouchEvent): void {
             draggedModal.posX = draggedModal.posX + ((e.changedTouches[0] as Touch).clientX - draggedModal.lastMouseX);
@@ -353,22 +373,13 @@
 
             applyDragStyle(true);
         }
-        function modalTouchendHandler(): void {
-            window.removeEventListener("touchmove", modalTouchmoveHandler);
-            applyDragStyle(false);
-
-            window.removeEventListener("touchend", modalTouchendHandler);
-        }
         dragTarget.addEventListener("touchstart", modalTouchstartHandler);
 
         return {
             destroy() {
                 dragTarget.removeEventListener("mousedown", modalMousedownHandler);
                 dragTarget.removeEventListener("touchstart", modalTouchstartHandler);
-                window.removeEventListener("mousemove", modalMousemoveHandler);
-                window.removeEventListener("mouseup", modalMouseupHandler);
-                window.removeEventListener("touchmove", modalTouchmoveHandler);
-                window.removeEventListener("touchend", modalTouchendHandler);
+                endDrag();
             },
         };
     }

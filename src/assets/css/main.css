@@ -63,6 +63,13 @@ section > h3.title:first-child > p:last-child {
     overflow: hidden;
     text-overflow: ellipsis;
 }
+/* Left cell too: long titles (detached-filesystem warning)
+   ellipsize instead of wrapping over the panel. */
+section > h3.title:first-child > p:first-child {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 section > h3.title:first-child::before {
     content: "";
     border-left: 0.092vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.3);
@@ -87,6 +94,9 @@ body.skip-animation *::before,
 body.skip-animation *::after {
     transition: none !important;
     animation-duration: 0.01s !important;
+    /* Cap iterations too: infinite blinks at 0.01s strobe
+       for as long as the class is on (until terminal reveal). */
+    animation-iteration-count: 1 !important;
 }
 
 /* Reduced motion: same end states, no intro/blink animation.
@@ -110,5 +120,30 @@ body.skip-animation *::after {
     section#boot_screen h1.glitch::before,
     section#boot_screen h1.glitch::after {
         opacity: 0 !important;
+    }
+}
+
+/* Forced colors: focus inversion via background is overridden
+   by the OS palette, so keyboard focus needs a real outline. */
+@media (forced-colors: active) {
+    a:focus-visible,
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible,
+    summary:focus-visible,
+    [role="button"]:focus-visible,
+    [role="tab"]:focus-visible,
+    [role="slider"]:focus-visible,
+    [tabindex]:focus-visible,
+    /* Modal controls suppress outline for the inversion;
+       outrank those rules or they stay invisible here. */
+    div.modal_popup button:focus-visible,
+    div.modal_popup textarea:focus-visible,
+    div.modal_popup summary:focus-visible,
+    div.modal_popup td input:focus-visible,
+    div.modal_popup td select:focus-visible {
+        outline: 2px solid Highlight !important;
+        outline-offset: 1px;
     }
 }

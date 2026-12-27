@@ -13,7 +13,7 @@ import { ICON_CACHE_MAX, pruneIconCache } from "../../lib/fileIcons.js";
 import { isAbsoluteMountPath, longestMountMatch } from "../../lib/diskMount.js";
 import { Modal } from "./modalApi.js";
 import { currentTerm } from "../windowGlobals.js";
-import { FS_ENTRY_KIND } from "../../shared/rpcSchema.js";
+import { FS_ENTRY_KIND, type Theme } from "../../shared/rpcSchema.js";
 // DocReader/MediaPlayer are dynamic-imported at open time
 // (modal-only surfaces; keeps pdf/media UI out of the boot bundle).
 
@@ -163,6 +163,48 @@ const FIXED_ICON_NAMES = [
     "fullscreen-exit",
 ];
 
+// Single audited innerHTML sink for this module: callers pass
+// static markup or markup whose interpolations are escaped
+// (row builder, disk-usage mount name). Everything else uses
+// textContent/DOM APIs.
+function setStaticHtml(el: HTMLElement, html: string): void {
+    // eslint-disable-next-line no-restricted-syntax -- audited sink, see above
+    el.innerHTML = html;
+}
+
+// Fixed eDEX icons (theme/kb/settings entries): built from the
+// loaded theme only for the folder-badge fill, so this stays a
+// pure module function instead of attach() inline state.
+export function buildEdexIcons(theme: Theme): Record<string, Icon> {
+    return {
+        theme: {
+            width: 24,
+            height: 24,
+            svg: '<path d="M 17.9994,3.99805L 17.9994,2.99805C 17.9994,2.44604 17.5514,1.99805 16.9994,1.99805L 4.9994,1.99805C 4.4474,1.99805 3.9994,2.44604 3.9994,2.99805L 3.9994,6.99805C 3.9994,7.55005 4.4474,7.99805 4.9994,7.99805L 16.9994,7.99805C 17.5514,7.99805 17.9994,7.55005 17.9994,6.99805L 17.9994,5.99805L 18.9994,5.99805L 18.9994,9.99805L 8.9994,9.99805L 8.9994,20.998C 8.9994,21.55 9.4474,21.998 9.9994,21.998L 11.9994,21.998C 12.5514,21.998 12.9994,21.55 12.9994,20.998L 12.9994,11.998L 20.9994,11.998L 20.9994,3.99805L 17.9994,3.99805 Z"/>',
+        },
+        themesDir: {
+            width: 24,
+            height: 24,
+            svg: `<path d="m9.9994 3.9981h-6c-1.105 0-1.99 0.896-1.99 2l-0.01 12c0 1.104 0.895 2 2 2h16c1.104 0 2-0.896 2-2v-9.9999c0-1.104-0.896-2-2-2h-8l-1.9996-2z" stroke-width=".2"/><path stroke-linejoin="round" d="m18.8 9.3628v-0.43111c0-0.23797-0.19314-0.43111-0.43111-0.43111h-5.173c-0.23797 0-0.43111 0.19313-0.43111 0.43111v1.7244c0 0.23797 0.19314 0.43111 0.43111 0.43111h5.1733c0.23797 0 0.43111-0.19314 0.43111-0.43111v-0.43111h0.43111v1.7244h-4.3111v4.7422c0 0.23797 0.19314 0.43111 0.43111 0.43111h0.86221c0.23797 0 0.43111-0.19314 0.43111-0.43111v-3.879h3.449v-3.4492z" stroke-width=".086221" fill="${theme.colors.light_black}"/>`,
+        },
+        kblayout: {
+            width: 24,
+            height: 24,
+            svg: '<path d="M 18.9994,9.99807L 16.9994,9.99807L 16.9994,7.99807L 18.9994,7.99807M 18.9994,12.9981L 16.9994,12.9981L 16.9994,10.9981L 18.9994,10.9981M 15.9994,9.99807L 13.9994,9.99807L 13.9994,7.99807L 15.9994,7.99807M 15.9994,12.9981L 13.9994,12.9981L 13.9994,10.9981L 15.9994,10.9981M 15.9994,16.9981L 7.99941,16.9981L 7.99941,14.9981L 15.9994,14.9981M 6.99941,9.99807L 4.99941,9.99807L 4.99941,7.99807L 6.99941,7.99807M 6.99941,12.9981L 4.99941,12.9981L 4.99941,10.9981L 6.99941,10.9981M 7.99941,10.9981L 9.99941,10.9981L 9.99941,12.9981L 7.99941,12.9981M 7.99941,7.99807L 9.99941,7.99807L 9.99941,9.99807L 7.99941,9.99807M 10.9994,10.9981L 12.9994,10.9981L 12.9994,12.9981L 10.9994,12.9981M 10.9994,7.99807L 12.9994,7.99807L 12.9994,9.99807L 10.9994,9.99807M 19.9994,4.99807L 3.99941,4.99807C 2.89441,4.99807 2.0094,5.89406 2.0094,6.99807L 1.99941,16.9981C 1.99941,18.1021 2.89441,18.9981 3.99941,18.9981L 19.9994,18.9981C 21.1034,18.9981 21.9994,18.1021 21.9994,16.9981L 21.9994,6.99807C 21.9994,5.89406 21.1034,4.99807 19.9994,4.99807 Z"/>',
+        },
+        kblayoutsDir: {
+            width: 24,
+            height: 24,
+            svg: `<path d="m9.9994 3.9981h-6c-1.105 0-1.99 0.896-1.99 2l-0.01 12c0 1.104 0.895 2 2 2h16c1.104 0 2-0.896 2-2v-9.9999c0-1.104-0.896-2-2-2h-8l-1.9996-2z" stroke-width=".2"/><path stroke-linejoin="round" d="m17.48 11.949h-1.14v-1.14h1.14m0 2.8499h-1.14v-1.14h1.14m-1.7099-0.56999h-1.14v-1.14h1.14m0 2.8499h-1.14v-1.14h1.14m0 3.4199h-4.56v-1.14h4.56m-5.13-2.85h-1.1399v-1.14h1.14m0 2.8499h-1.1399v-1.14h1.14m0.56998 0h1.14v1.14h-1.14m0-2.8499h1.14v1.14h-1.14m1.7099 0.56999h1.14v1.14h-1.14m0-2.8499h1.14v1.14h-1.14m5.13-2.8494h-9.1199c-0.62982 0-1.1343 0.51069-1.1343 1.14l-0.0057 5.6998c0 0.62925 0.51013 1.14 1.14 1.14h9.1196c0.62925 0 1.14-0.5107 1.14-1.14v-5.6998c0-0.62926-0.5107-1.14-1.14-1.14z" stroke-width="0.114" fill="${theme.colors.light_black}"/>`,
+        },
+        settings: {
+            width: 24,
+            height: 24,
+            svg: '<path d="M 11.9994,15.498C 10.0664,15.498 8.49939,13.931 8.49939,11.998C 8.49939,10.0651 10.0664,8.49805 11.9994,8.49805C 13.9324,8.49805 15.4994,10.0651 15.4994,11.998C 15.4994,13.931 13.9324,15.498 11.9994,15.498 Z M 19.4284,12.9741C 19.4704,12.6531 19.4984,12.329 19.4984,11.998C 19.4984,11.6671 19.4704,11.343 19.4284,11.022L 21.5414,9.36804C 21.7294,9.21606 21.7844,8.94604 21.6594,8.73004L 19.6594,5.26605C 19.5354,5.05005 19.2734,4.96204 19.0474,5.04907L 16.5584,6.05206C 16.0424,5.65607 15.4774,5.32104 14.8684,5.06903L 14.4934,2.41907C 14.4554,2.18103 14.2484,1.99805 13.9994,1.99805L 9.99939,1.99805C 9.74939,1.99805 9.5434,2.18103 9.5054,2.41907L 9.1304,5.06805C 8.52039,5.32104 7.95538,5.65607 7.43939,6.05206L 4.95139,5.04907C 4.7254,4.96204 4.46338,5.05005 4.33939,5.26605L 2.33939,8.73004C 2.21439,8.94604 2.26938,9.21606 2.4574,9.36804L 4.5694,11.022C 4.5274,11.342 4.49939,11.6671 4.49939,11.998C 4.49939,12.329 4.5274,12.6541 4.5694,12.9741L 2.4574,14.6271C 2.26938,14.78 2.21439,15.05 2.33939,15.2661L 4.33939,18.73C 4.46338,18.946 4.7254,19.0341 4.95139,18.947L 7.4404,17.944C 7.95639,18.34 8.52139,18.675 9.1304,18.9271L 9.5054,21.577C 9.5434,21.8151 9.74939,21.998 9.99939,21.998L 13.9994,21.998C 14.2484,21.998 14.4554,21.8151 14.4934,21.577L 14.8684,18.9271C 15.4764,18.6741 16.0414,18.34 16.5574,17.9431L 19.0474,18.947C 19.2734,19.0341 19.5354,18.946 19.6594,18.73L 21.6594,15.2661C 21.7844,15.05 21.7294,14.78 21.5414,14.6271L 19.4284,12.9741 Z"/>',
+        },
+    };
+}
+
 export class FilesystemState {
     container!: HTMLElement;
     spaceBarEl!: HTMLElement;
@@ -235,33 +277,7 @@ export class FilesystemState {
         // now (edex.assets); loaded lazily and cached — render() is
         // async, so the first render awaits them deterministically.
         this.icons = null;
-        this.edexIcons = {
-            theme: {
-                width: 24,
-                height: 24,
-                svg: '<path d="M 17.9994,3.99805L 17.9994,2.99805C 17.9994,2.44604 17.5514,1.99805 16.9994,1.99805L 4.9994,1.99805C 4.4474,1.99805 3.9994,2.44604 3.9994,2.99805L 3.9994,6.99805C 3.9994,7.55005 4.4474,7.99805 4.9994,7.99805L 16.9994,7.99805C 17.5514,7.99805 17.9994,7.55005 17.9994,6.99805L 17.9994,5.99805L 18.9994,5.99805L 18.9994,9.99805L 8.9994,9.99805L 8.9994,20.998C 8.9994,21.55 9.4474,21.998 9.9994,21.998L 11.9994,21.998C 12.5514,21.998 12.9994,21.55 12.9994,20.998L 12.9994,11.998L 20.9994,11.998L 20.9994,3.99805L 17.9994,3.99805 Z"/>',
-            },
-            themesDir: {
-                width: 24,
-                height: 24,
-                svg: `<path d="m9.9994 3.9981h-6c-1.105 0-1.99 0.896-1.99 2l-0.01 12c0 1.104 0.895 2 2 2h16c1.104 0 2-0.896 2-2v-9.9999c0-1.104-0.896-2-2-2h-8l-1.9996-2z" stroke-width=".2"/><path stroke-linejoin="round" d="m18.8 9.3628v-0.43111c0-0.23797-0.19314-0.43111-0.43111-0.43111h-5.173c-0.23797 0-0.43111 0.19313-0.43111 0.43111v1.7244c0 0.23797 0.19314 0.43111 0.43111 0.43111h5.1733c0.23797 0 0.43111-0.19314 0.43111-0.43111v-0.43111h0.43111v1.7244h-4.3111v4.7422c0 0.23797 0.19314 0.43111 0.43111 0.43111h0.86221c0.23797 0 0.43111-0.19314 0.43111-0.43111v-3.879h3.449v-3.4492z" stroke-width=".086221" fill="${window.theme.colors.light_black}"/>`,
-            },
-            kblayout: {
-                width: 24,
-                height: 24,
-                svg: '<path d="M 18.9994,9.99807L 16.9994,9.99807L 16.9994,7.99807L 18.9994,7.99807M 18.9994,12.9981L 16.9994,12.9981L 16.9994,10.9981L 18.9994,10.9981M 15.9994,9.99807L 13.9994,9.99807L 13.9994,7.99807L 15.9994,7.99807M 15.9994,12.9981L 13.9994,12.9981L 13.9994,10.9981L 15.9994,10.9981M 15.9994,16.9981L 7.99941,16.9981L 7.99941,14.9981L 15.9994,14.9981M 6.99941,9.99807L 4.99941,9.99807L 4.99941,7.99807L 6.99941,7.99807M 6.99941,12.9981L 4.99941,12.9981L 4.99941,10.9981L 6.99941,10.9981M 7.99941,10.9981L 9.99941,10.9981L 9.99941,12.9981L 7.99941,12.9981M 7.99941,7.99807L 9.99941,7.99807L 9.99941,9.99807L 7.99941,9.99807M 10.9994,10.9981L 12.9994,10.9981L 12.9994,12.9981L 10.9994,12.9981M 10.9994,7.99807L 12.9994,7.99807L 12.9994,9.99807L 10.9994,9.99807M 19.9994,4.99807L 3.99941,4.99807C 2.89441,4.99807 2.0094,5.89406 2.0094,6.99807L 1.99941,16.9981C 1.99941,18.1021 2.89441,18.9981 3.99941,18.9981L 19.9994,18.9981C 21.1034,18.9981 21.9994,18.1021 21.9994,16.9981L 21.9994,6.99807C 21.9994,5.89406 21.1034,4.99807 19.9994,4.99807 Z"/>',
-            },
-            kblayoutsDir: {
-                width: 24,
-                height: 24,
-                svg: `<path d="m9.9994 3.9981h-6c-1.105 0-1.99 0.896-1.99 2l-0.01 12c0 1.104 0.895 2 2 2h16c1.104 0 2-0.896 2-2v-9.9999c0-1.104-0.896-2-2-2h-8l-1.9996-2z" stroke-width=".2"/><path stroke-linejoin="round" d="m17.48 11.949h-1.14v-1.14h1.14m0 2.8499h-1.14v-1.14h1.14m-1.7099-0.56999h-1.14v-1.14h1.14m0 2.8499h-1.14v-1.14h1.14m0 3.4199h-4.56v-1.14h4.56m-5.13-2.85h-1.1399v-1.14h1.14m0 2.8499h-1.1399v-1.14h1.14m0.56998 0h1.14v1.14h-1.14m0-2.8499h1.14v1.14h-1.14m1.7099 0.56999h1.14v1.14h-1.14m0-2.8499h1.14v1.14h-1.14m5.13-2.8494h-9.1199c-0.62982 0-1.1343 0.51069-1.1343 1.14l-0.0057 5.6998c0 0.62925 0.51013 1.14 1.14 1.14h9.1196c0.62925 0 1.14-0.5107 1.14-1.14v-5.6998c0-0.62926-0.5107-1.14-1.14-1.14z" stroke-width="0.114" fill="${window.theme.colors.light_black}"/>`,
-            },
-            settings: {
-                width: 24,
-                height: 24,
-                svg: '<path d="M 11.9994,15.498C 10.0664,15.498 8.49939,13.931 8.49939,11.998C 8.49939,10.0651 10.0664,8.49805 11.9994,8.49805C 13.9324,8.49805 15.4994,10.0651 15.4994,11.998C 15.4994,13.931 13.9324,15.498 11.9994,15.498 Z M 19.4284,12.9741C 19.4704,12.6531 19.4984,12.329 19.4984,11.998C 19.4984,11.6671 19.4704,11.343 19.4284,11.022L 21.5414,9.36804C 21.7294,9.21606 21.7844,8.94604 21.6594,8.73004L 19.6594,5.26605C 19.5354,5.05005 19.2734,4.96204 19.0474,5.04907L 16.5584,6.05206C 16.0424,5.65607 15.4774,5.32104 14.8684,5.06903L 14.4934,2.41907C 14.4554,2.18103 14.2484,1.99805 13.9994,1.99805L 9.99939,1.99805C 9.74939,1.99805 9.5434,2.18103 9.5054,2.41907L 9.1304,5.06805C 8.52039,5.32104 7.95538,5.65607 7.43939,6.05206L 4.95139,5.04907C 4.7254,4.96204 4.46338,5.05005 4.33939,5.26605L 2.33939,8.73004C 2.21439,8.94604 2.26938,9.21606 2.4574,9.36804L 4.5694,11.022C 4.5274,11.342 4.49939,11.6671 4.49939,11.998C 4.49939,12.329 4.5274,12.6541 4.5694,12.9741L 2.4574,14.6271C 2.26938,14.78 2.21439,15.05 2.33939,15.2661L 4.33939,18.73C 4.46338,18.946 4.7254,19.0341 4.95139,18.947L 7.4404,17.944C 7.95639,18.34 8.52139,18.675 9.1304,18.9271L 9.5054,21.577C 9.5434,21.8151 9.74939,21.998 9.99939,21.998L 13.9994,21.998C 14.2484,21.998 14.4554,21.8151 14.4934,21.577L 14.8684,18.9271C 15.4764,18.6741 16.0414,18.34 16.5574,17.9431L 19.0474,18.947C 19.2734,19.0341 19.5354,18.946 19.6594,18.73L 21.6594,15.2661C 21.7844,15.05 21.7294,14.78 21.5414,14.6271L 19.4284,12.9741 Z"/>',
-            },
-        };
+        this.edexIcons = buildEdexIcons(window.theme);
 
         this.fsBlock = {} as FsBlock;
         this.dirpath = "";
@@ -272,6 +288,7 @@ export class FilesystemState {
         this._pendingReadDir = null;
         this._diskUsageToken = 0;
         this._isDiskView = false;
+        this._syncSpaceBarA11y();
         // The list render() last displayed (this.cwd, or the
         // devices array in disk view) — the delegated click listener
         // below reads path/name from it by index.
@@ -432,6 +449,21 @@ export class FilesystemState {
         }
     };
 
+    // The space bar is a button only in disk view (EXIT
+    // DISPLAY); in normal view it is a usage readout and
+    // must not be a Tab stop or announce as a button.
+    private _syncSpaceBarA11y(): void {
+        if (this._isDiskView) {
+            this.spaceBarEl.setAttribute("role", "button");
+            this.spaceBarEl.tabIndex = 0;
+            this.spaceBarEl.setAttribute("aria-label", "Exit disk view");
+        } else {
+            this.spaceBarEl.removeAttribute("role");
+            this.spaceBarEl.removeAttribute("tabindex");
+            this.spaceBarEl.removeAttribute("aria-label");
+        }
+    }
+
     private _bindListeners(): void {
         if (this._listenersBound) return;
         this._listenersBound = true;
@@ -493,11 +525,14 @@ export class FilesystemState {
         // h2 and _clearFailedState undoes the rest.
         this.filesContainer.style.display = "block";
         this.spaceBarEl.style.display = "none";
-        // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-        this.filesContainer.innerHTML =
+        this._isDiskView = false;
+        this._syncSpaceBarA11y();
+        setStaticHtml(
+            this.filesContainer,
             `<h2 id="fs_disp_error" style="display:block;width:auto;height:auto;overflow:visible;` +
-            `position:relative;top:-1.5vh;left:-0.35vw;cursor:default;animation-name:none;">` +
-            `CANNOT ACCESS CURRENT WORKING DIRECTORY</h2>`;
+                `position:relative;top:-1.5vh;left:-0.35vw;cursor:default;animation-name:none;">` +
+                `CANNOT ACCESS CURRENT WORKING DIRECTORY</h2>`
+        );
     }
 
     // True when the cwd subscription was installed.
@@ -894,6 +929,7 @@ export class FilesystemState {
         this.spaceBarEl.style.display = "";
         this.filesContainer.style.display = "";
         this._isDiskView = !!isDiskView;
+        this._syncSpaceBarA11y();
         // _renderedList updates only once placement completes
         // (below): assigning here let an identical re-render of a
         // superseded, never-painted listing early-return over the
@@ -1297,8 +1333,7 @@ export class FilesystemState {
             if (animateKeys.has(row.key) || el.classList.contains("animationWait")) {
                 el.className = `${row.className} animationWait`;
                 this._pendingReveal = true;
-                // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                el.innerHTML = buildRowInnerHTML(row, this.iconcolor, this._formatBytes);
+                setStaticHtml(el, buildRowInnerHTML(row, this.iconcolor, this._formatBytes));
                 toReveal.push(el);
             }
             if (el.dataset.fsIndex !== String(row.blockIndex)) el.dataset.fsIndex = String(row.blockIndex);
@@ -1365,8 +1400,7 @@ export class FilesystemState {
         // result (or failure) may paint the space bar.
         const token = ++this._diskUsageToken;
         this.fsBlock = null;
-        // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-        this.space_bar.text.innerHTML = "Calculating available space...";
+        setStaticHtml(this.space_bar.text, "Calculating available space...");
         this.space_bar.bar.removeAttribute("value");
 
         window.si
@@ -1381,8 +1415,7 @@ export class FilesystemState {
             })
             .catch(() => {
                 if (token !== this._diskUsageToken) return;
-                // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                this.space_bar.text.innerHTML = "Could not calculate mountpoint usage.";
+                setStaticHtml(this.space_bar.text, "Could not calculate mountpoint usage.");
                 this.space_bar.bar.value = 100;
             });
     }
@@ -1393,8 +1426,7 @@ export class FilesystemState {
         // fsSize fallback [] on a sysinfo failure — is the
         // failure display, not a stuck "Calculating...".
         if (fsBlock === null) {
-            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-            this.space_bar.text.innerHTML = "Could not calculate mountpoint usage.";
+            setStaticHtml(this.space_bar.text, "Could not calculate mountpoint usage.");
             this.space_bar.bar.value = 100;
             return;
         }
@@ -1406,18 +1438,21 @@ export class FilesystemState {
                 : (("..." + splitter + fsBlock.mount.split(splitter).pop()) as string);
 
         if (!isNaN(fsBlock.use)) {
-            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-            this.space_bar.text.innerHTML = `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${Math.round(fsBlock.use)}%</strong>`;
+            setStaticHtml(
+                this.space_bar.text,
+                `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${Math.round(fsBlock.use)}%</strong>`
+            );
             this.space_bar.bar.value = Math.round(fsBlock.use);
         } else if (fsBlock.size > 0 && !isNaN((fsBlock.used / fsBlock.size) * 100)) {
             const usage = Math.round((fsBlock.used / fsBlock.size) * 100);
 
-            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-            this.space_bar.text.innerHTML = `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${usage}%</strong>`;
+            setStaticHtml(
+                this.space_bar.text,
+                `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${usage}%</strong>`
+            );
             this.space_bar.bar.value = usage;
         } else {
-            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-            this.space_bar.text.innerHTML = "Could not calculate mountpoint usage.";
+            setStaticHtml(this.space_bar.text, "Could not calculate mountpoint usage.");
             this.space_bar.bar.value = 100;
         }
     }
@@ -1433,7 +1468,11 @@ export class FilesystemState {
 
         await this._ensureIcons();
 
-        block!.path = (block!.path as string).replace(/\\/g, "/");
+        // Backslash is a valid POSIX filename character;
+        // only Windows paths need separator normalization.
+        if (window.edexAppInfo.platform === "win32") {
+            block!.path = (block!.path as string).replace(/\\/g, "/");
+        }
 
         const filetype = await window.edex.fs.lookupMime(
             (name as string).split(".")[(name as string).split(".").length - 1] as string
@@ -1535,7 +1574,9 @@ export class FilesystemState {
 
         await this._ensureIcons();
 
-        if (block) block.path = (block.path as string).replace(/\\/g, "/");
+        if (block && window.edexAppInfo.platform === "win32") {
+            block.path = (block.path as string).replace(/\\/g, "/");
+        }
         const targetPath = path || (block.path as string);
 
         const mediaType = type || block.type;

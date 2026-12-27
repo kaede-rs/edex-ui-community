@@ -62,15 +62,21 @@ div#fs_disp_container > *:active {
     animation-duration: 0.1s;
 }
 
+/* Shared with modal.css (this sheet loads later, so this
+   definition wins for both): color inverts with the
+   background or theme text/icons vanish at the peak. */
 @keyframes blink {
     0% {
         background-color: rgba(var(--color_r), var(--color_g), var(--color_b), 0);
+        color: rgb(var(--color_r), var(--color_g), var(--color_b));
     }
     50% {
         background-color: rgba(var(--color_r), var(--color_g), var(--color_b), 1);
+        color: var(--color_black);
     }
     100% {
         background-color: rgba(var(--color_r), var(--color_g), var(--color_b), 0);
+        color: rgb(var(--color_r), var(--color_g), var(--color_b));
     }
 }
 
@@ -84,6 +90,9 @@ section#filesystem.hideDotfiles > div#fs_disp_container > *.hidden {
 
 div#fs_disp_container > * > svg {
     width: 5vh;
+    /* Follow the row color so the blink inversion above
+       reaches the icon; identical theme color at rest. */
+    fill: currentColor;
 }
 
 /* Add padding around non-edex icons */

@@ -1,10 +1,15 @@
 div.modal_popup {
     position: absolute;
-    /* min() keeps the usual 38vh floor but never wider than
-       the viewport; max + overflow scroll long content
-       (shortcuts table, editor, error text) inside instead
-       of pushing buttons off-screen. */
-    min-width: min(38vh, 92vw);
+    /* border-box so the 92vw/92vh caps include padding and
+       the modal never overflows the viewport; the min-width
+       floor grows by the 4vh of horizontal padding so the
+       usual rendered width is unchanged. min() keeps that
+       floor but never wider than the viewport; max +
+       overflow scroll long content (shortcuts table, editor,
+       error text) inside instead of pushing buttons
+       off-screen. */
+    box-sizing: border-box;
+    min-width: min(42vh, 92vw);
     max-width: 92vw;
     max-height: 92vh;
     overflow: auto;
@@ -15,8 +20,14 @@ div.modal_popup {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
-    justify-content: center;
+    /* safe: over-tall content starts at the top instead of
+       centering its head out of the scrollable area. */
+    justify-content: safe center;
     cursor: default;
+    /* Body is user-select:none; modal text (error messages,
+       shortcuts) must stay copyable. Title/buttons opt out
+       below so dragging/clicking selects nothing. */
+    user-select: text;
 
     --aug-border-all: 0.2vh;
     --aug-border-bg: rgb(var(--color_r), var(--color_g), var(--color_b));
@@ -54,18 +65,38 @@ div.modal_popup.blink {
     animation-timing-function: linear;
 }
 
+/* Same shape as filesystem.css's blink (that sheet loads
+   later and wins when both are present; this copy covers
+   modals opened before panel CSS lands). Color inverts
+   with the background or the text vanishes at the peak. */
 @keyframes blink {
     0% {
         background: rgba(var(--color_r), var(--color_g), var(--color_b), 0);
+        color: rgb(var(--color_r), var(--color_g), var(--color_b));
+    }
+    50% {
+        background: rgba(var(--color_r), var(--color_g), var(--color_b), 1);
+        color: var(--color_black);
     }
     100% {
-        background: rgba(var(--color_r), var(--color_g), var(--color_b), 1);
+        background: rgba(var(--color_r), var(--color_g), var(--color_b), 0);
+        color: rgb(var(--color_r), var(--color_g), var(--color_b));
     }
+}
+
+/* Buttons/icons carry their own theme color/fill, which the
+   animated parent color would not reach. */
+div.modal_popup.blink button {
+    color: inherit;
+}
+div.modal_popup.blink svg {
+    fill: currentColor;
 }
 
 div.modal_popup > h1 {
     width: 100%;
     cursor: move;
+    user-select: none;
     font-size: 4vh;
     margin: 0vh;
     margin-bottom: 2vh;
@@ -114,6 +145,7 @@ div.modal_popup button {
     border-bottom-right-radius: 0vh;
     padding-bottom: 0.7vh;
     cursor: pointer;
+    user-select: none;
 }
 
 div.modal_popup button:hover {
@@ -127,6 +159,13 @@ div.modal_popup td select:focus-visible {
     background: rgb(var(--color_r), var(--color_g), var(--color_b));
     color: var(--color_light_black);
     outline: none;
+}
+
+/* Icon buttons (DocReader zoom/page) paint their svg with a
+   theme fill attribute; invert it with the button or the
+   icon vanishes into the focus background. */
+div.modal_popup button:focus-visible svg {
+    fill: var(--color_light_black);
 }
 
 div.modal_popup table,

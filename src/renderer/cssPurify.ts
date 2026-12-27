@@ -30,6 +30,13 @@ export function purifyCSS(str: unknown): string {
     const importRule = new RegExp(`@${keyword("import")}(?:[^;]*;|[^;{}]*$)`, "gi");
     const urlFn = new RegExp(`${keyword("url")}\\s*\\([^)]*\\)`, "gi");
     const imageSetFn = new RegExp(`${keyword("image-set")}\\s*\\([^)]*\\)`, "gi");
+    // image()/cross-fade() can wrap a url() the url pass already
+    // emptied; element()/paint() reference live DOM/canvas.
+    // All four are resource-bearing like url()/image-set().
+    const imageFn = new RegExp(`${keyword("image")}\\s*\\([^)]*\\)`, "gi");
+    const crossFadeFn = new RegExp(`${keyword("cross-fade")}\\s*\\([^)]*\\)`, "gi");
+    const elementFn = new RegExp(`${keyword("element")}\\s*\\([^)]*\\)`, "gi");
+    const paintFn = new RegExp(`${keyword("paint")}\\s*\\([^)]*\\)`, "gi");
     const expressionFn = new RegExp(`${keyword("expression")}\\s*\\([^)]*\\)`, "gi");
     const javascriptScheme = new RegExp(`${keyword("javascript")}\\s*:`, "gi");
     let purified = (str as string).replace(/</g, "");
@@ -40,6 +47,10 @@ export function purifyCSS(str: unknown): string {
             .replace(importRule, "")
             .replace(urlFn, "")
             .replace(imageSetFn, "")
+            .replace(imageFn, "")
+            .replace(crossFadeFn, "")
+            .replace(elementFn, "")
+            .replace(paintFn, "")
             .replace(expressionFn, "")
             .replace(javascriptScheme, "");
     } while (purified !== previous);

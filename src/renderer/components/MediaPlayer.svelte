@@ -52,31 +52,21 @@
     }
 
     function setFullscreenData(state: boolean): void {
-        if (!fullscreenBtn) return;
         mediaContainer.setAttribute("data-fullscreen", String(!!state));
+        if (!fullscreenBtn) return;
         fullscreenBtn.setAttribute("data-state", state ? "cancel-fullscreen" : "go-fullscreen");
         fullscreenBtn.innerHTML = iconHtml(state ? "fullscreen-exit" : "fullscreen");
     }
 
+    // UI state changes only in onFullscreenChange below: Esc
+    // exits and rejected requests never pass through here, so
+    // optimistic updates left the mousemove listener, hide
+    // timer and cursor:none behind on a windowed player.
     function handleFullscreen(): void {
         if (document.fullscreenElement) {
             document.exitFullscreen().catch((err: unknown) => console.warn(err));
-            setFullscreenData(false);
-            if (handleFullscreenControlsBound) {
-                mediaContainer.removeEventListener("mousemove", handleFullscreenControlsBound);
-            }
-            fsControlsVisible = true;
-            if (fullscreenTimeout) clearTimeout(fullscreenTimeout);
-            fullscreenVisible();
         } else {
             mediaContainer.requestFullscreen().catch((err: unknown) => console.warn(err));
-            setFullscreenData(true);
-            fsControlsVisible = false;
-            fullscreenHidden();
-            if (!handleFullscreenControlsBound) {
-                handleFullscreenControlsBound = () => handleFullscreenControls();
-            }
-            mediaContainer.addEventListener("mousemove", handleFullscreenControlsBound);
         }
     }
 
@@ -174,7 +164,26 @@
         volumeIcon.innerHTML = iconHtml(vol > 0 ? "volume" : "mute");
     }
 
-    const onFullscreenChange = (): void => setFullscreenData(!!document.fullscreenElement);
+    const onFullscreenChange = (): void => {
+        const active = document.fullscreenElement === mediaContainer;
+        setFullscreenData(active);
+        if (active) {
+            fsControlsVisible = false;
+            fullscreenHidden();
+            if (!handleFullscreenControlsBound) {
+                handleFullscreenControlsBound = () => handleFullscreenControls();
+            }
+            mediaContainer.addEventListener("mousemove", handleFullscreenControlsBound);
+        } else {
+            if (handleFullscreenControlsBound) {
+                mediaContainer.removeEventListener("mousemove", handleFullscreenControlsBound);
+            }
+            if (fullscreenTimeout) clearTimeout(fullscreenTimeout);
+            fullscreenTimeout = null;
+            fsControlsVisible = true;
+            fullscreenVisible();
+        }
+    };
     const onDocMouseUp = (e: MouseEvent): void => {
         if (volumeDrag) {
             volumeDrag = false;

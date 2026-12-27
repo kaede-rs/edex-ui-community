@@ -85,6 +85,11 @@ ul#main_shell_tabs > li {
 ul#main_shell_tabs > li > p {
     margin: 0;
     transform: skewX(-35deg);
+    /* Long process names ellipsize inside their tab instead
+       of overflowing into the neighbours. */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 ul#main_shell_tabs > li:not(:first-child) {
     border-left: 0.18vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);
