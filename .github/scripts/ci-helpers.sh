@@ -90,3 +90,36 @@ find_app_binary() {
         fi
     fi
 }
+
+# Dev-build launcher under $1 (build-output), fallback warnings
+# teed to log $2. Prefer a file named launcher(.exe); fallbacks
+# prefer app-named/eDEX/launcher binaries and never pick the
+# bundled bun(.exe) or a helper (booting those proves nothing).
+# Sets FOUND_CANDIDATE (empty when nothing qualifies).
+find_dev_launcher() {
+    FOUND_CANDIDATE="$(find "$1" -type f \( -name launcher -o -name launcher.exe \) | head -n 1)"
+    if [ -z "$FOUND_CANDIDATE" ]; then
+        FOUND_CANDIDATE="$(first_executable "$1" -type f -path '*.app/Contents/MacOS/*' \( -iname '*edex*' -o -iname 'launcher*' \) ! -iname '*helper*' ! -iname 'bun')"
+        if [ -n "$FOUND_CANDIDATE" ]; then
+            warn_fallback "launcher fallback (.app Contents/MacOS, app-named/eDEX): " "$FOUND_CANDIDATE" "" "$2"
+        fi
+    fi
+    if [ -z "$FOUND_CANDIDATE" ]; then
+        FOUND_CANDIDATE="$(first_executable "$1" -type f -path '*.app/Contents/MacOS/*' ! -iname '*helper*' ! -iname 'bun')"
+        if [ -n "$FOUND_CANDIDATE" ]; then
+            warn_fallback "launcher fallback (first non-helper/non-bun executable in .app Contents/MacOS): " "$FOUND_CANDIDATE" "" "$2"
+        fi
+    fi
+    if [ -z "$FOUND_CANDIDATE" ]; then
+        FOUND_CANDIDATE="$(find "$1" -type f -path '*/bin/*.exe' \( -iname '*edex*.exe' -o -iname '*launcher*.exe' \) ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+        if [ -n "$FOUND_CANDIDATE" ]; then
+            warn_fallback "launcher fallback (bin/ eDEX/launcher exe): " "$FOUND_CANDIDATE" "" "$2"
+        fi
+    fi
+    if [ -z "$FOUND_CANDIDATE" ]; then
+        FOUND_CANDIDATE="$(find "$1" -type f -path '*/bin/*.exe' ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+        if [ -n "$FOUND_CANDIDATE" ]; then
+            warn_fallback "launcher fallback (first non-bun/non-helper exe under bin/): " "$FOUND_CANDIDATE" "" "$2"
+        fi
+    fi
+}

@@ -10,11 +10,10 @@
 # Installer mode (EDEX_SMOKE_INSTALLER=1): the executable is
 # the self-extracting installer. It installs under the
 # profile, auto-launches the app detached, and prints
-# "Installation completed successfully." (Linux verified
-# locally + CI; macOS .app launcher verified in CI 2026-12-20
-# to do the same, then stay alive without connecting — the
-# app expands in place in its .app, no installed copy under
-# the profile; Windows Setup behaviour is inferred). So: wait
+# "Installation completed successfully." On macOS the app
+# expands in place in its .app (no installed copy under the
+# profile) and the launcher stays alive without connecting;
+# Windows Setup behaviour is inferred, not verified. So: wait
 # for exit/completion line (short grace, then kill) or a
 # foreground connection, stop the auto-launched instance,
 # then boot the installed launcher (macOS: the expanded .app
@@ -168,9 +167,8 @@ find_installed_launcher() {
     # macOS: the .app expands in place (see header), so the
     # installed launcher is the installer's own path once
     # the payload markers sit beside it (bundled bun in
-    # Contents/MacOS, version.json in Contents/Resources;
-    # layout verified for the dev bundle, inferred for the
-    # expanded stable bundle). Without markers the expansion
+    # Contents/MacOS, version.json in Contents/Resources).
+    # Without markers the expansion
     # did not happen here; fall through to the profile
     # search and let the diagnostics dump show the real tree.
     if [ "$RUNNER_OS" = "macOS" ] && [ -x "$INSTALLER_LAUNCHER" ]; then
@@ -185,8 +183,7 @@ find_installed_launcher() {
             echo "::warning::macOS .app shows no expansion markers (no bun/version.json beside $INSTALLER_LAUNCHER); searching the profile instead" | tee -a "$LOG" >&2
         fi
     fi
-    # Prefer the launcher under .../stable/app/ (verified on
-    # Linux: stable/app/bin/launcher) over any
+    # Prefer the launcher under .../stable/app/ over any
     # other launcher-named file the extractor may have left
     # in a staging/self-extraction dir.
     found="$(find "$PROFILE_DIR" -type f -path '*/stable/app/*' \( -name launcher -o -name launcher.exe \) 2>/dev/null | head -n 1)"
@@ -223,17 +220,16 @@ if [ "${EDEX_SMOKE_INSTALLER:-}" = "1" ]; then
     phase "installer mode: running $LAUNCHER"
     "$LAUNCHER" >> "$LOG" 2>&1 &
     INSTALLER_PID=$!
-    # Extraction is slow (the bundle is ~190MiB); give the
-    # installer up to ~5 minutes to exit, print its completion
+    # Extraction is slow; give the installer up to ~5 minutes
+    # to exit, print its completion
     # line, or connect as the app. Exit is checked before the
     # connect line: an auto-launched instance can write
     # "Connected to frontend" into this log (inherited stdout)
     # in the same instant the installer exits, and that must
     # take the installed-relaunch path, not the foreground one.
-    # The completion line (Linux/macOS verified, Windows
-    # inferred) starts a ~10s grace for a self-exit; an
-    # extractor still alive after that (macOS, 2026-12-20) is
-    # killed and the installed launcher is judged instead.
+    # The completion line starts a ~10s grace for a self-exit;
+    # an extractor still alive after that is killed and the
+    # installed launcher is judged instead.
     marker_grace=0
     for i in $(seq 1 150); do
         if ! kill -0 "$INSTALLER_PID" 2>/dev/null; then

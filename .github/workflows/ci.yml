@@ -24,17 +24,17 @@ concurrency:
 #   No Node setup: bun lint replaced ESLint, `bun run` runs the
 #   svelte-check bin on Bun itself.
 # - Hutch is installed per job via .github/actions/setup-hutch;
-#   hutch.config.ts pins Electrobun 2.0.8 and `hutch electrobun
-#   sync` fetches the devkit into .hutch/devkit (tsconfig paths
-#   resolve 'electrobun/*' there; sync must follow bun install
-#   because it loads electrobun.config.ts). Hutch itself is pinned
-#   in setup-hutch's input defaults, with the installer scripts'
-#   sha256 verified before they run; bump version + both hashes
-#   together there.
+#   hutch.config.ts pins the Electrobun version (single source)
+#   and `hutch electrobun sync` fetches the devkit into
+#   .hutch/devkit (tsconfig paths resolve 'electrobun/*' there;
+#   sync must follow bun install because it loads
+#   electrobun.config.ts). Hutch itself is pinned in
+#   setup-hutch's input defaults, installer sha256 verified
+#   before they run; bump version + both hashes together there.
 # - Electrobun builds only for the host OS, hence the matrix.
-#   Linux x64 is real-machine verified; the other legs have run
-#   green in CI (2026-12-20) but are unsigned and not verified on
-#   real hardware. Runner labels are pinned; macos-14 is retired.
+#   Only Linux x64 is real-machine verified; the other legs are
+#   unsigned and not verified on real hardware. Runner labels
+#   are pinned so a retired label fails loudly, not silently.
 jobs:
     lint:
         name: Lint, format, typecheck & svelte-check
@@ -75,8 +75,7 @@ jobs:
               with:
                   cache-mode: none
                   install: "false"
-            # Gate on moderate+ advisories (verified clean at
-            # moderate, 2026-12-27). bun audit reads bun.lock
+            # Gate on moderate+ advisories. bun audit reads bun.lock
             # directly; no install step needed, but it errors
             # out if bun.lock is missing (fail-closed).
             - run: bun audit --audit-level=moderate
@@ -300,12 +299,8 @@ jobs:
                       # Judge only the description after `file`'s
                       # "path: " colon (lipo prints bare archs, no
                       # colon): a path component carrying the arch
-                      # token itself (e.g. an x86-64/arm64 directory
-                      # or file name) would otherwise pass a
-                      # wrong-arch binary. (The current prefixes,
-                      # win-x64-/linux-x64-/linux-arm64-, do not
-                      # contain their leg's token; do not rely on
-                      # that staying true.)
+                      # token itself would otherwise pass a
+                      # wrong-arch binary.
                       arch_desc="${arch_report#*:}"
                       case "$arch_desc" in
                           *"${{ matrix.arch }}"*) ;;
@@ -426,8 +421,8 @@ jobs:
     # on every leg (frontend connect + launcher alive + no
     # renderer errors; .github/scripts/launch-smoke.sh). Linux
     # under Xvfb; Windows/macOS runners have a desktop session.
-    # Linux x64 is a PR gate (all legs ran green 2026-12-21 and
-    # the Linux x64 layout is real-machine verified); the other
+    # Linux x64 is a PR gate (its layout is real-machine
+    # verified); the other
     # legs stay continue-on-error until promoted. Promotion, per
     # leg, in the PR that flips its continue-on-error: cite 3
     # consecutive green runs of that leg on main (run URLs +
@@ -489,36 +484,10 @@ jobs:
                   . .github/scripts/ci-helpers.sh
                   : > launch.log
                   find build-output -maxdepth 4 >> launch.log 2>&1 || true
-                  LAUNCHER="$(find build-output -type f \( -name launcher -o -name launcher.exe \) | head -n 1)"
-                  # Fallbacks prefer app-named/eDEX/launcher
-                  # binaries and never pick the bundled bun(.exe)
-                  # or a helper (booting those proves nothing);
-                  # every fallback pick is logged with its real
-                  # name so a green leg shows what actually ran.
-                  if [ -z "$LAUNCHER" ]; then
-                      LAUNCHER="$(first_executable build-output -type f -path '*.app/Contents/MacOS/*' \( -iname '*edex*' -o -iname 'launcher*' \) ! -iname '*helper*' ! -iname 'bun')"
-                      if [ -n "$LAUNCHER" ]; then
-                          warn_fallback "launcher fallback (.app Contents/MacOS, app-named/eDEX): " "$LAUNCHER" "" launch.log
-                      fi
-                  fi
-                  if [ -z "$LAUNCHER" ]; then
-                      LAUNCHER="$(first_executable build-output -type f -path '*.app/Contents/MacOS/*' ! -iname '*helper*' ! -iname 'bun')"
-                      if [ -n "$LAUNCHER" ]; then
-                          warn_fallback "launcher fallback (first non-helper/non-bun executable in .app Contents/MacOS): " "$LAUNCHER" "" launch.log
-                      fi
-                  fi
-                  if [ -z "$LAUNCHER" ]; then
-                      LAUNCHER="$(find build-output -type f -path '*/bin/*.exe' \( -iname '*edex*.exe' -o -iname '*launcher*.exe' \) ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
-                      if [ -n "$LAUNCHER" ]; then
-                          warn_fallback "launcher fallback (bin/ eDEX/launcher exe): " "$LAUNCHER" "" launch.log
-                      fi
-                  fi
-                  if [ -z "$LAUNCHER" ]; then
-                      LAUNCHER="$(find build-output -type f -path '*/bin/*.exe' ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
-                      if [ -n "$LAUNCHER" ]; then
-                          warn_fallback "launcher fallback (first non-bun/non-helper exe under bin/): " "$LAUNCHER" "" launch.log
-                      fi
-                  fi
+                  # Discovery + fallback warnings: ci-helpers.sh
+                  # find_dev_launcher (fixture-tested).
+                  find_dev_launcher build-output launch.log
+                  LAUNCHER="$FOUND_CANDIDATE"
                   if [ -z "$LAUNCHER" ]; then
                       echo "launcher: <not found>" >> launch.log
                       cat launch.log
@@ -539,12 +508,10 @@ jobs:
             - name: Launch stable installer, wait for frontend connection
               id: stable-smoke
               if: ${{ !cancelled() }}
-              # Explicit cap: extraction + installer wait
-              # (~300s) + relaunch verdict (~150s) fit well
-              # inside it; a cancel far below the cap is
-              # external (2026-12-20 Linux x64: cancelled ~56s
-              # into the step, ~2s after the frontend
-              # connected, job timeout 45m nowhere near).
+              # Explicit cap: extraction + installer wait +
+              # relaunch verdict fit well inside it; a cancel
+              # far below the cap is external, and the script's
+              # phase lines show where it died.
               timeout-minutes: 15
               shell: bash
               run: |

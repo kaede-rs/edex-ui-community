@@ -5,10 +5,10 @@
 // UMD libs (fit/howler/smoothie) copied unprocessed, lazily loaded as window globals —
 // bundling would front-load parse cost and break the globals contract. ESM libs (xterm core/
 // webgl/ligatures/pdfjs) dynamic-imported by path, upstream-minified builds unprocessed;
-// pdfjs cmaps/standard_fonts ship whole (~2.5MB): per-document choice is unknowable at build
-// time and pruning silently breaks CJK/legacy PDFs. augmented-ui CSS copied, link order kept.
-// encom-globe: Bun.build iife+minify, NO external (1.66MB -> ~500KB); external:["*"] caused the
-// v3.0.2 __require error by shimming its internal require. Everything else bundled from entry.
+// pdfjs cmaps/standard_fonts ship whole: per-document choice is unknowable at build time and
+// pruning silently breaks CJK/legacy PDFs. augmented-ui CSS copied, link order kept.
+// encom-globe: Bun.build iife+minify, NO external; external:["*"] shims its internal require
+// to an undefined __require. Everything else bundled from entry.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -27,8 +27,8 @@ export const LIB_COPIES: Array<[string, string]> = [
     ["@xterm/addon-fit/lib/addon-fit.js", "node_modules/@xterm/addon-fit/lib/addon-fit.js"],
     ["@xterm/addon-webgl/lib/addon-webgl.mjs", "node_modules/@xterm/addon-webgl/lib/addon-webgl.mjs"],
     ["@xterm/addon-ligatures/lib/addon-ligatures.mjs", "node_modules/@xterm/addon-ligatures/lib/addon-ligatures.mjs"],
-    // Upstream min build (107970 -> 36173 bytes), dest name kept
-    // so the renderer's loadScriptOnce path is unchanged.
+    // Upstream min build; dest name kept so the renderer's
+    // loadScriptOnce path is unchanged.
     ["howler/dist/howler.min.js", "node_modules/howler/dist/howler.js"],
     ["smoothie/smoothie.js", "node_modules/smoothie/smoothie.js"],
     ["augmented-ui/augmented-ui.min.css", "node_modules/augmented-ui/augmented-ui.min.css"],
@@ -41,8 +41,8 @@ export const LIB_COPIES: Array<[string, string]> = [
     ["pdfjs-dist/iccs", "node_modules/pdfjs-dist/iccs"],
 ];
 
-// LIB_COPIES sources minified via Bun.Transpiler (smoothie 47968 -> ~14.3KB, no upstream min;
-// ligatures 203978 -> 195066, mostly license comments). Transform only: Bun.build iife breaks
+// LIB_COPIES sources minified via Bun.Transpiler (smoothie has no upstream min build;
+// ligatures is mostly license comments). Transform only: Bun.build iife breaks
 // smoothie's UMD wrapper; transpiler keeps globals + ligatures ESM export (smoke-tested).
 const MINIFY_TRANSFORM = new Set(["smoothie/smoothie.js", "@xterm/addon-ligatures/lib/addon-ligatures.mjs"]);
 
@@ -105,8 +105,8 @@ export async function buildEncomGlobe(outdir: string): Promise<Bun.BuildOutput> 
     });
 }
 
-// grid.json (1.82MB) and file-icons.json (3.24MB) are pretty-printed but only parsed at runtime:
-// ship minified (0.96MB/3.17MB). Parse+stringify preserves values exactly (deep-equal pinned).
+// grid.json and file-icons.json are pretty-printed but only parsed at runtime: ship
+// minified. Parse+stringify preserves values exactly (deep-equal pinned).
 export function minifyJson(source: string): string {
     return JSON.stringify(JSON.parse(source) as unknown);
 }
@@ -208,7 +208,7 @@ function linkTree(from: string, to: string): void {
 // renamed into the cache whole, so a cache entry is never
 // half-written (a concurrent build that loses the rename race
 // links the winner's identical entry).
-async function stageCached(key: string, dest: string, populate: (tmp: string) => Promise<void>): Promise<void> {
+async function ensureCacheEntry(key: string, populate: (tmp: string) => Promise<void>): Promise<string> {
     const entry = path.join(cacheDir, key);
     if (!fs.existsSync(entry)) {
         fs.mkdirSync(cacheDir, { recursive: true });
@@ -224,23 +224,104 @@ async function stageCached(key: string, dest: string, populate: (tmp: string) =>
             if (!fs.existsSync(entry)) throw err;
         }
     }
-    linkTree(entry, dest);
+    return entry;
 }
 
-async function copyTree(from: string, to: string): Promise<void> {
-    const stat = fs.statSync(from);
-    if (stat.isDirectory()) {
-        for (const entry of fs.readdirSync(from, { recursive: true, withFileTypes: true })) {
-            if (entry.isFile()) {
-                stagedBytes += fs.statSync(path.join(entry.parentPath, entry.name)).size;
-                stagedFiles++;
-            }
-        }
-    } else {
-        stagedBytes += stat.size;
-        stagedFiles++;
+async function stageCached(key: string, dest: string, populate: (tmp: string) => Promise<void>): Promise<void> {
+    linkTree(await ensureCacheEntry(key, populate), dest);
+}
+
+// Bundle cache: Bun.build is the warm-build cost, so skip it when
+// nothing it reads has changed. The manifest (in cacheDir) records
+// the previous build's exact input set from Bun's metafile with a
+// content hash per input; a hit requires every input byte-identical
+// plus a fingerprint over everything the metafile cannot see: this
+// file (build config), the svelte plugin, package.json/bun.lock
+// (dependency + compiler versions), bunfig/tsconfig, the dev flag,
+// the Bun version, cwd (metafile paths and embedded paths are
+// cwd-shaped), and the file-name listing of src/ + the devkit API
+// (an added file can change resolution without touching an input).
+// Outputs stage through the same content-keyed cache as copies, so
+// a hit is byte-identical to the build that populated it.
+interface BundleManifest {
+    fingerprint: string;
+    key: string;
+    inputs: Record<string, string>;
+    outputs: string[];
+}
+
+function hashFile(file: string): string {
+    return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+}
+
+function hashNames(hasher: ReturnType<typeof createHash>, dir: string, rel: string): void {
+    if (!fs.existsSync(dir)) {
+        hasher.update(`${rel}/<missing>`);
+        return;
     }
-    await fs.promises.cp(from, to, { recursive: true });
+    for (const name of fs.readdirSync(dir).sort()) {
+        const child = path.join(dir, name);
+        // lstat: broken symlinks (src/node_modules/.bin) must not throw.
+        if (fs.lstatSync(child).isDirectory()) hashNames(hasher, child, `${rel}/${name}`);
+        else hasher.update(`${rel}/${name}\n`);
+    }
+}
+
+function bundleFingerprint(): string {
+    const hasher = createHash("sha256");
+    hasher.update(CACHE_VERSION);
+    hasher.update(dev ? "dev" : "prod");
+    hasher.update(Bun.version);
+    hasher.update(process.cwd());
+    for (const rel of [
+        "tools/build-view.ts",
+        "tools/svelte-plugin.ts",
+        "package.json",
+        "bun.lock",
+        "bunfig.toml",
+        "tsconfig.json",
+    ]) {
+        const file = path.join(root, rel);
+        hasher.update(rel);
+        if (fs.existsSync(file)) hasher.update(fs.readFileSync(file));
+    }
+    hashNames(hasher, srcDir, "src");
+    hashNames(hasher, path.join(root, ".hutch", "devkit", "api"), "devkit-api");
+    return hasher.digest("hex");
+}
+
+// Per-mode manifest: dev and prod builds alternate (start vs
+// build:stable) and must not evict each other's cache.
+function bundleManifestPath(): string {
+    return path.join(cacheDir, dev ? "bundle-manifest-dev.json" : "bundle-manifest.json");
+}
+
+function readBundleManifest(): BundleManifest | null {
+    try {
+        const parsed = JSON.parse(fs.readFileSync(bundleManifestPath(), "utf8")) as unknown;
+        if (!parsed || typeof parsed !== "object") return null;
+        const manifest = parsed as Partial<BundleManifest>;
+        if (
+            typeof manifest.fingerprint !== "string" ||
+            typeof manifest.key !== "string" ||
+            !manifest.inputs ||
+            typeof manifest.inputs !== "object" ||
+            !Array.isArray(manifest.outputs)
+        ) {
+            return null;
+        }
+        return manifest as BundleManifest;
+    } catch {
+        return null;
+    }
+}
+
+function bundleInputsUnchanged(manifest: BundleManifest): boolean {
+    for (const [rel, hash] of Object.entries(manifest.inputs)) {
+        const file = path.join(root, rel);
+        if (!fs.existsSync(file) || hashFile(file) !== hash) return false;
+    }
+    return true;
 }
 
 async function main(): Promise<void> {
@@ -255,10 +336,10 @@ async function main(): Promise<void> {
 
     // Bundle, globe and copies write disjoint paths under outdir,
     // so run them concurrently.
-    const bundle = async (): Promise<void> => {
+    const buildBundleTo = async (dir: string): Promise<Bun.BuildOutput> => {
         const result = await Bun.build({
             entrypoints: [entry],
-            outdir,
+            outdir: dir,
             target: "browser",
             format: "esm",
             splitting: true,
@@ -269,6 +350,7 @@ async function main(): Promise<void> {
             // path from the bundle root: pdfjs, xterm core,
             // addon-webgl, addon-ligatures.
             external: ["./node_modules/*"],
+            metafile: true,
             plugins: [
                 sveltePlugin({ dev }),
                 {
@@ -288,10 +370,64 @@ async function main(): Promise<void> {
             for (const log of result.logs) console.error(log);
             throw new Error("Bun.build failed: view");
         }
+        return result;
+    };
+
+    const logBundleOutputs = (names: string[]): void => {
+        for (const name of names) {
+            console.log(`bundle: ${name} ${(fs.statSync(path.join(outdir, name)).size / 1024).toFixed(1)} KiB`);
+        }
+    };
+
+    const bundle = async (): Promise<void> => {
+        const fingerprint = bundleFingerprint();
+        const manifest = readBundleManifest();
+        if (
+            manifest &&
+            manifest.fingerprint === fingerprint &&
+            fs.existsSync(path.join(cacheDir, manifest.key)) &&
+            bundleInputsUnchanged(manifest)
+        ) {
+            await stageCached(manifest.key, outdir, async (tmp) => {
+                // Entry vanished between the check and staging:
+                // rebuild into the cache slot instead of failing.
+                fs.mkdirSync(tmp, { recursive: true });
+                await buildBundleTo(tmp);
+            });
+            logBundleOutputs(manifest.outputs);
+            console.log("bundle: cached (inputs unchanged)");
+            return;
+        }
+        const result = await buildBundleTo(outdir);
         for (const out of result.outputs) {
             stagedBytes += out.size;
             stagedFiles++;
-            console.log(`bundle: ${path.basename(out.path)} ${(out.size / 1024).toFixed(1)} KiB`);
+        }
+        const outputNames = result.outputs.map((out) => path.basename(out.path)).sort();
+        logBundleOutputs(outputNames);
+        // Populate the cache for the next run. Input hashes are
+        // taken after the build; a file changed mid-build then
+        // mismatches on the next run and rebuilds (never serves
+        // the stale output under the new hash).
+        if (result.metafile) {
+            const inputs: Record<string, string> = {};
+            for (const input of Object.keys(result.metafile.inputs)) {
+                const abs = path.resolve(process.cwd(), input);
+                if (fs.existsSync(abs)) inputs[path.relative(root, abs)] = hashFile(abs);
+            }
+            const keyHasher = createHash("sha256");
+            keyHasher.update(fingerprint);
+            for (const rel of Object.keys(inputs).sort()) keyHasher.update(`${rel}:${inputs[rel]}\n`);
+            const key = keyHasher.digest("hex");
+            await ensureCacheEntry(key, async (tmp) => {
+                fs.mkdirSync(tmp, { recursive: true });
+                for (const name of outputNames) fs.copyFileSync(path.join(outdir, name), path.join(tmp, name));
+            });
+            const next: BundleManifest = { fingerprint, key, inputs, outputs: outputNames };
+            fs.mkdirSync(cacheDir, { recursive: true });
+            const manifestTmp = path.join(cacheDir, `.bundle-manifest-${process.pid}.tmp`);
+            fs.writeFileSync(manifestTmp, JSON.stringify(next));
+            fs.renameSync(manifestTmp, bundleManifestPath());
         }
     };
 
@@ -322,10 +458,15 @@ async function main(): Promise<void> {
 
     const copies = async (): Promise<void> => {
         // Assets byte-identical: CSS must not go through Bun's pipeline (lightningcss re-serializes).
-        // Subset only: other src/assets is main-read and ships in electrobun's main copy; duplicating
-        // cost ~6MB. Renderer path loads: css/*, audio/*, vendor/encom-globe.js, misc/grid.json.
+        // Subset only: other src/assets is main-read and ships in electrobun's main copy.
+        // Renderer path loads: css/*, audio/*, vendor/encom-globe.js, misc/grid.json.
         await Promise.all(
-            ["css", "audio"].map((rel) => copyTree(path.join(srcDir, "assets", rel), path.join(outdir, "assets", rel)))
+            ["css", "audio"].map((rel) => {
+                const from = path.join(srcDir, "assets", rel);
+                return stageCached(cacheKey("copy", from, rel), path.join(outdir, "assets", rel), async (tmp) => {
+                    await fs.promises.cp(from, tmp, { recursive: true });
+                });
+            })
         );
         const gridMinified = minifyJson(fs.readFileSync(path.join(srcDir, "assets", "misc", "grid.json"), "utf8"));
         const gridDest = path.join(outdir, "assets", "misc", "grid.json");
@@ -335,7 +476,7 @@ async function main(): Promise<void> {
         stagedFiles++;
 
         // file-icons.json ships in the main copy, not the view: stage minified beside view staging
-        // for electrobun's mainAssetCopyMap. Outside outdir — inside duplicates 3.17MB.
+        // for electrobun's mainAssetCopyMap. Outside outdir — inside would duplicate it.
         const iconsMinified = minifyJson(
             fs.readFileSync(path.join(srcDir, "assets", "icons", "file-icons.json"), "utf8")
         );

@@ -48,3 +48,30 @@ main-side capability checks on bridge operations, with
 confirmation dialogs for the persistence-affecting and
 otherwise sensitive ones. No `--no-sandbox` Chromium flag is passed, so
 CEF's own process sandbox remains at its default.
+
+## Residual renderer risks (accepted, not bugs)
+
+The renderer is shell-equivalent by design: it drives a real
+terminal, so code executing in the renderer can already run shell
+commands as the user. The bridge checks above limit accidental or
+drive-by damage (confirmation dialogs, capability roots, payload
+caps); they do not make a compromised renderer safe, and reports
+that only re-derive "renderer code can run commands / read files
+the user can read" are describing the product, not a vulnerability.
+
+Within that model, two behaviours are deliberate and unconfirmed:
+
+- **Clipboard read/write** (`clipboard.readText` / `writeText`)
+  has no confirmation dialog and no user-gesture proof: main
+  cannot tie an RPC call to the paste shortcut. Any renderer
+  code can read the system clipboard (capped at 1 MiB) and
+  replace its contents. This is kept for terminal copy/paste and
+  recorded here as accepted renderer-compromise impact.
+- **Update check**: on every startup the app asks GitHub's API
+  (`api.github.com/repos/kaede-rs/edex-ui-community/releases/latest`)
+  whether a newer release exists. It sends no user data beyond
+  the request itself (source IP, a fixed User-Agent), and only
+  shows a notice — nothing is downloaded or installed. It is
+  on by default; set `"updateCheck": false` in `settings.json`
+  to opt out. (Turning it back on from settings asks for
+  confirmation, like the other network-lookup settings.)
