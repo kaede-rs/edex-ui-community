@@ -4,8 +4,12 @@
 # pins this platform's binary hash, the hash must match.
 # setup-bun downloads a release zip over the network; the pin
 # is what makes a swapped/corrupted download fail instead of
-# running. Unpinned platforms warn and print the actual hash
-# (pin it from the release SHASUMS256.txt, see that file).
+# running. A CI matrix platform (linux-x64/linux-arm64/
+# windows-x64/darwin-arm64, .github/ci-matrix.json) with no pin
+# fails closed: those legs must never run an unverified bun
+# just because a pin line was dropped. Other platforms warn
+# and print the actual hash (pin it from the release
+# SHASUMS256.txt, see that file).
 # Env: RUNNER_OS, RUNNER_ARCH (Actions-provided). BUN_BIN
 # overrides which bun is verified (default: bun on PATH, what
 # setup-bun installed; tests pass the runner's own bun so a
@@ -35,6 +39,12 @@ actual_hash="$(sha256_of "$bun_path")"
 
 pinned_hash="$(awk -v platform="$platform" '$1 == platform {print $2}' .github/bun-binary-sha256.txt)"
 if [ -z "$pinned_hash" ]; then
+    case "$platform" in
+        linux-x64 | linux-arm64 | windows-x64 | darwin-arm64)
+            echo "::error::no pinned bun binary sha256 for matrix platform $platform in .github/bun-binary-sha256.txt; actual bun $actual_version hash is $actual_hash (verify against the oven-sh/bun release SHASUMS256.txt, then pin it)"
+            exit 1
+            ;;
+    esac
     echo "::warning::no pinned bun binary sha256 for $platform in .github/bun-binary-sha256.txt; actual bun $actual_version hash is $actual_hash (verify against the oven-sh/bun release SHASUMS256.txt before pinning)"
     exit 0
 fi

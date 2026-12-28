@@ -4,6 +4,7 @@ import { test, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import {
     createComponentHarness,
+    fakeXtermTerminalClass,
     modalTerminalWindowSetup,
     stubWebSocket,
     restoreWebSocketStub,
@@ -40,45 +41,7 @@ before(
 function stubTerminalGlobals() {
     const w = dom.window;
     const scrolls = [];
-    w.Terminal = class {
-        constructor() {
-            this.cols = 80;
-            this.rows = 24;
-            this.options = {};
-        }
-        loadAddon() {}
-        open(element) {
-            const textarea = document.createElement("textarea");
-            textarea.className = "xterm-helper-textarea";
-            element.appendChild(textarea);
-        }
-        focus() {}
-        attachCustomKeyEventHandler() {}
-        resize(cols, rows) {
-            this.cols = cols;
-            this.rows = rows;
-        }
-        writeln() {}
-        write(data, callback) {
-            if (callback) callback();
-        }
-        onData() {
-            return { dispose() {} };
-        }
-        onBinary() {
-            return { dispose() {} };
-        }
-        scrollLines(amount) {
-            scrolls.push(amount);
-        }
-        hasSelection() {
-            return false;
-        }
-        getSelection() {
-            return "";
-        }
-        clearSelection() {}
-    };
+    w.Terminal = fakeXtermTerminalClass({ onScrollLines: (amount) => scrolls.push(amount) });
     w.FitAddon = {
         FitAddon: class {
             proposeDimensions() {

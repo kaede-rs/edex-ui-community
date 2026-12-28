@@ -1,0 +1,46 @@
+[
+    {
+        "os": "ubuntu-24.04",
+        "label": "Linux x64",
+        "slug": "linux-x64",
+        "unit-tests": false,
+        "artifact": "Linux-installer",
+        "installer-glob": "*-Setup.tar.gz",
+        "prefix": "linux-x64-",
+        "update": "stable-linux-x64-update.json",
+        "arch": "x86-64"
+    },
+    {
+        "os": "ubuntu-24.04-arm",
+        "label": "Linux arm64",
+        "slug": "linux-arm64",
+        "unit-tests": true,
+        "artifact": "Linux-arm64-installer",
+        "installer-glob": "*-Setup.tar.gz",
+        "prefix": "linux-arm64-",
+        "update": "stable-linux-arm64-update.json",
+        "arch": "aarch64"
+    },
+    {
+        "os": "windows-2025",
+        "label": "Windows x64",
+        "slug": "windows-x64",
+        "unit-tests": true,
+        "artifact": "Windows-x64-installer",
+        "installer-glob": "*-Setup.zip",
+        "prefix": "win-x64-",
+        "update": "stable-win-x64-update.json",
+        "arch": "x86-64"
+    },
+    {
+        "os": "macos-26",
+        "label": "macOS arm64",
+        "slug": "macos-arm64",
+        "unit-tests": true,
+        "artifact": "macOS-arm64-installer",
+        "installer-glob": "*.dmg",
+        "prefix": "macos-arm64-",
+        "update": "stable-macos-arm64-update.json",
+        "arch": "arm64"
+    }
+]

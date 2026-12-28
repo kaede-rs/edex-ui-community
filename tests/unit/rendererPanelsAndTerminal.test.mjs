@@ -1,10 +1,11 @@
-// Round 6 renderer fixes: re-entry guards, disabled/loading/empty
+// Renderer panels/terminal: re-entry guards, disabled/loading/empty
 // states, grid navigation, editor save state, connect timeout.
 import { test, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
     createComponentHarness,
+    fakeXtermTerminalClass,
     stubEscapeHtml,
     closeAllModals as closeModals,
     stubWebSocket,
@@ -21,7 +22,7 @@ let unmountInto;
 afterEach(restoreWebSocketStub);
 
 const harness = createComponentHarness({
-    name: "round6-renderer",
+    name: "renderer-panels-terminal",
     stubLazyScripts: true,
     entry: ({ component }) => [
         'export { mount, unmount, flushSync } from "svelte";',
@@ -455,40 +456,7 @@ test("Modal onclose exception does not propagate out of close", async () => {
 
 test("TerminalClient connect attempt times out when getConnection never answers", { timeout: 15000 }, async () => {
     const w = dom.window;
-    w.Terminal = class {
-        constructor() {
-            this.cols = 80;
-            this.rows = 24;
-            this.options = {};
-            this.modes = {};
-        }
-        loadAddon() {}
-        open(element) {
-            const textarea = document.createElement("textarea");
-            textarea.className = "xterm-helper-textarea";
-            element.appendChild(textarea);
-        }
-        focus() {}
-        attachCustomKeyEventHandler() {}
-        resize(cols, rows) {
-            this.cols = cols;
-            this.rows = rows;
-        }
-        writeln() {}
-        write(data, callback) {
-            if (callback) callback();
-        }
-        onData() {
-            return { dispose() {} };
-        }
-        onBinary() {
-            return { dispose() {} };
-        }
-        getSelection() {
-            return "";
-        }
-        clearSelection() {}
-    };
+    w.Terminal = fakeXtermTerminalClass();
     w.FitAddon = {
         FitAddon: class {
             proposeDimensions() {

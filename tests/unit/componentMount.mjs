@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { Window } from "happy-dom";
 import { sveltePlugin } from "../../tools/svelte-plugin.ts";
@@ -146,23 +147,84 @@ export function createComponentHarness({ name, entry, setup, afterSetup, stubLaz
         const entryPath = path.join(outdir, "entry.js");
         const component = (file) => JSON.stringify(path.join(root, "src/renderer/components", file));
         const src = (rel) => JSON.stringify(path.join(root, rel));
-        fs.writeFileSync(entryPath, entry({ component, src }).join("\n"));
+        const entryText = entry({ component, src }).join("\n");
+        fs.writeFileSync(entryPath, entryText);
         // Bundle into a subdir: Bun >= 1.5 refuses to overwrite
         // the entry file itself (entry.js in, entry.js out).
         const bundleDir = path.join(outdir, "dist");
-        const result = await Bun.build({
-            entrypoints: [entryPath],
-            outdir: bundleDir,
-            target: "browser",
-            format: "esm",
-            // Same external as tools/build-view.ts: renderer
-            // dynamic-imports vendor ESM by bundle-relative path
-            // (xterm core/addons); without this, importing
-            // initUI/boot into a test bundle fails to resolve.
-            external: ["./node_modules/*"],
-            plugins: [sveltePlugin()],
-        });
-        assert.equal(result.success, true, result.logs.map(String).join("\n"));
+        // Disk cache under build/ (gitignored): Bun.build of the
+        // Svelte components is the slow step every test file paid
+        // again. Key = entry text + Bun version + the svelte
+        // plugin + svelte's package.json; a hit additionally
+        // re-hashes every input the recorded build read (from
+        // its metafile), so editing any component/source misses.
+        // The cached bundle is copied into this harness's unique
+        // outdir before import: importing one shared path would
+        // share module state between test files. Set
+        // EDEX_NO_COMPONENT_CACHE=1 to bypass (debugging).
+        const sha256 = (data) => createHash("sha256").update(data).digest("hex");
+        const cacheKey = sha256(
+            [
+                entryText,
+                Bun.version,
+                fs.readFileSync(path.join(root, "tools", "svelte-plugin.ts")),
+                fs.readFileSync(path.join(root, "node_modules", "svelte", "package.json")),
+            ].join("\0")
+        ).slice(0, 16);
+        const cacheDir = path.join(root, "build", "component-test-cache", `${name}-${cacheKey}`);
+        const cacheUsable = () => {
+            if (process.env.EDEX_NO_COMPONENT_CACHE) return false;
+            try {
+                const manifest = JSON.parse(fs.readFileSync(path.join(cacheDir, "manifest.json"), "utf8"));
+                if (!fs.existsSync(path.join(cacheDir, "dist", "entry.js"))) return false;
+                return Object.entries(manifest.inputs).every(
+                    ([file, hash]) => fs.existsSync(file) && sha256(fs.readFileSync(file)) === hash
+                );
+            } catch {
+                return false;
+            }
+        };
+        if (cacheUsable()) {
+            fs.cpSync(path.join(cacheDir, "dist"), bundleDir, { recursive: true });
+        } else {
+            const result = await Bun.build({
+                entrypoints: [entryPath],
+                outdir: bundleDir,
+                target: "browser",
+                format: "esm",
+                // Same external as tools/build-view.ts: renderer
+                // dynamic-imports vendor ESM by bundle-relative path
+                // (xterm core/addons); without this, importing
+                // initUI/boot into a test bundle fails to resolve.
+                external: ["./node_modules/*"],
+                plugins: [sveltePlugin()],
+                metafile: true,
+            });
+            assert.equal(result.success, true, result.logs.map(String).join("\n"));
+            if (!process.env.EDEX_NO_COMPONENT_CACHE) {
+                try {
+                    const inputs = {};
+                    for (const input of Object.keys(result.metafile?.inputs ?? {})) {
+                        const file = path.resolve(input);
+                        if (file !== entryPath && fs.existsSync(file)) inputs[file] = sha256(fs.readFileSync(file));
+                    }
+                    const staging = `${cacheDir}.tmp-${process.pid}`;
+                    fs.rmSync(staging, { recursive: true, force: true });
+                    fs.mkdirSync(staging, { recursive: true });
+                    fs.cpSync(bundleDir, path.join(staging, "dist"), { recursive: true });
+                    fs.writeFileSync(path.join(staging, "manifest.json"), JSON.stringify({ inputs }));
+                    fs.mkdirSync(path.dirname(cacheDir), { recursive: true });
+                    // Replace any stale/corrupt entry (a usable
+                    // one would have hit above, so this also
+                    // self-heals a bad manifest).
+                    fs.rmSync(cacheDir, { recursive: true, force: true });
+                    fs.renameSync(staging, cacheDir);
+                } catch {
+                    // Cache is an optimisation only; a failed write
+                    // must not fail the test that just built fine.
+                }
+            }
+        }
         const bundle = await import(path.join(bundleDir, "entry.js"));
         afterSetup?.(w, bundle);
 
@@ -180,6 +242,53 @@ export function createComponentHarness({ name, entry, setup, afterSetup, stubLaz
     }
 
     return { ensure, cleanup };
+}
+
+// Fake xterm Terminal class (window.Terminal stub): the surface
+// TerminalClient touches, shared by the files that each carried
+// a copy. onScrollLines observes scrollLines amounts (teardown
+// assertions); modes.bracketedPasteMode starts false.
+export function fakeXtermTerminalClass({ onScrollLines } = {}) {
+    return class {
+        constructor() {
+            this.cols = 80;
+            this.rows = 24;
+            this.options = {};
+            this.modes = { bracketedPasteMode: false };
+        }
+        loadAddon() {}
+        open(element) {
+            const textarea = document.createElement("textarea");
+            textarea.className = "xterm-helper-textarea";
+            element.appendChild(textarea);
+        }
+        focus() {}
+        attachCustomKeyEventHandler() {}
+        resize(cols, rows) {
+            this.cols = cols;
+            this.rows = rows;
+        }
+        writeln() {}
+        write(data, callback) {
+            if (callback) callback();
+        }
+        onData() {
+            return { dispose() {} };
+        }
+        onBinary() {
+            return { dispose() {} };
+        }
+        scrollLines(amount) {
+            onScrollLines?.(amount);
+        }
+        hasSelection() {
+            return false;
+        }
+        getSelection() {
+            return "";
+        }
+        clearSelection() {}
+    };
 }
 
 // Close every open modal and wait until the registry empties

@@ -67,6 +67,8 @@ test("lint runner: a failing step fails the run, other steps still report whole"
 });
 
 test("SECURITY.md documents theme/keyboard trust and SHA256SUMS verification", () => {
+    // Source-string assert kept on purpose: the document itself is
+    // the contract users follow; there is no behaviour to execute.
     const security = fs.readFileSync(path.join(root, "SECURITY.md"), "utf8");
     assert.match(security, /injectCSS/);
     assert.match(security, /only\s+install ones you trust/);
@@ -77,6 +79,8 @@ test("SECURITY.md documents theme/keyboard trust and SHA256SUMS verification", (
 });
 
 test("CONTRIBUTING.md documents the pin policy in one place", () => {
+    // Source-string assert kept on purpose: as above, the document
+    // is the contract.
     const contributing = fs.readFileSync(path.join(root, "CONTRIBUTING.md"), "utf8");
     assert.match(contributing, /## Dependency and toolchain pins/);
     assert.match(contributing, /mime-types.*pretty-bytes|parity oracles/s);

@@ -87,7 +87,11 @@ detects corruption (a truncated or damaged download): it is not
 a signature and does not prove who built the artifact, since
 anyone who could replace the artifact could replace the sums
 with it. Check downloads against it for integrity, not for
-authenticity.
+authenticity. Release assets are the CI build job's uploaded
+files themselves (installer + `stable-*` + `SHA256SUMS`),
+published as-is, not rebuilt for the release — so the
+attestation check in [SECURITY.md](SECURITY.md) applies to a
+release download exactly as to the CI artifact it came from.
 
 Platform status, honestly: **Linux x64 is the CI-verified and
 real-machine-tested build.** CI also builds **Windows x64**
@@ -107,7 +111,13 @@ bundles the CEF/Chromium runtime, so installers are large
   GTK 3, WebKitGTK 4.1, Ayatana AppIndicator and librsvg libraries
   must be installed (Electrobun links them even though the UI
   itself renders with the bundled CEF); this applies to arm64
-  exactly as to x64.
+  exactly as to x64. Minimum supported baseline is
+  Ubuntu 24.04-equivalent (glibc 2.39, the CI build image):
+  distributions with an older glibc (e.g. Ubuntu 22.04,
+  Debian 12) are not supported or tested, and the bundled
+  binaries may refuse to start there with a `GLIBC_x.y not
+found` loader error. musl-based distributions are likewise
+  unsupported.
 - **Windows x64** — a zip
   (`win-x64-eDEX-UICommunity-Setup.zip`): extract it and run the
   Setup executable inside. The build is

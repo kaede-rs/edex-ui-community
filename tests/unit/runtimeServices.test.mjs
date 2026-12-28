@@ -134,7 +134,7 @@ test("terminal spawn failure reports onclosed instead of throwing", async () => 
     // Every attempt fails (configured shell missing, cwd and
     // fallback home both dead): only then is it a terminal exit.
     // A merely-bad configured shell falls back to stock instead
-    // (round6MainBridge).
+    // (mainBridgeEnvAndSpawn).
     const server = new TerminalServer({
         shell: "/nonexistent/edex-shell",
         params: [],

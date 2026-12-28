@@ -8,7 +8,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { CSP, copyTree, indexHtml, pruneViewCache } from "../../tools/build-view.ts";
 import { bundleSteps, runBundleSteps } from "../../tools/build-bundles.ts";
 import { runLintSteps } from "../../tools/lint.ts";
-import { assertIconDimensions } from "../../tools/file-icons-generator.js";
+import { assertIconDimensions, collectFileIcons } from "../../tools/file-icons-generator.js";
+import { writeIconset } from "../../tools/generate-iconset.js";
 
 const root = path.join(import.meta.dirname, "..", "..");
 const posixOnly = {
@@ -244,15 +245,55 @@ test("file-icons dimension guard rejects NaN, accepts real dimensions", () => {
     assert.throws(() => assertIconDimensions("bad.svg", Number.NaN, 24), /unparseable dimensions/);
     assert.throws(() => assertIconDimensions("bad.svg", 24, 0), /unparseable dimensions/);
     assertIconDimensions("ok.svg", 24, "24");
-    const generator = fs.readFileSync(path.join(root, "tools", "file-icons-generator.js"), "utf8");
-    assert.equal(generator.match(/\.sort\(\)\n\s*\.forEach/g)?.length, 5);
-    assert.equal(generator.match(/if \(!icon\.endsWith\("\.svg"\)\) return;/g)?.length, 5);
 });
 
-test("generate-iconset writes atomically and cleans stale files", () => {
-    const source = fs.readFileSync(path.join(root, "tools", "generate-iconset.js"), "utf8");
-    assert.match(source, /renameSync\(tmp, dest\)/);
-    assert.match(source, /removed stale/);
+test("collectFileIcons: five sources, name/size rules and override order", () => {
+    const base = tmpDir("edex-icons-");
+    const put = (rel, text) => {
+        const target = path.join(base, rel);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, text);
+    };
+    // font-awesome: case kept, viewBox sliced, numeric size.
+    put("font-awesome/svgs/brands/GitHub.svg", '<svg viewBox="0 0 496 512"><path d="fa"/></svg>');
+    put("font-awesome/svgs/brands/notes.txt", "not an icon");
+    // source/devopicons/mfixx: lowercased, "-1" stripped, px size;
+    // later sources override earlier ones on the same key.
+    put("source/svg/Node-1.svg", '<svg width="32px" height="32px"><path d="source"/></svg>');
+    put("devopicons/svg/node.svg", '<svg width="16px" height="16px"><path d="devop"/></svg>');
+    put("mfixx/svg/Ruby-1.svg", '<svg width="24px" height="20px"><path d="mfixx"/></svg>');
+    // bytesize: lowercased only, viewBox regex, string size (as shipped).
+    put("bytesize-icons/dist/icons/Star.svg", '<svg viewBox="0 0 32 32"><path d="byte"/></svg>');
+    assert.deepEqual(collectFileIcons(base), {
+        GitHub: { width: 496, height: 512, svg: '<path d="fa"/>' },
+        node: { width: 16, height: 16, svg: '<path d="devop"/>' },
+        ruby: { width: 24, height: 20, svg: '<path d="mfixx"/>' },
+        star: { width: "32", height: "32", svg: '<path d="byte"/>' },
+    });
+    put("bytesize-icons/dist/icons/broken.svg", "<svg><path/></svg>");
+    assert.throws(() => collectFileIcons(base), /no viewBox dimensions in bytesize icon broken\.svg/);
+});
+
+test("generate-iconset writes whole set, cleans stale files, leaves no temp", () => {
+    const dir = tmpDir("edex-iconset-");
+    fs.writeFileSync(path.join(dir, "icon_16x16.png"), "old bytes");
+    fs.writeFileSync(path.join(dir, "stale.png"), "residue");
+    writeIconset(
+        dir,
+        [
+            ["icon_16x16.png", 16],
+            ["icon_16x16@2x.png", 32],
+            ["icon_32x32.png", 32],
+        ],
+        new Map([
+            [16, Buffer.from("png16")],
+            [32, Buffer.from("png32")],
+        ])
+    );
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["icon_16x16.png", "icon_16x16@2x.png", "icon_32x32.png"]);
+    assert.equal(fs.readFileSync(path.join(dir, "icon_16x16.png"), "utf8"), "png16");
+    assert.equal(fs.readFileSync(path.join(dir, "icon_32x32.png"), "utf8"), "png32");
+    assert.throws(() => writeIconset(dir, [["icon_64x64.png", 64]], new Map()), /was not rendered/);
 });
 
 test("ci-helpers fallback pick is flagged for the arch verify to refuse", posixOnly, () => {
@@ -349,17 +390,27 @@ test("verify-bun-binary.sh verifies the pinned linux-x64 hash", posixOnly, (t) =
     assert.match(result.stdout, /binary sha256 verified for linux-x64/);
 });
 
-test("CI: smoke needs build artifact, attestation scoped to build job", () => {
+test("CI: smoke needs build artifact, attestation split from PR-code build job", () => {
+    // Source-string asserts kept on purpose: job graph/permissions
+    // in ci.yml have no local runtime; this pins the wiring the
+    // fixture tests cannot reach.
     const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
     const smoke = ci.slice(ci.indexOf("    launch-smoke:"));
-    assert.match(smoke, /needs: \[build\]/);
+    assert.match(smoke, /needs: \[build, matrix\]/);
     assert.match(smoke, /gh run download/);
     assert.match(smoke, /continue-on-error: \$\{\{ matrix\.slug != 'linux-x64' \}\}/);
     assert.doesNotMatch(smoke, /bun run build:stable/);
     assert.match(ci, /actions\/attest-build-provenance@[0-9a-f]{40} # v/);
-    // id-token/attestations write appear once, on the build job.
+    // id-token/attestations write appear once, on the attest job
+    // (which runs no repo code), never on the build job that runs
+    // PR code.
     assert.equal(ci.match(/id-token: write/g)?.length, 1);
     assert.equal(ci.match(/attestations: write/g)?.length, 1);
+    const build = ci.slice(ci.indexOf("    build:"), ci.indexOf("    attest:"));
+    assert.doesNotMatch(build, /id-token: write|attestations: write/);
+    const attest = ci.slice(ci.indexOf("    attest:"), ci.indexOf("    # Launch smoke:"));
+    assert.match(attest, /needs: \[build, matrix\]/);
+    assert.doesNotMatch(attest, /actions\/checkout/);
     const project = fs.readFileSync(path.join(root, ".github", "actions", "setup-project", "action.yml"), "utf8");
     assert.match(project, /verify-bun-binary\.sh/);
     const codeql = fs.readFileSync(path.join(root, ".github", "workflows", "codeql-analysis.yml"), "utf8");
@@ -367,6 +418,9 @@ test("CI: smoke needs build artifact, attestation scoped to build job", () => {
 });
 
 test("PTY platform tests register a timeout covering their 30s waits", () => {
+    // Source-string assert kept on purpose: the timeout is a
+    // registration option in another test file; executing that
+    // file to observe it would run the PTY tests themselves.
     const source = fs.readFileSync(path.join(root, "tests", "unit", "terminalPtyPlatform.test.mjs"), "utf8");
     assert.equal(source.match(/timeout: 120000/g)?.length, 2);
 });

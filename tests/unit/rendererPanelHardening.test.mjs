@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import {
     createComponentHarness,
+    fakeXtermTerminalClass,
     stubEscapeHtml,
     closeAllModals as closeModals,
     stubWebSocket,
@@ -319,41 +320,7 @@ test("TerminalClient native paste is sanitized and not double-pasted with the sh
             close() {}
         }
     );
-    w.Terminal = class {
-        constructor() {
-            this.cols = 80;
-            this.rows = 24;
-            this.options = {};
-            this.modes = { bracketedPasteMode: false };
-        }
-        loadAddon() {}
-        open(element) {
-            const textarea = document.createElement("textarea");
-            textarea.className = "xterm-helper-textarea";
-            element.appendChild(textarea);
-        }
-        focus() {}
-        attachCustomKeyEventHandler() {}
-        resize() {}
-        writeln() {}
-        write(data, callback) {
-            if (callback) callback();
-        }
-        onData() {
-            return { dispose() {} };
-        }
-        onBinary() {
-            return { dispose() {} };
-        }
-        scrollLines() {}
-        hasSelection() {
-            return false;
-        }
-        getSelection() {
-            return "";
-        }
-        clearSelection() {}
-    };
+    w.Terminal = fakeXtermTerminalClass();
     w.FitAddon = {
         FitAddon: class {
             proposeDimensions() {

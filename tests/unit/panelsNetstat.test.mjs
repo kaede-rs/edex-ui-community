@@ -1,6 +1,6 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { ensureComponents, stubWebSocket, restoreWebSocketStub } from "./componentMount.mjs";
+import { ensureComponents, fakeXtermTerminalClass, stubWebSocket, restoreWebSocketStub } from "./componentMount.mjs";
 import { waitFor, assertStays } from "./waitFor.mjs";
 
 // Component behaviour tests mount the real Svelte components in
@@ -344,43 +344,7 @@ test("initPanels keeps the netstat/globe compat objects mods consumers read", MO
 
 function stubTerminalGlobals(dom) {
     const w = dom.window;
-    w.Terminal = class {
-        constructor() {
-            this.cols = 80;
-            this.rows = 24;
-            this.options = {};
-        }
-        loadAddon() {}
-        open(element) {
-            const textarea = document.createElement("textarea");
-            textarea.className = "xterm-helper-textarea";
-            element.appendChild(textarea);
-        }
-        focus() {}
-        attachCustomKeyEventHandler() {}
-        resize(cols, rows) {
-            this.cols = cols;
-            this.rows = rows;
-        }
-        writeln() {}
-        write(data, callback) {
-            if (callback) callback();
-        }
-        onData() {
-            return { dispose() {} };
-        }
-        onBinary() {
-            return { dispose() {} };
-        }
-        scrollLines() {}
-        hasSelection() {
-            return false;
-        }
-        getSelection() {
-            return "";
-        }
-        clearSelection() {}
-    };
+    w.Terminal = fakeXtermTerminalClass();
     w.WebglAddon = {
         WebglAddon: class {
             onContextLoss() {}

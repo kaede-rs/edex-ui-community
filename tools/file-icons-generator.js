@@ -1079,158 +1079,73 @@ export function assertIconDimensions(icon, width, height) {
     }
 }
 
+// Upstream icon sources in override order (later wins on a name
+// clash). name: how the file name becomes the icon key; size: how
+// width/height are read from the SVG text. The three px sources
+// differ only by directory; font-awesome keeps its case and reads
+// the viewBox by slicing, bytesize lowercases and regexes it (its
+// width/height stay strings, as shipped).
+const ICON_SOURCES = [
+    { dir: ["font-awesome", "svgs", "brands"], name: "plain", size: "viewBoxSlice" },
+    { dir: ["source", "svg"], name: "lowerStrip1", size: "px" },
+    { dir: ["devopicons", "svg"], name: "lowerStrip1", size: "px" },
+    { dir: ["mfixx", "svg"], name: "lowerStrip1", size: "px" },
+    { dir: ["bytesize-icons", "dist", "icons"], name: "lower", size: "viewBoxRegex" },
+];
+
+/** @param {string} text @param {string} icon @param {string} size @returns {[number | string, number | string]} */
+function iconDimensions(text, icon, size) {
+    if (size === "px") {
+        /** @type {string | number} */
+        let width = text.slice(text.indexOf('width="') + 7);
+        width = Number(width.slice(0, width.indexOf("px")));
+        /** @type {string | number} */
+        let height = text.slice(text.indexOf('height="') + 8);
+        height = Number(height.slice(0, height.indexOf("px")));
+        return [width, height];
+    }
+    if (size === "viewBoxRegex") {
+        const dimensions = text.match(/viewBox="0 0 (\d+) (\d+)"/);
+        if (!dimensions) throw new Error(`no viewBox dimensions in bytesize icon ${icon}`);
+        return [dimensions[1] ?? "", dimensions[2] ?? ""];
+    }
+    /** @type {string | number} */
+    let width = text.slice(text.indexOf('viewBox="0 0 ') + 13);
+    width = Number(width.slice(0, width.indexOf(" ")));
+    /** @type {string | number} */
+    let height = text.slice(text.indexOf('viewBox="0 0 ') + 13 + width.toString().length + 1);
+    height = Number(height.slice(0, height.indexOf('"')));
+    return [width, height];
+}
+
+// Collect every upstream icon under fileIconsDir (the clones in
+// tools/file-icons/), keyed as shipped. Exported so the table
+// above is fixture-tested without the real clones.
+/** @param {string} fileIconsDir @returns {Record<string, { width: number | string, height: number | string, svg: string }>} */
+export function collectFileIcons(fileIconsDir) {
+    /** @type {Record<string, { width: number | string, height: number | string, svg: string }>} */
+    const fileIconsObject = {};
+    for (const source of ICON_SOURCES) {
+        const dir = path.join(fileIconsDir, ...source.dir);
+        for (const icon of fs.readdirSync(dir).sort()) {
+            if (!icon.endsWith(".svg")) continue;
+            let iconName = icon.replace(/\.svg$/, "");
+            if (source.name !== "plain") iconName = iconName.toLowerCase();
+            if (source.name === "lowerStrip1") iconName = iconName.replace("-1", "");
+            const text = fs.readFileSync(path.join(dir, icon), { encoding: "utf8" });
+            const [width, height] = iconDimensions(text, icon, source.size);
+            assertIconDimensions(icon, width, height);
+            let svg = text.slice(text.indexOf(">") + 1);
+            svg = svg.replace("</svg>", "");
+            fileIconsObject[iconName] = { width, height, svg };
+        }
+    }
+    return fileIconsObject;
+}
+
 async function main() {
     const { default: CSON } = await import("cson-parser");
-    /** @type {Record<string, { width: number | string, height: number | string, svg: string }>} */
-    var fileIconsObject = {};
-    // Get file icons from fontawesome
-    fs.readdirSync(path.join(__dirname, "file-icons", "font-awesome", "svgs", "brands"))
-        .sort()
-        .forEach((icon) => {
-            if (!icon.endsWith(".svg")) return;
-            const iconName = icon.replace(/\.svg$/, "");
-
-            const text = fs.readFileSync(path.join(__dirname, "file-icons", "font-awesome", "svgs", "brands", icon), {
-                encoding: "utf8",
-            });
-
-            /** @type {string | number} */
-            let width = text.slice(text.indexOf('viewBox="0 0 ') + 13);
-            width = Number(width.slice(0, width.indexOf(" ")));
-            /** @type {string | number} */
-            let height = text.slice(text.indexOf('viewBox="0 0 ') + 13 + width.toString().length + 1);
-            height = Number(height.slice(0, height.indexOf('"')));
-            let svg = text.slice(text.indexOf(">") + 1);
-            svg = svg.replace("</svg>", "");
-
-            assertIconDimensions(icon, width, height);
-
-            fileIconsObject[iconName] = {
-                width,
-                height,
-                svg,
-            };
-        });
-    // Get file icons from file-icons/source
-    fs.readdirSync(path.join(__dirname, "file-icons", "source", "svg"))
-        .sort()
-        .forEach((icon) => {
-            if (!icon.endsWith(".svg")) return;
-            const iconName = icon
-                .toLowerCase()
-                .replace(/\.svg$/, "")
-                .replace("-1", "");
-
-            const text = fs.readFileSync(path.join(__dirname, "file-icons", "source", "svg", icon), {
-                encoding: "utf8",
-            });
-
-            /** @type {string | number} */
-            let width = text.slice(text.indexOf('width="') + 7);
-            width = Number(width.slice(0, width.indexOf("px")));
-            /** @type {string | number} */
-            let height = text.slice(text.indexOf('height="') + 8);
-            height = Number(height.slice(0, height.indexOf("px")));
-            let svg = text.slice(text.indexOf(">") + 1);
-            svg = svg.replace("</svg>", "");
-
-            assertIconDimensions(icon, width, height);
-
-            fileIconsObject[iconName] = {
-                width,
-                height,
-                svg,
-            };
-        });
-    // Get file icons from file-icons/devopicons
-    fs.readdirSync(path.join(__dirname, "file-icons", "devopicons", "svg"))
-        .sort()
-        .forEach((icon) => {
-            if (!icon.endsWith(".svg")) return;
-            const iconName = icon
-                .toLowerCase()
-                .replace(/\.svg$/, "")
-                .replace("-1", "");
-
-            const text = fs.readFileSync(path.join(__dirname, "file-icons", "devopicons", "svg", icon), {
-                encoding: "utf8",
-            });
-
-            /** @type {string | number} */
-            let width = text.slice(text.indexOf('width="') + 7);
-            width = Number(width.slice(0, width.indexOf("px")));
-            /** @type {string | number} */
-            let height = text.slice(text.indexOf('height="') + 8);
-            height = Number(height.slice(0, height.indexOf("px")));
-            let svg = text.slice(text.indexOf(">") + 1);
-            svg = svg.replace("</svg>", "");
-
-            assertIconDimensions(icon, width, height);
-
-            fileIconsObject[iconName] = {
-                width,
-                height,
-                svg,
-            };
-        });
-    // Get file icons from file-icons/mfixx
-    fs.readdirSync(path.join(__dirname, "file-icons", "mfixx", "svg"))
-        .sort()
-        .forEach((icon) => {
-            if (!icon.endsWith(".svg")) return;
-            const iconName = icon
-                .toLowerCase()
-                .replace(/\.svg$/, "")
-                .replace("-1", "");
-
-            const text = fs.readFileSync(path.join(__dirname, "file-icons", "mfixx", "svg", icon), {
-                encoding: "utf8",
-            });
-
-            /** @type {string | number} */
-            let width = text.slice(text.indexOf('width="') + 7);
-            width = Number(width.slice(0, width.indexOf("px")));
-            /** @type {string | number} */
-            let height = text.slice(text.indexOf('height="') + 8);
-            height = Number(height.slice(0, height.indexOf("px")));
-            let svg = text.slice(text.indexOf(">") + 1);
-            svg = svg.replace("</svg>", "");
-
-            assertIconDimensions(icon, width, height);
-
-            fileIconsObject[iconName] = {
-                width,
-                height,
-                svg,
-            };
-        });
-    // Get file icons from file-icons/bytesize-icons
-    fs.readdirSync(path.join(__dirname, "file-icons", "bytesize-icons", "dist", "icons"))
-        .sort()
-        .forEach((icon) => {
-            if (!icon.endsWith(".svg")) return;
-            const iconName = icon.toLowerCase().replace(/\.svg$/, "");
-
-            const text = fs.readFileSync(path.join(__dirname, "file-icons", "bytesize-icons", "dist", "icons", icon), {
-                encoding: "utf8",
-            });
-
-            const dimensions = text.match(/viewBox="0 0 (\d+) (\d+)"/);
-            if (!dimensions) throw new Error(`no viewBox dimensions in bytesize icon ${icon}`);
-            const width = dimensions[1] ?? "";
-            const height = dimensions[2] ?? "";
-
-            let svg = text.slice(text.indexOf(">") + 1);
-            svg = svg.replace("</svg>", "");
-
-            assertIconDimensions(icon, width, height);
-
-            fileIconsObject[iconName] = {
-                width,
-                height,
-                svg,
-            };
-        });
+    const fileIconsObject = collectFileIcons(path.join(__dirname, "file-icons"));
     // Override with eDEX-specific icons
     fileIconsObject.showDisks = {
         width: 24,

@@ -4,8 +4,9 @@
 # take each hash from the oven-sh/bun release for that version
 # (extract the platform zip named in the release SHASUMS256.txt
 # after checking the zip against it, then hash the bun binary
-# inside). A platform with no line here warns in CI and prints
-# the actual hash; it is not silently trusted.
+# inside). A CI matrix platform with no line here fails CI
+# (fail-closed); other platforms warn and print the actual
+# hash. Neither is silently trusted.
 # bun 1.5.0 (release commit 9749a871a). Each hash is the bun
 # binary inside the release zip setup-bun selects for that leg
 # (bun-linux-x64 / bun-linux-aarch64 / bun-windows-x64 /

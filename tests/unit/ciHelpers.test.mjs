@@ -281,6 +281,11 @@ test("check-pins.sh: current pins pass, a behind pin and an API failure go red",
 });
 
 test("CI config pins: installer hashes in hutch cache key, main-only save, payload count is an error", () => {
+    // Source-string asserts kept on purpose: these pin declarative
+    // YAML/shell config contracts (cache key composition, main-only
+    // save condition, fail-closed error lines) that only GitHub
+    // Actions/a real leg can execute; the scripts' behaviour is
+    // fixture-tested in the tests above.
     const hutch = fs.readFileSync(path.join(root, ".github", "actions", "setup-hutch", "action.yml"), "utf8");
     // The cache key is written once and shared by the save and
     // restore steps inside cache-save-restore, so the two
@@ -310,7 +315,7 @@ test("CI config pins: installer hashes in hutch cache key, main-only save, paylo
     // (fixture-tested above); ci.yml only passes the matrix
     // values, quoted so the installer glob expands in the script.
     assert.match(ci, /bash \.github\/scripts\/verify-artifacts\.sh/);
-    assert.match(ci, /'\$\{\{ matrix\.installer \}\}' '\$\{\{ matrix\.prefix \}\}'/);
+    assert.match(ci, /'artifacts\/\$\{\{ matrix\.installer-glob \}\}' '\$\{\{ matrix\.prefix \}\}'/);
     assert.match(ci, /'\$\{\{ matrix\.update \}\}' '\$\{\{ matrix\.arch \}\}'/);
     assert.doesNotMatch(ci, /payload_members/);
     const verify = fs.readFileSync(path.join(root, ".github", "scripts", "verify-artifacts.sh"), "utf8");
@@ -351,4 +356,115 @@ test("ci-helpers sha256_of/sha256_check roundtrip and retry3 attempts", posixOnl
     );
     assert.match(out, /flaky attempt 1 failed; retrying\nexit=0 attempts=2/);
     assert.match(out, /doomed attempt 3 failed; retrying\nexit=1/);
+});
+
+test("stable-smoke.sh: exactly-one installer, Linux extraction, installer-mode handoff", posixOnly, () => {
+    if (spawnSync("tar", ["--version"], { encoding: "utf8" }).error) return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-stable-smoke-"));
+    // Fixture repo root: real stable-smoke + ci-helpers, stub
+    // launch-smoke recording its args/env instead of booting.
+    fs.mkdirSync(path.join(dir, ".github", "scripts"), { recursive: true });
+    for (const name of ["stable-smoke.sh", "ci-helpers.sh"]) {
+        fs.copyFileSync(path.join(root, ".github", "scripts", name), path.join(dir, ".github", "scripts", name));
+    }
+    fs.writeFileSync(
+        path.join(dir, ".github", "scripts", "launch-smoke.sh"),
+        '#!/usr/bin/env bash\necho "LAUNCH log=$1 target=$2 shot=$3 installer=${EDEX_SMOKE_INSTALLER:-} home=${EDEX_SMOKE_HOME:+set}"\n'
+    );
+    const shipped = path.join(dir, "shipped-artifact");
+    fs.mkdirSync(shipped);
+    const runSmoke = () =>
+        spawnSync(
+            "/bin/bash",
+            [".github/scripts/stable-smoke.sh", "launch-stable.log", "shipped-artifact", "launch-smoke-stable.png"],
+            { cwd: dir, encoding: "utf8", env: { ...process.env, RUNNER_OS: "Linux" } }
+        );
+    // Zero installers: fail closed, naming the count.
+    let result = runSmoke();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /expected exactly 1 stable installer .* found 0/);
+    // Two installers: same.
+    const stage = path.join(dir, "stage");
+    fs.mkdirSync(stage);
+    fs.writeFileSync(path.join(stage, "installer"), "#!/bin/sh\n");
+    for (const name of ["linux-x64-eDEX-Setup.tar.gz", "other-Setup.tar.gz"]) {
+        execFileSync("tar", ["-czf", path.join(shipped, name), "-C", stage, "./installer"]);
+    }
+    result = runSmoke();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /found 2/);
+    // Exactly one: extracted, installer found, launch-smoke gets
+    // installer mode + a throwaway profile home.
+    fs.rmSync(path.join(shipped, "other-Setup.tar.gz"));
+    result = runSmoke();
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(
+        result.stdout,
+        /LAUNCH log=launch-stable\.log target=.*\/installer shot=launch-smoke-stable\.png installer=1 home=set/
+    );
+    // Installer tarball without an installer executable: fail closed.
+    fs.rmSync(path.join(stage, "installer"));
+    fs.writeFileSync(path.join(stage, "readme"), "x");
+    execFileSync("tar", ["-czf", path.join(shipped, "linux-x64-eDEX-Setup.tar.gz"), "-C", stage, "./readme"]);
+    result = runSmoke();
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /no stable installer executable found/);
+    // Usage error, not an unbound variable.
+    const usage = spawnSync("/bin/bash", [".github/scripts/stable-smoke.sh"], { cwd: dir, encoding: "utf8" });
+    assert.equal(usage.status, 2);
+    assert.match(usage.stderr, /usage: stable-smoke\.sh/);
+});
+
+test("verify-bun-binary.sh: matrix platform without a pin fails closed, others warn", posixOnly, (t) => {
+    if (process.platform !== "linux" || process.arch !== "x64") return t.skip("linux-x64 bun only");
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-verify-bun-"));
+    fs.mkdirSync(path.join(dir, ".github", "scripts"), { recursive: true });
+    for (const name of ["verify-bun-binary.sh", "ci-helpers.sh"]) {
+        fs.copyFileSync(path.join(root, ".github", "scripts", name), path.join(dir, ".github", "scripts", name));
+    }
+    fs.copyFileSync(path.join(root, ".bun-version"), path.join(dir, ".bun-version"));
+    // Pin file with the linux-x64 line dropped.
+    fs.writeFileSync(path.join(dir, ".github", "bun-binary-sha256.txt"), "# no pins\n");
+    const runVerify = (osName, arch) =>
+        spawnSync("/bin/bash", [".github/scripts/verify-bun-binary.sh"], {
+            cwd: dir,
+            encoding: "utf8",
+            env: { ...process.env, BUN_BIN: process.execPath, RUNNER_OS: osName, RUNNER_ARCH: arch },
+        });
+    const matrix = runVerify("Linux", "X64");
+    assert.equal(matrix.status, 1, matrix.stdout + matrix.stderr);
+    assert.match(matrix.stdout, /::error::no pinned bun binary sha256 for matrix platform linux-x64/);
+    const other = runVerify("macOS", "X64");
+    assert.equal(other.status, 0, other.stdout + other.stderr);
+    assert.match(other.stdout, /::warning::no pinned bun binary sha256 for darwin-x64/);
+});
+
+test("CI matrix is defined once; cache restore-keys prefix-matches its key", () => {
+    // Source-string asserts kept on purpose: ci.yml/action.yml are
+    // declarative config with no local runtime to execute, so the
+    // contract (one matrix source, prefix relation) is pinned by
+    // parsing the files, not by running GitHub Actions.
+    const matrix = JSON.parse(fs.readFileSync(path.join(root, ".github", "ci-matrix.json"), "utf8"));
+    assert.deepEqual(
+        matrix.map((leg) => leg.slug),
+        ["linux-x64", "linux-arm64", "windows-x64", "macos-arm64"]
+    );
+    for (const leg of matrix) {
+        for (const field of ["os", "label", "artifact", "installer-glob", "prefix", "update", "arch"]) {
+            assert.equal(typeof leg[field], "string", `${leg.slug}.${field}`);
+        }
+        assert.equal(typeof leg["unit-tests"], "boolean", `${leg.slug}.unit-tests`);
+    }
+    assert.equal(new Set(matrix.map((leg) => leg.artifact)).size, matrix.length);
+    const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
+    assert.equal(ci.match(/fromJSON\(needs\.matrix\.outputs\.include\)/g)?.length, 3);
+    // No leg is redefined inline in ci.yml.
+    assert.doesNotMatch(ci, /ubuntu-24\.04-arm|windows-2025|macos-26/);
+    // restore-keys must be a literal prefix of the cache key
+    // template (up to the hashFiles tail), or actions/cache
+    // never falls back to it.
+    const project = fs.readFileSync(path.join(root, ".github", "actions", "setup-project", "action.yml"), "utf8");
+    const key = project.match(/key: (.+)/)[1];
+    const restore = project.match(/restore-keys: \|\n\s+(.+)/)[1];
+    assert.ok(key.startsWith(restore), `restore-keys ${restore} is not a prefix of key ${key}`);
 });

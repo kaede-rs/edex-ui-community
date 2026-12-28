@@ -38,6 +38,34 @@ concurrency:
 #   unsigned and not verified on real hardware. Runner labels
 #   are pinned so a retired label fails loudly, not silently.
 jobs:
+    # Single source for the platform matrix (.github/ci-matrix.json),
+    # shared by build/attest/launch-smoke via fromJSON: GitHub
+    # Actions does not support YAML anchors, and three hand-copied
+    # include lists drift. Fields: os/label/slug name the leg
+    # (slug gates the smoke; only linux-x64 blocks), unit-tests
+    # marks legs that run the suite themselves (linux-x64 already
+    # ran it in test-unit), artifact is the uploaded artifact name
+    # (Linux-installer is the existing name, kept for consumers),
+    # installer-glob/prefix/update are the exact names the verify
+    # step asserts (a misnamed/wrong-arch installer fails the leg
+    # instead of shipping), arch is the token `file`/`lipo -archs`
+    # must report.
+    matrix:
+        name: CI matrix (single source)
+        runs-on: ubuntu-24.04
+        timeout-minutes: 5
+        outputs:
+            include: ${{ steps.matrix.outputs.include }}
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+            - id: matrix
+              run: >-
+                  python3 -c "import json; print('include=' +
+                  json.dumps(json.load(open('.github/ci-matrix.json'))))"
+                  >> "$GITHUB_OUTPUT"
+
     lint:
         name: Lint, format, typecheck & svelte-check
         runs-on: ubuntu-24.04
@@ -86,61 +114,17 @@ jobs:
         name: Build ${{ matrix.label }} installer (Electrobun)
         runs-on: ${{ matrix.os }}
         timeout-minutes: 45
-        needs: [lint, test-unit, audit]
-        # Scoped to this job only: provenance attestation needs
-        # OIDC + attestations write; every other job keeps the
-        # workflow-level contents: read.
-        permissions:
-            contents: read
-            id-token: write
-            attestations: write
+        needs: [lint, test-unit, audit, matrix]
+        # No id-token here: this job runs PR code, so provenance
+        # attestation lives in the separate attest job below,
+        # which runs no repo code. Workflow-level contents: read
+        # is all this job gets.
         strategy:
             # One platform failing must not cancel the others:
             # each leg is diagnosed independently.
             fail-fast: false
             matrix:
-                include:
-                    # prefix/update are the exact names the verify
-                    # step asserts, so a misnamed/wrong-arch
-                    # installer fails the leg instead of shipping.
-                    # arch is the token `file`/`lipo -archs` must
-                    # report. unit-tests: linux-x64 already ran
-                    # them in test-unit; other legs run their own
-                    # OS branches here.
-                    - os: ubuntu-24.04
-                      label: Linux x64
-                      unit-tests: false
-                      # Existing artifact name, kept for consumers
-                      # of the Linux x64 build.
-                      artifact: Linux-installer
-                      installer: artifacts/*-Setup.tar.gz
-                      prefix: linux-x64-
-                      update: stable-linux-x64-update.json
-                      arch: x86-64
-                    - os: ubuntu-24.04-arm
-                      label: Linux arm64
-                      unit-tests: true
-                      artifact: Linux-arm64-installer
-                      installer: artifacts/*-Setup.tar.gz
-                      prefix: linux-arm64-
-                      update: stable-linux-arm64-update.json
-                      arch: aarch64
-                    - os: windows-2025
-                      label: Windows x64
-                      unit-tests: true
-                      artifact: Windows-x64-installer
-                      installer: artifacts/*-Setup.zip
-                      prefix: win-x64-
-                      update: stable-win-x64-update.json
-                      arch: x86-64
-                    - os: macos-26
-                      label: macOS arm64
-                      unit-tests: true
-                      artifact: macOS-arm64-installer
-                      installer: artifacts/*.dmg
-                      prefix: macos-arm64-
-                      update: stable-macos-arm64-update.json
-                      arch: arm64
+                include: ${{ fromJSON(needs.matrix.outputs.include) }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -192,21 +176,8 @@ jobs:
               shell: bash
               run: >-
                   bash .github/scripts/verify-artifacts.sh
-                  '${{ matrix.installer }}' '${{ matrix.prefix }}'
+                  'artifacts/${{ matrix.installer-glob }}' '${{ matrix.prefix }}'
                   '${{ matrix.update }}' '${{ matrix.arch }}'
-            # SLSA build provenance for the exact files uploaded
-            # below (installer + stable-*), so a downloader can
-            # `gh attestation verify` them against this workflow
-            # run; SHA256SUMS alone only detects corruption.
-            # Fork PRs get reduced permissions and cannot attest,
-            # so they skip instead of reddening the leg.
-            - name: Attest build provenance
-              if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-              uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-              with:
-                  subject-path: |
-                      ${{ matrix.installer }}
-                      artifacts/stable-*
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: ${{ matrix.artifact }}
@@ -214,13 +185,55 @@ jobs:
                   # checksum.json. compression-level 0: installer
                   # and payload are already compressed.
                   path: |
-                      ${{ matrix.installer }}
+                      artifacts/${{ matrix.installer-glob }}
                       artifacts/stable-*
                       artifacts/SHA256SUMS
                       codesign.log
                   if-no-files-found: error
                   compression-level: 0
                   retention-days: 7
+
+    # SLSA build provenance for the exact files the build job
+    # uploaded (installer + stable-*), so a downloader can
+    # `gh attestation verify` them against this workflow run;
+    # SHA256SUMS alone only detects corruption. Split from build
+    # so the OIDC token permission never coexists with PR code:
+    # this job checks out nothing and executes no repo code, it
+    # only downloads the build artifact and attests it. Fork PRs
+    # get reduced permissions and cannot attest, so they skip
+    # instead of reddening the run.
+    attest:
+        name: Attest ${{ matrix.label }} provenance
+        runs-on: ubuntu-24.04
+        timeout-minutes: 10
+        needs: [build, matrix]
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        permissions:
+            contents: read
+            actions: read
+            id-token: write
+            attestations: write
+        strategy:
+            fail-fast: false
+            matrix:
+                include: ${{ fromJSON(needs.matrix.outputs.include) }}
+        steps:
+            - name: Download build artifact
+              shell: bash
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  for attempt in 1 2 3; do
+                      gh run download "${{ github.run_id }}" --repo "${{ github.repository }}" --name "${{ matrix.artifact }}" --dir shipped-artifact && break
+                      if [ "$attempt" = 3 ]; then exit 1; fi
+                      sleep $((attempt * 5))
+                  done
+            - name: Attest build provenance
+              uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+              with:
+                  subject-path: |
+                      shipped-artifact/${{ matrix.installer-glob }}
+                      shipped-artifact/stable-*
 
     # Launch smoke: boots the dev build and the stable installer
     # on every leg (frontend connect + launcher alive + no
@@ -251,7 +264,7 @@ jobs:
         # uploaded artifact. (Matrix needs are whole-job, so a
         # failing build leg skips the smokes; the build failure
         # is the diagnosable red either way.)
-        needs: [build]
+        needs: [build, matrix]
         # actions: read is for `gh run download` of the build
         # artifact; nothing here writes.
         permissions:
@@ -263,23 +276,7 @@ jobs:
         strategy:
             fail-fast: false
             matrix:
-                include:
-                    - os: ubuntu-24.04
-                      label: Linux x64
-                      slug: linux-x64
-                      artifact: Linux-installer
-                    - os: ubuntu-24.04-arm
-                      label: Linux arm64
-                      slug: linux-arm64
-                      artifact: Linux-arm64-installer
-                    - os: windows-2025
-                      label: Windows x64
-                      slug: windows-x64
-                      artifact: Windows-x64-installer
-                    - os: macos-26
-                      label: macOS arm64
-                      slug: macos-arm64
-                      artifact: macOS-arm64-installer
+                include: ${{ fromJSON(needs.matrix.outputs.include) }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
@@ -348,79 +345,10 @@ jobs:
               # phase lines show where it died.
               timeout-minutes: 15
               shell: bash
-              run: |
-                  . .github/scripts/ci-helpers.sh
-                  : > launch-stable.log
-                  ls -la shipped-artifact/ >> launch-stable.log 2>&1 || true
-                  shopt -s nullglob
-                  case "$RUNNER_OS" in
-                      Linux) installers=( shipped-artifact/*-Setup.tar.gz ) ;;
-                      Windows) installers=( shipped-artifact/*-Setup.zip ) ;;
-                      macOS) installers=( shipped-artifact/*.dmg ) ;;
-                      *) installers=() ;;
-                  esac
-                  if [ "${#installers[@]}" -ne 1 ]; then
-                      echo "::error::expected exactly 1 stable installer in shipped-artifact/, found ${#installers[@]}: ${installers[*]:-<none>}"
-                      cat launch-stable.log
-                      exit 1
-                  fi
-                  work="$(mktemp -d)"
-                  profile="$(mktemp -d)"
-                  export EDEX_SMOKE_HOME="$profile"
-                  target=""
-                  if [ "$RUNNER_OS" = "Linux" ]; then
-                      tar -xzf "${installers[0]}" -C "$work"
-                      find "$work" -maxdepth 3 >> launch-stable.log 2>&1 || true
-                      target="$(find "$work" -maxdepth 2 -name installer -type f | head -n 1)"
-                      [ -n "$target" ] && chmod +x "$target" || true
-                  elif [ "$RUNNER_OS" = "Windows" ]; then
-                      if ! expand_archive_zip "${installers[0]}" "$work" "::error::powershell.exe/cygpath not found on this runner; cannot extract ${installers[0]}"; then
-                          cat launch-stable.log
-                          exit 1
-                      fi
-                      find "$work" -maxdepth 3 >> launch-stable.log 2>&1 || true
-                      find_setup_exe "$work" "no *Setup*.exe in ${installers[0]}; running fallback exe " " (zip contents are inferred; tree in log)" launch-stable.log
-                      target="$FOUND_CANDIDATE"
-                  elif [ "$RUNNER_OS" = "macOS" ]; then
-                      mkdir -p "$work/mnt"
-                      if ! hdiutil attach -nobrowse -readonly -mountpoint "$work/mnt" "${installers[0]}" >> launch-stable.log 2>&1; then
-                          echo "::error::could not mount ${installers[0]} (dmg layout is inferred; see log)"
-                          cat launch-stable.log
-                          exit 1
-                      fi
-                      find "$work/mnt" -maxdepth 3 >> launch-stable.log 2>&1 || true
-                      app="$(find "$work/mnt" -maxdepth 2 -name '*.app' -type d | head -n 1)"
-                      if [ -n "$app" ]; then
-                          # ditto, not cp -R: preserves the
-                          # bundle's symlinks/xattrs exactly
-                          # (CEF framework links); a mangled
-                          # copy would fail the launch for a
-                          # reason users never hit. The .app
-                          # expands in place on first launch
-                          # (see launch-smoke.sh), so this copy
-                          # is also the installed app the smoke
-                          # relaunches. xattr/ls go to the log:
-                          # quarantine state and the extractor
-                          # layout are prime suspects if the
-                          # stable leg stays red.
-                          copied_app="$work/$(basename "$app")"
-                          ditto "$app" "$copied_app"
-                          {
-                              echo "copied app: $copied_app"
-                              xattr -lr "$copied_app" 2>&1 | head -n 50 || true
-                              ls -la "$copied_app/Contents/MacOS" 2>&1 || true
-                          } >> launch-stable.log 2>&1
-                          find_app_binary "$copied_app/Contents/MacOS" "$(basename "$app" .app)" "no app-named/eDEX/launcher binary in $copied_app/Contents/MacOS; launching fallback " " (dmg contents are inferred; tree in log)" launch-stable.log
-                          target="$FOUND_CANDIDATE"
-                      fi
-                      hdiutil detach "$work/mnt" || true
-                  fi
-                  if [ -z "$target" ]; then
-                      echo "::error::no stable installer executable found inside ${installers[0]} (contents are inferred; tree in log)"
-                      cat launch-stable.log
-                      exit 1
-                  fi
-                  EDEX_SMOKE_INSTALLER=1 bash .github/scripts/launch-smoke.sh launch-stable.log "$target" launch-smoke-stable.png
+              run: >-
+                  bash .github/scripts/stable-smoke.sh
+                  launch-stable.log shipped-artifact
+                  launch-smoke-stable.png
             # Green is a step-outcome verdict (see job comment):
             # print it in those terms so nobody reads the
             # continue-on-error job conclusion as the result.

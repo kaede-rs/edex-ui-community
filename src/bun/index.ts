@@ -122,6 +122,9 @@ await boot({
         startSysinfo: (ctx) => {
             sysinfo = new SysinfoService((channel, payload) => ctx.pushToRenderer(channel, payload), {
                 log: ctx.log,
+                // networkConnections only feeds globe GeoIP pins;
+                // don't exec it every 5s while GeoIP is off.
+                geoIpLookupEnabled: () => ctx.readSettingsSync().geoIpLookup === true,
             });
             registerSysinfoBridge(ctx, sysinfo);
         },

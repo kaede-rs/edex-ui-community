@@ -36,8 +36,12 @@ runs:
           with:
               path: ~/.bun/install/cache
               key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-bun-${{ hashFiles('bun.lock', '.bun-version') }}
+              # restore-keys must be a prefix of key above (it
+              # was OS-arch-bun-, which never prefix-matches a
+              # key carrying ImageOS/ImageVersion before -bun-,
+              # so the fallback silently never restored).
               restore-keys: |
-                  ${{ runner.os }}-${{ runner.arch }}-bun-
+                  ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-bun-
               cache-mode: ${{ inputs.cache-mode }}
         - if: inputs.install == 'true'
           shell: bash
