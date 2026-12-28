@@ -388,6 +388,24 @@ export const SENSITIVE_PAIRS = new Set([
     "snap/code",
     "snap/obs-studio",
     "snap/keepassxc",
+    // GitLab CLI config holds its API token; ~/.config/git/config
+    // can embed credential-bearing URLs/helpers like .git/config.
+    ".config/glab-cli",
+    ".config/git",
+    // AI-agent credential files by pair, not segment: project
+    // .cursor/.continue/.windsurf rules stay readable, but the
+    // MCP/config files carry API keys wherever they sit, and
+    // Continue sessions / Cursor projects hold chat history.
+    // The whole home dotdir is covered by the home-anchor rule
+    // below (HOME_AGENT_DOTDIRS).
+    ".continue/config.yaml",
+    ".continue/config.json",
+    ".continue/config.ts",
+    ".continue/sessions",
+    ".cursor/mcp.json",
+    ".cursor/cli-config.json",
+    ".cursor/projects",
+    ".windsurf/mcp_config.json",
 ]);
 // Three-segment anchor: config/sam|security alone are plausible project paths, but under
 // System32 they are the SAM/SECURITY hives (account hashes, LSA secrets).
@@ -410,6 +428,8 @@ const SENSITIVE_FILES = new Set([
     // (gcloud/docker-style credentials.json, Terraform Cloud
     // ~/.terraform.d/credentials.tfrc.json).
     "credentials.json",
+    "credentials.yaml",
+    "credentials.yml",
     "credentials.tfrc.json",
     // HashiCorp Vault token (~/.vault-token).
     ".vault-token",
@@ -567,6 +587,36 @@ export const PSEUDO_ROOT_SEGMENTS = new Set(["proc", "sys", "dev"]);
 // exact segment can match; everything under one is denied.
 export function isSensitiveSegment(segment: string): boolean {
     return SENSITIVE_SEGMENTS.has(segment) || segment.endsWith(".agilekeychain") || segment.endsWith(".opvault");
+}
+
+// AI-agent home dotdirs hold credentials/session history, but
+// the same segment inside a project is ordinary rules/config
+// the user edits (.cursor/rules), so the segment alone is not
+// sensitive: only the copy directly under a home directory is,
+// whole-tree. Home shapes: /home/<user>, /Users/<user>,
+// /var/home/<user>, <drive>:/Users/<user>, /root.
+export const HOME_AGENT_DOTDIRS = new Set([".continue", ".cursor", ".windsurf"]);
+
+// Segment count of the home-directory prefix, or 0 when the
+// path does not start with one. Segments arrive lowercased.
+function homePrefixLength(segments: readonly string[]): number {
+    if (segments[0] === "root") return 1;
+    if ((segments[0] === "home" || segments[0] === "users") && segments.length >= 2) return 2;
+    if (segments[0] === "var" && segments[1] === "home" && segments.length >= 3) return 3;
+    if (/^[a-z]:$/.test(segments[0] ?? "") && segments[1] === "users" && segments.length >= 3) return 3;
+    return 0;
+}
+
+// The path is exactly a home directory (listing it must not
+// record its agent dotdirs as readable children).
+export function isHomeDirSegments(segments: readonly string[]): boolean {
+    const prefix = homePrefixLength(segments);
+    return prefix > 0 && segments.length === prefix;
+}
+
+export function hasHomeAgentDotdir(segments: readonly string[]): boolean {
+    const prefix = homePrefixLength(segments);
+    return prefix > 0 && HOME_AGENT_DOTDIRS.has(segments[prefix] ?? "");
 }
 
 export function isSensitiveBasename(base: string): boolean {

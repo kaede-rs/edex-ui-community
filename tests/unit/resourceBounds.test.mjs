@@ -75,18 +75,18 @@ test(
     }
 );
 
-test("terminal pre-spawn queued input is capped drop-oldest", async () => {
+test("terminal pre-spawn queued input is capped drop-newest", async () => {
     const server = await makeServer();
     try {
         server.write("a".repeat(200 * 1024));
+        // The overflowing frame is discarded whole: trimming the
+        // head could lose a bracketed-paste start marker and type
+        // the tail as keystrokes.
         server.write("b".repeat(200 * 1024));
-        assert.ok(server._queuedInput.length <= 256 * 1024, `queue bounded, got ${server._queuedInput.length}`);
-        assert.ok(String(server._queuedInput).endsWith("b".repeat(1024)), "newest input kept");
-        // One oversized frame alone cannot exceed the cap, and a
-        // split surrogate pair at the cut is dropped, not fed.
+        assert.equal(server._queuedInput.length, 200 * 1024, "earliest input kept, newest dropped");
+        assert.ok(String(server._queuedInput).startsWith("a".repeat(1024)));
         server.write("😀".repeat(200 * 1024));
-        assert.ok(server._queuedInput.length <= 256 * 1024);
-        assert.ok(!/^[\uDC00-\uDFFF]/.test(String(server._queuedInput)), "no orphaned low surrogate");
+        assert.equal(server._queuedInput.length, 200 * 1024);
     } finally {
         server.close();
     }

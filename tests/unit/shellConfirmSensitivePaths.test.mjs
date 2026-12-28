@@ -301,7 +301,8 @@ test("settings confirmation: omission deletion, externalIpLookup enabling, port 
     }
     assert.ok(!wipe.detail.includes("secret"));
     assert.equal(settingsChangeConfirmation(base, { ...base }), null);
-    assert.equal(settingsChangeConfirmation(base, { ...base, theme: "blade" }), null);
+    assert.equal(settingsChangeConfirmation(base, { ...base, termFontSize: 16 }), null);
+    assert.match(settingsChangeConfirmation(base, { ...base, theme: "blade" }).reason, /theme/);
     assert.match(settingsChangeConfirmation(base, { ...base, externalIpLookup: true }).reason, /externalIpLookup/);
     assert.equal(
         settingsChangeConfirmation({ ...base, externalIpLookup: true }, { ...base, externalIpLookup: false }),

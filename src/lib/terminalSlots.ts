@@ -4,9 +4,11 @@
 // the failure path unit-testable without a real terminal.
 
 // A live Terminal is told apart from the {} reservation placeholder
-// by its close method; that is the only member this policy touches.
+// by its close method; shutdown also clears onclosed so teardown
+// does not re-enter the exit path.
 export interface TerminalSlotHolder {
     close?: () => void;
+    onclosed?: (code: number, signal?: number) => void;
 }
 
 export type TerminalSlot = TerminalSlotHolder | null;

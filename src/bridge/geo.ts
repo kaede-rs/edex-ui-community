@@ -14,8 +14,11 @@ export function registerGeoBridge(ctx: BootContext): void {
     let warnedNoCredentials = false;
     let pruned = false;
 
-    // One-time per run: a cached copy past the EULA 30-day window
-    // (or of unknown age) is deleted when GeoIP cannot refresh it.
+    // Once per cannot-run episode: a cached copy past the EULA
+    // 30-day window (or of unknown age) is deleted when GeoIP
+    // cannot refresh it. Re-armed whenever GeoIP can run again,
+    // so an enable -> disable transition prunes too instead of
+    // only the first disable of the session.
     function pruneOnce() {
         if (pruned) return;
         pruned = true;
@@ -42,6 +45,7 @@ export function registerGeoBridge(ctx: BootContext): void {
             pruneOnce();
             return null;
         }
+        pruned = false;
         return settings;
     }
 

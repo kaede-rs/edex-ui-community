@@ -9,6 +9,9 @@
 import * as nodeFs from "node:fs";
 import * as nodePath from "node:path";
 import {
+    hasHomeAgentDotdir,
+    HOME_AGENT_DOTDIRS,
+    isHomeDirSegments,
     isSensitiveBasename,
     isSensitiveSegment,
     PSEUDO_ROOT_SEGMENTS,
@@ -141,6 +144,7 @@ interface ListingContext {
     dirLastSegments: string[];
     dirLastPairs: string[];
     dirIsRunUserDir: boolean;
+    dirIsHomeDir: boolean;
     // Per-listing memos: many symlinks share one target/dir, and
     // the verdicts are pure functions of those strings.
     sensitiveRealMemo: Map<string, boolean>;
@@ -447,6 +451,9 @@ export class FsCapabilities {
             return true;
         }
         if (segments.some((segment) => isSensitiveSegment(segment))) return true;
+        // Agent dotdir directly under a home directory: whole
+        // tree sensitive; the project spelling stays readable.
+        if (hasHomeAgentDotdir(segments)) return true;
         for (let i = 0; i + 1 < segments.length; i++) {
             if (SENSITIVE_PAIRS.has(`${segments[i]}/${segments[i + 1]}`)) return true;
             if (
@@ -834,6 +841,9 @@ export class FsCapabilities {
             // children (System32/config/SAM listed from config/).
             dirLastPairs: [...new Set([lastPairLower(dirNormalized), lastPairLower(dirReal)])],
             dirIsRunUserDir: isRunUserDir(dirNormalized) || isRunUserDir(dirReal),
+            // A home dir is listable, but its agent dotdirs are
+            // sensitive children (hasHomeAgentDotdir).
+            dirIsHomeDir: isHomeDirSegments(segmentsLower(dirNormalized)) || isHomeDirSegments(segmentsLower(dirReal)),
             sensitiveRealMemo: new Map(),
             pseudoDirMemo: new Map(),
             escapeDirMemo: new Map(),
@@ -849,7 +859,8 @@ export class FsCapabilities {
             isSensitiveBasename(baseLower) ||
             ctx.dirLastSegments.some((segment) => SENSITIVE_PAIRS.has(`${segment}/${baseLower}`)) ||
             ctx.dirLastPairs.some((pair) => SENSITIVE_TRIPLES.has(`${pair}/${baseLower}`)) ||
-            (ctx.dirIsRunUserDir && (baseLower === "gnupg" || baseLower === "keyring"))
+            (ctx.dirIsRunUserDir && (baseLower === "gnupg" || baseLower === "keyring")) ||
+            (ctx.dirIsHomeDir && HOME_AGENT_DOTDIRS.has(baseLower))
         );
     }
 

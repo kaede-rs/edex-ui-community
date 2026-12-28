@@ -199,7 +199,9 @@ function loadSettings(settingsFile: string): BootSettings {
     // Broken/missing file falls through with defaults only: raw
     // defaults carry shellArgs as a string and no env record, and
     // returning them unnormalized crashed shell resolution later.
-    const settings = { ...defaults } as unknown as BootSettings;
+    // Start from the normalized shape (shellArgs re-split from
+    // raw below, env normalized after the per-key merge).
+    const settings: BootSettings = { ...defaults, shellArgs: [], env: {} };
     // Raw shellArgs as written: the per-key schema splits by
     // platform alone, but the split depends on the configured
     // shell kind (Git-Bash vs cmd on Windows), known only after

@@ -141,10 +141,15 @@ export function registerShortcutsBridge(ctx: BootContext): void {
                 failed.push(s.trigger as string);
                 continue;
             }
+            // App actions are an enum: accept any case ("TAB_x",
+            // "copy") and forward the canonical spelling, since
+            // the renderer compares uppercase. Shell actions are
+            // commands and keep their exact case.
+            const appAction = s.type === "app" && typeof s.action === "string" ? s.action.toUpperCase() : s.action;
             if (
                 s.type === "app" &&
-                s.action !== "TAB_X" &&
-                !(APP_SHORTCUT_ACTIONS as readonly string[]).includes(s.action as string)
+                appAction !== "TAB_X" &&
+                !(APP_SHORTCUT_ACTIONS as readonly string[]).includes(appAction as string)
             ) {
                 failed.push(s.trigger as string);
                 continue;
@@ -154,12 +159,19 @@ export function registerShortcutsBridge(ctx: BootContext): void {
                 continue;
             }
             const expansions =
-                s.type === "app" && s.action === "TAB_X"
+                s.type === "app" && appAction === "TAB_X"
                     ? [1, 2, 3, 4, 5].map((i) => ({
-                          trigger: (s.trigger as string).replace("X", String(i)),
+                          // First x/X in the trigger is the tab
+                          // placeholder, either case ("Ctrl+x").
+                          trigger: (s.trigger as string).replace(/x/i, String(i)),
                           descriptor: { ...s, action: `TAB_${i}` },
                       }))
-                    : [{ trigger: s.trigger as string, descriptor: s }];
+                    : [
+                          {
+                              trigger: s.trigger as string,
+                              descriptor: s.type === "app" ? { ...s, action: appAction } : s,
+                          },
+                      ];
             for (const { trigger, descriptor } of expansions) {
                 // Accelerators are case-insensitive to the OS: "Ctrl+K" and "ctrl+k" are the same claim, so
                 // normalize before duplicate detection or the later entry silently overwrites the earlier.

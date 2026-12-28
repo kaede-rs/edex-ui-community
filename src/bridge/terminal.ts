@@ -12,7 +12,11 @@ export interface TerminalLike {
     token: string;
     whenListening: Promise<void>;
     _ttyExited: boolean;
-    _cwd?: string;
+    // Always present on TerminalServer, undefined until the cwd
+    // probe first lands (exactOptionalPropertyTypes: an optional
+    // _cwd?: string would reject the real class).
+    _cwd: string | undefined;
+    _process: string | undefined;
     close(): void;
     /** renderer -> terminal commands ("Renderer startup" | "Resize") */
     handleRendererMessage(args: unknown[]): void;
@@ -37,7 +41,9 @@ export interface TerminalSpawnDeps {
     settings: { shell: string; shellArgs: string[]; cwd: string };
     cleanEnv: Record<string, string | undefined>;
     extraTtys: ExtraTerminals;
-    getMainTty: () => TerminalLike;
+    // Null until the main terminal binds (and after shutdown):
+    // spawn falls back to the configured cwd then.
+    getMainTty: () => TerminalLike | null;
     // How long a spawned extra terminal may sit without a client
     // connecting before it is reaped and its slot freed (renderer
     // mount failure / crash after spawn). Test seam; production
@@ -125,7 +131,7 @@ export function registerTerminalSpawn(ctx: BootContext, deps: TerminalSpawnDeps)
                 term = new Terminal({
                     shell: settings.shell,
                     params: settings.shellArgs,
-                    cwd: getMainTty()._cwd || settings.cwd,
+                    cwd: getMainTty()?._cwd || settings.cwd,
                     env: cleanEnv,
                     port,
                     onCwdChange: (cwd) => fsCaps.grantRoot(cwd),

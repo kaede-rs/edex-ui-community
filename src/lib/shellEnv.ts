@@ -1,4 +1,4 @@
-import { shellBasename } from "./shellQuote.js";
+import { POSIX_SHELLS_WITH_FISH, shellBasename } from "./shellQuote.js";
 
 // Login-shell env, shell-env's contract (win32 and non-POSIX shells = process.env; else `-ilc`
 // delimiter-wrapped `command env`, ANSI stripped, KEY=value parsed) but owned here: shell-env
@@ -33,11 +33,11 @@ function parseEnv(stdout: string): Record<string, string> {
 }
 
 // Shells whose `-ilc` runs the POSIX command below as written: the POSIX set from shellQuote
-// plus fish (`echo -n`, `command env` and `exit` all mean the same there). pwsh/nu/elvish/cmd,
-// csh/tcsh, xonsh and unknown names reject or misparse `-ilc`, so spawning them only to fail
-// into the caller's process.env fallback hides why the login env is missing; they take the
-// fallback up front, with a warning naming the shell.
-const READABLE_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "pdksh", "oksh", "yash", "fish"]);
+// plus fish (`echo -n`, `command env` and `exit` all mean the same there), i.e.
+// POSIX_SHELLS_WITH_FISH. pwsh/nu/elvish/cmd, csh/tcsh, xonsh and unknown names reject or
+// misparse `-ilc`, so spawning them only to fail into the caller's process.env fallback hides
+// why the login env is missing; they take the fallback up front, with a warning naming the shell.
+const READABLE_SHELLS = POSIX_SHELLS_WITH_FISH;
 
 export async function readShellEnv(
     shell: string,

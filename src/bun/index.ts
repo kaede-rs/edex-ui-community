@@ -18,7 +18,6 @@ import { registerShellBridge } from "../bridge/shell.js";
 import { registerShortcutsBridge } from "../bridge/shortcuts.js";
 import { registerSysinfoBridge } from "../bridge/sysinfo.js";
 import { registerTerminalBridge, registerTerminalSpawn, terminalRegistry } from "../bridge/terminal.js";
-import type { TerminalLike } from "../bridge/terminal.js";
 import { registerUpdateBridge } from "../bridge/update.js";
 import { registerWindowBridge } from "../bridge/window.js";
 
@@ -95,7 +94,7 @@ async function startTerminal(ctx: BootContext, info: TerminalBootInfo): Promise<
         );
         ctx.setActualTerminalPort(bound.port);
     }
-    terminalRegistry.set(mainTerminal.port, mainTerminal as unknown as TerminalLike);
+    terminalRegistry.set(mainTerminal.port, mainTerminal);
     mainTerminal.onopened = () => info.onFrontendConnected();
     mainTerminal.onresized = (cols, rows) => log.info("Resized TTY to ", cols, rows);
     mainTerminal.ondisconnected = () => info.onFrontendDisconnected();
@@ -107,11 +106,11 @@ async function startTerminal(ctx: BootContext, info: TerminalBootInfo): Promise<
     const basePort = bound.port + 2;
     for (let i = 0; i < 4 && basePort + i <= 65535; i++) extraTtys[basePort + i] = null;
     registerTerminalSpawn(ctx, {
-        Terminal: TerminalServer as never,
+        Terminal: TerminalServer,
         settings: { shell: info.shell, shellArgs: info.shellArgs, cwd: info.cwd },
         cleanEnv: info.env,
         extraTtys,
-        getMainTty: () => mainTerminal as unknown as TerminalLike,
+        getMainTty: () => mainTerminal,
     });
 }
 
@@ -135,10 +134,9 @@ await boot({
                 mainTerminal = null;
             }
             for (const entry of Object.values(extraTtys)) {
-                const term = entry as TerminalServer | null;
-                if (term && typeof term.close === "function") {
-                    term.onclosed = () => {};
-                    term.close();
+                if (entry && typeof entry.close === "function") {
+                    entry.onclosed = () => {};
+                    entry.close();
                 }
             }
             extraTtys = {};

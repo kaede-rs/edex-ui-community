@@ -46,10 +46,16 @@ export interface SanitizedIcon {
 // positive finite numbers (numeric strings in the shipped file
 // coerce; null/string payloads drop the entry, and the renderer
 // falls back to its generic icon), and the svg must carry no
-// <script> or on*= handler. Lightweight by design — a full SVG
-// sanitizer for a bundled asset is out of scope.
+// active content: <script>, on*= handlers however separated
+// ("/onload=" is valid markup), <style> (document-global CSS
+// once inlined), <a> (click target), <foreignObject> (embedded
+// HTML), or SMIL <animate>/<set> (can retarget href). Rejection
+// is whole-icon, never regex-stripping, so malformed nesting
+// cannot smuggle a survivor past. Lightweight by design — a
+// full SVG sanitizer for a bundled asset is out of scope.
 const MAX_ICON_DIMENSION = 100_000;
-const UNSAFE_SVG = /<script\b|\son[a-z]+\s*=/i;
+const UNSAFE_SVG =
+    /<script\b|<\/?(?:style|a|foreignObject|animate(?:Transform|Motion|Color)?|set)\b|[\s/]on[a-z]+\s*=/i;
 
 export function sanitizeIcon(value: unknown): SanitizedIcon | null {
     if (!value || typeof value !== "object") return null;

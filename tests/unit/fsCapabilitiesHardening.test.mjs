@@ -199,7 +199,8 @@ test("shellQuote rejects control chars and quotes per shell kind", () => {
 
 test("confirmation diffs: shell/shellArgs/env keys/cwd/pingAddr, unreadable baseline prompts", () => {
     const current = { shell: "bash", shellArgs: "", env: { FOO: "1", OLD: "x" }, cwd: "/home/x", pingAddr: "1.1.1.1" };
-    assert.equal(settingsChangeConfirmation(current, { ...current, theme: "blade" }), null);
+    assert.equal(settingsChangeConfirmation(current, { ...current, termFontSize: 16 }), null);
+    assert.match(settingsChangeConfirmation(current, { ...current, theme: "blade" }).reason, /theme/);
     const shell = settingsChangeConfirmation(current, { ...current, shell: "/bin/zsh" });
     assert.match(shell.detail, /shell: bash -> \/bin\/zsh/);
     const env = settingsChangeConfirmation(current, { ...current, env: { FOO: "2", NEW: "y" } });
@@ -214,7 +215,7 @@ test("confirmation diffs: shell/shellArgs/env keys/cwd/pingAddr, unreadable base
     assert.match(settingsChangeConfirmation(null, { shell: "zsh" }).reason, /shell/);
     assert.match(settingsChangeConfirmation(null, { env: { FOO: "x" } }).reason, /env/);
     assert.match(settingsChangeConfirmation(null, { shellArgs: "--login" }).reason, /shellArgs/);
-    assert.equal(settingsChangeConfirmation(null, { theme: "blade" }), null);
+    assert.match(settingsChangeConfirmation(null, { theme: "blade" }).reason, /theme/);
     assert.equal(settingsChangeConfirmation(null, { shellArgs: "", env: {} }), null);
 });
 

@@ -12,7 +12,16 @@ type ShellKind = "cmd" | "powershell" | "fish" | "posix" | "unknown";
 
 // Shells with POSIX single-quote rules ('\'' escape). csh/tcsh, elvish/nu/xonsh deliberately
 // absent (different rules): they fall to "unknown" and quote-bearing paths are refused.
-const POSIX_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "pdksh", "oksh", "yash"]);
+// Shared shell-name sets live here so quoting, shellArgs splitting
+// (settingsNormalize) and the login-env probe (shellEnv) cannot
+// drift apart; consumers whose fish handling differs say so by
+// picking POSIX_SHELLS_WITH_FISH instead of re-listing names.
+export const POSIX_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "pdksh", "oksh", "yash"]);
+// POSIX set plus fish: fish arg splitting and its `-ilc` env probe
+// follow the POSIX forms, but its quoting escapes differ, so
+// shellKind keeps fish separate above.
+export const POSIX_SHELLS_WITH_FISH = new Set([...POSIX_SHELLS, "fish"]);
+export const POWERSHELL_SHELLS = new Set(["powershell", "pwsh", "powershell-preview"]);
 
 // Normalized shell basename, shared with terminalServer's
 // login-flag lookup: path stripped (either separator),
@@ -28,7 +37,7 @@ function shellKind(shell: string | undefined, platform: string | undefined): She
     const base = shellBasename(shell);
     if (!base) return platform === "win32" ? "powershell" : "posix";
     if (base === "cmd") return "cmd";
-    if (base === "powershell" || base === "pwsh" || base === "powershell-preview") return "powershell";
+    if (POWERSHELL_SHELLS.has(base)) return "powershell";
     if (base === "fish") return "fish";
     if (POSIX_SHELLS.has(base)) return "posix";
     return "unknown";

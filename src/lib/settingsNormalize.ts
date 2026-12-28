@@ -2,6 +2,7 @@
 // so schema/boot/confirmPolicy import it without a cycle. Throws on violation (messages are
 // the settings error surface) — except denylisted env keys, dropped with a warning so an old
 // settings file carrying one keeps its other entries instead of losing env entirely.
+import { POSIX_SHELLS_WITH_FISH, POWERSHELL_SHELLS, shellBasename } from "./shellQuote.js";
 const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 // Loader/interpreter injection keys must never come from settings
 // env: they would execute code in the shell at the next launch.
@@ -446,6 +447,20 @@ const ENV_DENYLIST = new Set([
     "NODE_REPL_HISTORY",
     "REDISCLI_HISTFILE",
     "LESSHISTFILE",
+    // Linker/compiler/pkg-config search paths (LIBRARY_PATH is
+    // the link-time LD_LIBRARY_PATH, CPATH the include-path
+    // twin, PKG_CONFIG_PATH picks .pc files whose flags name
+    // libraries/commands) and environment-identity redirects:
+    // CONDA_PREFIX/VIRTUAL_ENV move which interpreter+packages
+    // resolve, MISE_DATA_DIR where mise installs/finds tools.
+    // CARGO_TARGET_<triple>_RUNNER is a pattern in
+    // isDeniedSettingsEnvKey (the runner cargo executes).
+    "LIBRARY_PATH",
+    "CPATH",
+    "PKG_CONFIG_PATH",
+    "CONDA_PREFIX",
+    "MISE_DATA_DIR",
+    "VIRTUAL_ENV",
 ]);
 
 export function isDeniedSettingsEnvKey(key: string): boolean {
@@ -491,7 +506,10 @@ export function isDeniedSettingsEnvKey(key: string): boolean {
         upper.startsWith("AWS_ENDPOINT_URL_") ||
         // ANSIBLE_* configures every ansible run (config, inventory,
         // vault password file, callback/lookup plugin paths).
-        upper.startsWith("ANSIBLE_")
+        upper.startsWith("ANSIBLE_") ||
+        // CARGO_TARGET_<triple>_RUNNER names the program cargo
+        // executes for every test/run of that target.
+        /^CARGO_TARGET_.+_RUNNER$/.test(upper)
     );
 }
 
@@ -571,18 +589,14 @@ export function normalizeEnv(
 // Shell kind for arg splitting, by basename like shellQuote:
 // platform alone mis-splits Git-Bash on Windows (backslash is an
 // escape there, not a path separator) and cmd (single quotes are
-// ordinary characters, not grouping). Unknown/absent shell keeps
-// the platform default below.
-const POSIX_ARG_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "pdksh", "oksh", "yash", "fish"]);
-
+// ordinary characters, not grouping). Fish splits args the POSIX
+// way (POSIX_SHELLS_WITH_FISH) even though its quoting differs.
+// Unknown/absent shell keeps the platform default below.
 function shellArgKind(shell: string | undefined, platform: string): "posix" | "powershell" | "cmd" {
-    const base = (typeof shell === "string" ? shell.split(/[\\/]/).pop() || "" : "")
-        .toLowerCase()
-        .replace(/^-/, "")
-        .replace(/\.exe$/, "");
+    const base = shellBasename(shell);
     if (base === "cmd") return "cmd";
-    if (base === "powershell" || base === "pwsh" || base === "powershell-preview") return "powershell";
-    if (POSIX_ARG_SHELLS.has(base)) return "posix";
+    if (POWERSHELL_SHELLS.has(base)) return "powershell";
+    if (POSIX_SHELLS_WITH_FISH.has(base)) return "posix";
     return platform === "win32" ? "powershell" : "posix";
 }
 

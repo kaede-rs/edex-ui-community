@@ -156,7 +156,7 @@ export function registerSettingsBridge(ctx: BootContext): void {
                 }
                 if (!confirmation) return null;
                 return {
-                    title: "Allow shell settings change?",
+                    title: "Allow settings change?",
                     detail:
                         `The UI requested a change to: ${confirmation.reason}. ` +
                         `This takes effect at the next launch.\n\n${confirmation.detail}`,
@@ -210,18 +210,88 @@ export function registerSettingsBridge(ctx: BootContext): void {
 // Theme/keyboard hotswitch overrides. Registered with the
 // other handlers at boot because the renderer reads them
 // during its own boot; the values live here, not in _boot.
+// Switching away from the stored setting confirms in main,
+// like the same change through saveSettings (confirmPolicy):
+// the override loads a userData keyboard/theme file for the
+// rest of the session, so it must not be the unconfirmed
+// spelling of a confirmed persistence change. Matching the
+// stored setting (the save-then-hotswitch flow) and clearing
+// back to it never prompt.
 export function registerSettingsOverrides(ctx: BootContext): void {
-    const { requireName } = ctx;
+    const { requireName, confirmInMain, reject, readJsonFile } = ctx;
+    const { settingsFile } = ctx.paths;
     let themeOverride: string | null = null;
     let kbOverride: string | null = null;
     registerInvoke("settings", "getThemeOverride", () => themeOverride);
     registerInvoke("settings", "getKbOverride", () => kbOverride);
-    registerInvoke("settings", "setThemeOverride", (name) => {
-        themeOverride = name === null ? null : requireName(name, "theme override name");
+
+    async function setOverride(
+        kind: "keyboard" | "theme",
+        name: unknown,
+        current: () => string | null,
+        apply: (value: string | null) => void
+    ): Promise<boolean> {
+        if (name === null) {
+            apply(null);
+            return true;
+        }
+        const next = requireName(name, `${kind} override name`);
+        await confirmBaselineChange({
+            judge: () => {
+                // Effective value: a live override wins over the
+                // stored setting; an unreadable settings file
+                // leaves the stored value unknown, not default.
+                let stored: unknown;
+                let storedKnown = true;
+                try {
+                    const parsed = readJsonFile(settingsFile) as Record<string, unknown> | null;
+                    stored = parsed && typeof parsed === "object" ? parsed[kind] : undefined;
+                } catch (err) {
+                    // Missing file is a fresh config (boot
+                    // defaults); any other failure is unknown.
+                    storedKnown = (err as NodeJS.ErrnoException).code === "ENOENT";
+                }
+                const effective = current() ?? (typeof stored === "string" ? stored : undefined);
+                if (effective === next) return null;
+                if (effective === undefined && storedKnown && next === (kind === "keyboard" ? "en-US" : "tron")) {
+                    return null;
+                }
+                return {
+                    title: `Allow ${kind} switch?`,
+                    detail:
+                        `The UI requested switching the ${kind} for this session:\n\n` +
+                        `${kind}: ${effective ?? "(unknown)"} -> ${next}`,
+                    refusalAction: `${kind} override`,
+                    key: JSON.stringify([kind, effective ?? null, storedKnown, next]),
+                };
+            },
+            confirm: confirmInMain,
+            reject,
+            changedMessage: `${kind} override denied: ${kind} changed while confirming, try again`,
+            contentKey: JSON.stringify([kind, next]),
+        });
+        apply(next);
         return true;
-    });
-    registerInvoke("settings", "setKbOverride", (name) => {
-        kbOverride = name === null ? null : requireName(name, "keyboard override name");
-        return true;
-    });
+    }
+
+    registerInvoke("settings", "setThemeOverride", (name) =>
+        setOverride(
+            "theme",
+            name,
+            () => themeOverride,
+            (value) => {
+                themeOverride = value;
+            }
+        )
+    );
+    registerInvoke("settings", "setKbOverride", (name) =>
+        setOverride(
+            "keyboard",
+            name,
+            () => kbOverride,
+            (value) => {
+                kbOverride = value;
+            }
+        )
+    );
 }

@@ -203,8 +203,20 @@ export class SysinfoService {
             }, 10000);
             this.statsTimer.unref();
         }
+        // The retire timer arms with the first worker (spawnWorker)
+        // and disarms when the last one exits: an idle service
+        // with no pool must not wake every 5s for its whole life.
+    }
+
+    private armRetireTimer(): void {
+        if (this.retireTimer || this.disposed) return;
         this.retireTimer = setInterval(() => this.retireIdleWorkers(), 5000);
         this.retireTimer.unref();
+    }
+
+    private disarmRetireTimer(): void {
+        if (this.retireTimer) clearInterval(this.retireTimer);
+        this.retireTimer = null;
     }
 
     // RPC "sysinfo.call": valibot boundary schema; issue messages
@@ -283,7 +295,7 @@ export class SysinfoService {
         this.disposed = true;
         this.setPollerActive(false);
         this.poller.subscribed = false;
-        if (this.retireTimer) clearInterval(this.retireTimer);
+        this.disarmRetireTimer();
         if (this.statsTimer) clearInterval(this.statsTimer);
         if (this.respawnTimer) clearTimeout(this.respawnTimer);
         this.releaseFallbackPowerShell();
@@ -361,6 +373,7 @@ export class SysinfoService {
         // fallback's must not linger beside it.
         this.releaseFallbackPowerShell();
         this.workers.set(entry.id, entry);
+        this.armRetireTimer();
         worker.onmessage = (event: MessageEvent<unknown>) => this.onWorkerMessage(entry, event.data);
         // Bun Workers have no exit event; an uncaught error is the
         // crash signal. Terminate so a half-dead worker cannot
@@ -407,6 +420,7 @@ export class SysinfoService {
         if (entry.exited) return;
         entry.exited = true;
         this.workers.delete(entry.id);
+        if (this.workers.size === 0) this.disarmRetireTimer();
         for (const id of entry.pending) {
             const pending = this.queue.get(id);
             if (pending) {

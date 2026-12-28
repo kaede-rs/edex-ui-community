@@ -108,7 +108,9 @@ function _registerTerminalTicker(fn: () => void): () => void {
 const EARLY_BUFFER_CAP = 256 * 1024;
 // Pre-spawn queued input cap, aligned with the early-output cap:
 // the queue only lives until first Resize/500ms, so a bigger
-// backlog is a flood, not a paste worth keeping whole.
+// backlog is a flood, not a paste worth keeping whole. Overflow
+// drops the newest frame whole (never drop-oldest): losing the
+// head of a bracketed paste would type its tail as keystrokes.
 const QUEUED_INPUT_CAP = EARLY_BUFFER_CAP;
 // Trim slack: copying the whole 256KiB early buffer on every
 // pre-connect chunk made a flood quadratic; trim only once the
@@ -733,18 +735,15 @@ export class TerminalServer {
     write(data: string): void {
         if (this._ttyExited || this._tornDown) return;
         if (!this._proc) {
-            // Bounded like the output buffers (drop-oldest): ws
-            // frames are 1MiB and spawn waits for Resize, so an
-            // uncapped queue is an OOM from repeated frames.
-            if (data.length >= QUEUED_INPUT_CAP) {
-                this._queuedInput.clear();
-                this._queuedInput.push(data.slice(-QUEUED_INPUT_CAP));
-            } else {
-                this._queuedInput.push(data);
-            }
-            // A tail cut can split a surrogate pair; trim drops
-            // the orphaned low half instead of feeding it to the PTY.
-            this._queuedInput.trim(QUEUED_INPUT_CAP, 0, false);
+            // Bounded, drop-newest: ws frames are 1MiB and spawn
+            // waits for Resize, so an uncapped queue is an OOM
+            // from repeated frames. A frame that would overflow
+            // is discarded whole instead of trimming the head:
+            // the head may be a bracketed-paste start marker, and
+            // its tail must not execute as keystrokes. Earlier
+            // queued input is untouched.
+            if (this._queuedInput.length + data.length > QUEUED_INPUT_CAP) return;
+            this._queuedInput.push(data);
             return;
         }
         try {

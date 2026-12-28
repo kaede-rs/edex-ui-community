@@ -45,7 +45,7 @@ test("uncaughtException handler is reentry-guarded and always exits", () => {
     assert.match(boot, /process\.on\("uncaughtException"/);
     // Placeholder extra-tty slots have no close() to call.
     const index = source("src/bun/index.ts");
-    assert.match(index, /typeof term\.close === "function"/);
+    assert.match(index, /typeof entry\.close === "function"/);
 });
 
 test("lockfile-rewriting install scripts are gone", () => {

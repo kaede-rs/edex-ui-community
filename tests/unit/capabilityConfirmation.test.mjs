@@ -65,9 +65,10 @@ test("fs capabilities: mounts grant nothing until grantMount picks one", () => {
     assert.equal(caps.canList(path.join(base, "etc")).ok, true);
 });
 
-test("settings confirmation: only shell/shellArgs/env changes prompt", () => {
+test("settings confirmation: shell/shellArgs/env/keyboard/theme changes prompt, ordinary saves do not", () => {
     const current = { shell: "bash", shellArgs: "", env: {}, theme: "tron" };
-    assert.equal(settingsChangeConfirmation(current, { ...current, theme: "blade" }), null);
+    assert.equal(settingsChangeConfirmation(current, { ...current, termFontSize: 16 }), null);
+    assert.match(settingsChangeConfirmation(current, { ...current, theme: "blade" }).reason, /theme/);
     assert.equal(settingsChangeConfirmation(current, { ...current, env: "" }), null);
     assert.equal(settingsChangeConfirmation(current, { ...current, shellArgs: [] }), null);
     assert.match(settingsChangeConfirmation(current, { ...current, shell: "zsh" }).reason, /shell/);

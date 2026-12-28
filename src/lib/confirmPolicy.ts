@@ -1,5 +1,5 @@
 // Which bridge writes prompt in main: renderer script is shell-equivalent, so
-// persistence (shell/env/cwd/pingAddr, GeoIP credentials, shell shortcuts) confirms
+// persistence (shell/env/cwd/pingAddr/keyboard/theme, GeoIP credentials, shell shortcuts) confirms
 // showing the actual diff (env values shown, secret-looking ones masked; GeoIP
 // credential values never shown); ordinary saves never prompt, and an unreadable
 // baseline is not "no change".
@@ -13,6 +13,8 @@ export interface ConfirmSettings {
     shell?: unknown;
     cwd?: unknown;
     pingAddr?: unknown;
+    keyboard?: unknown;
+    theme?: unknown;
     geoIpLookup?: unknown;
     externalIpLookup?: unknown;
     updateCheck?: unknown;
@@ -154,9 +156,11 @@ function envKeyDiff(currentEnv: Record<string, unknown>, nextEnv: Record<string,
     return parts.join("; ");
 }
 
-// { reason, detail } when shell/shellArgs/env/cwd/pingAddr change vs disk, else null:
-// cwd picks the next terminal dir (and FS seed root), pingAddr a network target —
-// neither flips silently. Unchanged values never prompt.
+// { reason, detail } when shell/shellArgs/env/cwd/pingAddr/keyboard/theme change vs
+// disk, else null: cwd picks the next terminal dir (and FS seed root), pingAddr a
+// network target, keyboard/theme pick which userData layout/theme file loads at
+// next launch (a keyboard layout remaps what typing sends) — none flips silently.
+// Unchanged values never prompt.
 export function settingsChangeConfirmation(current: unknown, next: unknown): { reason: string; detail: string } | null {
     if (!next || typeof next !== "object") return null;
     const nextSettings = next as ConfirmSettings;
@@ -168,7 +172,7 @@ export function settingsChangeConfirmation(current: unknown, next: unknown): { r
     // so a missing key resets to the boot default at next launch.
     // Dropping a meaningful baseline value prompts like changing it
     // (saveSettings({}) must not wipe shell/env/credentials silently).
-    const scalarChange = (key: "shell" | "cwd" | "pingAddr", defaultValue?: string): void => {
+    const scalarChange = (key: "shell" | "cwd" | "pingAddr" | "keyboard" | "theme", defaultValue?: string): void => {
         if (nextSettings[key] === undefined) {
             const before = baseline?.[key];
             if (typeof before === "string" && before !== "" && before !== defaultValue) {
@@ -187,6 +191,9 @@ export function settingsChangeConfirmation(current: unknown, next: unknown): { r
     scalarChange("shell");
     scalarChange("cwd");
     scalarChange("pingAddr", "1.1.1.1");
+    // Boot defaults (bootDefaults): keyboard en-US, theme tron.
+    scalarChange("keyboard", "en-US");
+    scalarChange("theme", "tron");
     // GeoIP opt-in/credentials enable a network download and store a secret; only key names are shown.
     // Defaults (bootDefaults): geoIpLookup false, externalIpLookup
     // true, port 3000 — omission resets to those, so compare the
@@ -303,10 +310,14 @@ export function shellShortcutsConfirmationDetail(onDisk: unknown, next: unknown)
 // alone, so a default pair cannot bless undoing the user's edit.
 function appShortcutPairs(trigger: unknown, action: unknown, platform: string | undefined): [string, string][] {
     if (typeof trigger !== "string" || typeof action !== "string") return [];
+    // App actions compare in canonical case, like registerAll:
+    // an on-disk "TAB_x" / "Ctrl+x" entry is the same claim as
+    // the expanded TAB_1..TAB_5 pairs it registers.
+    const canonical = action.toUpperCase();
     const expanded: [string, string][] =
-        action === "TAB_X"
-            ? [1, 2, 3, 4, 5].map((i) => [trigger.replace("X", String(i)), `TAB_${i}`] as [string, string])
-            : [[trigger, action]];
+        canonical === "TAB_X"
+            ? [1, 2, 3, 4, 5].map((i) => [trigger.replace(/x/i, String(i)), `TAB_${i}`] as [string, string])
+            : [[trigger, canonical]];
     const pairs: [string, string][] = [];
     for (const [t, a] of expanded) {
         pairs.push([t, a]);
