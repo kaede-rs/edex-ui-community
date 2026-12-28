@@ -204,11 +204,13 @@ test("grantMount: symlink swapped to another mount during the dialog grants noth
 });
 
 test("grantMount: mount known by alias spelling matches its real form (darwin /var)", () => {
-    // macOS: mount candidates spelled /var/folders/... resolve
-    // to /private/var/folders/...; a request through a symlink
-    // must still be recognized as that known mount (it was
-    // refused as "not a known mount root" before the dialog),
-    // while the dialog pin still rejects a swapped target.
+    // macOS: the probe realpaths /Volumes candidates async, so
+    // mount roots arrive canonical (/private/var/...); a request
+    // through a symlink spelling must still be recognized as
+    // that known mount (it was refused as "not a known mount
+    // root" before the dialog), while the dialog pin still
+    // rejects a swapped target. Mount roots themselves are
+    // never sync-realpath'd (dead-mount hang on refresh).
     const spelledA = "/var/folders/x/a";
     const spelledB = "/var/folders/x/b";
     const realA = "/private/var/folders/x/a";
@@ -231,7 +233,7 @@ test("grantMount: mount known by alias spelling matches its real form (darwin /v
         fsImpl: fakeFs,
         pathImpl: path.posix,
         platform: "darwin",
-        mountRoots: [spelledA, spelledB],
+        mountRoots: [realA, realB],
     });
     assert.equal(caps.mountGrantVerdict("/var/folders/x/link").known, true, "alias-spelled mount recognized");
     // Swapped during the dialog: pin names A, link now resolves to B.

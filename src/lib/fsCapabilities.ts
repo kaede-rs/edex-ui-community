@@ -10,9 +10,9 @@ import * as nodeFs from "node:fs";
 import * as nodePath from "node:path";
 import {
     isSensitiveBasename,
+    isSensitiveSegment,
     PSEUDO_ROOT_SEGMENTS,
     SENSITIVE_PAIRS,
-    SENSITIVE_SEGMENTS,
     SENSITIVE_TRIPLES,
     WRITE_CONFIRM_FILES,
     WRITE_CONFIRM_SUFFIXES,
@@ -427,7 +427,7 @@ export class FsCapabilities {
         if (this.path.sep === "/" && candidate.startsWith("/") && PSEUDO_ROOT_SEGMENTS.has(segments[0] || "")) {
             return true;
         }
-        if (segments.some((segment) => SENSITIVE_SEGMENTS.has(segment))) return true;
+        if (segments.some((segment) => isSensitiveSegment(segment))) return true;
         for (let i = 0; i + 1 < segments.length; i++) {
             if (SENSITIVE_PAIRS.has(`${segments[i]}/${segments[i + 1]}`)) return true;
             if (
@@ -537,21 +537,16 @@ export class FsCapabilities {
         return this.platform === "win32" ? canonicalUncPath(this._normalize(dir)) : null;
     }
 
-    // Known mounts keyed by spelled and real form both: the
-    // probe may report an alias spelling (/var/... on macOS)
-    // while a request through a symlink resolves to the real
-    // form (/private/var/...), and either must match. Filesystem
-    // roots skip the realpath (a drive root's real form is
-    // itself; sync-touching every drive on each refresh could
-    // hang on a dead mapped drive).
+    // Known mounts keyed by spelled form only, never
+    // sync-realpath'd: refresh applies every mount the OS
+    // reports, and one dead network mount hung main here before
+    // any user action on it. The probe supplies canonical roots
+    // (drive roots, /proc/mounts mountpoints, darwin volumes
+    // realpath'd async under the refresher timeout); an
+    // alias-spelled request still matches via isKnownMount's
+    // _real fallback on the requested path alone.
     private _mountKeySet(roots: string[]): Set<string> {
-        const keys = new Set<string>();
-        for (const root of roots) {
-            keys.add(this._key(root));
-            const normalized = this._normalize(root);
-            if (this.path.parse(normalized).root !== normalized) keys.add(this._key(this._real(root)));
-        }
-        return keys;
+        return new Set(roots.map((root) => this._key(root)));
     }
 
     setMountRoots(roots: string[]): void {
@@ -831,7 +826,7 @@ export class FsCapabilities {
     // run/user agent dirs. Shared by both record paths.
     private _childNameSensitive(ctx: ListingContext, baseLower: string): boolean {
         return (
-            SENSITIVE_SEGMENTS.has(baseLower) ||
+            isSensitiveSegment(baseLower) ||
             isSensitiveBasename(baseLower) ||
             ctx.dirLastSegments.some((segment) => SENSITIVE_PAIRS.has(`${segment}/${baseLower}`)) ||
             ctx.dirLastPairs.some((pair) => SENSITIVE_TRIPLES.has(`${pair}/${baseLower}`)) ||

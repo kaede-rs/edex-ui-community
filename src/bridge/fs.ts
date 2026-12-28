@@ -276,6 +276,29 @@ function writeContentPreview(content: string): string {
 
 type FsWriteDeps = Pick<BootContext, "fsCaps" | "requireAbsolutePath" | "reject" | "confirmInMain">;
 
+// Per-file save mutex: concurrent saves to one file serialize
+// their write phase (writeEditorFileLocked), so neither sees
+// the other's half-renamed state, spuriously rejects as
+// "changed", or leaves the recorded identity naming a
+// superseded inode. Validation/confirmation stay outside the
+// lock: identical double-invokes still coalesce into one
+// dialog, and a held dialog for one file blocks no other save.
+const editorSaveChains = new Map<string, Promise<void>>();
+
+function serializeEditorSave<T>(resolved: string, run: () => Promise<T>): Promise<T> {
+    const previous = editorSaveChains.get(resolved) ?? Promise.resolve();
+    const result = previous.then(run, run);
+    const tail = result.then(
+        () => {},
+        () => {}
+    );
+    editorSaveChains.set(resolved, tail);
+    void tail.then(() => {
+        if (editorSaveChains.get(resolved) === tail) editorSaveChains.delete(resolved);
+    });
+    return result;
+}
+
 async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: unknown): Promise<boolean> {
     const { fsCaps, requireAbsolutePath, reject, confirmInMain } = deps;
     const resolved = requireAbsolutePath(targetPath, "writeFile path");
@@ -299,7 +322,6 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
     // hardlink name gained or lost while confirming is a
     // different write than the one approved, re-checked below.
     const expectedNlink = beforeStat?.nlink ?? null;
-    let writtenIdentity: { dev: number; ino: number } | undefined;
     if (configTarget || hardlinked) {
         const realTarget = fsCaps.resolveWriteTarget(resolved);
         const newBytes = Buffer.byteLength(content as string, "utf-8");
@@ -337,6 +359,21 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
     if (!configTarget && fsCaps.requiresWriteConfirmation(resolved)) {
         reject("writeFile denied: file changed since it was opened in the editor");
     }
+    return serializeEditorSave(resolved, () => writeEditorFileLocked(deps, resolved, content as string, expectedNlink));
+}
+
+// Write phase of an editor save, serialized per file (see
+// serializeEditorSave): identity checks below therefore judge
+// the file as the previous save left it, recorded identity
+// included, never a concurrent save's intermediate state.
+async function writeEditorFileLocked(
+    deps: FsWriteDeps,
+    resolved: string,
+    content: string,
+    expectedNlink: number | null
+): Promise<boolean> {
+    const { fsCaps, reject } = deps;
+    let writtenIdentity: { dev: number; ino: number } | undefined;
     // Opened handle pins the recorded inode: swap after open cannot redirect a handle write, swap
     // before open fails identity check. Rename path re-checks identity just before renaming, so
     // only a swap inside that final window could be clobbered (unavoidable without renameat2).
@@ -353,7 +390,7 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
         }
         let tmp: string | null = null;
         try {
-            tmp = await writeTempFile(resolved, content as string);
+            tmp = await writeTempFile(resolved, content);
             const tmpStat = await fs.promises.stat(tmp);
             writtenIdentity = { dev: tmpStat.dev, ino: tmpStat.ino };
             await fs.promises.link(tmp, resolved);
@@ -371,7 +408,7 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
             try {
                 const created = await handle.stat();
                 writtenIdentity = { dev: created.dev, ino: created.ino };
-                await writeThroughHandle(handle, content as string);
+                await writeThroughHandle(handle, content);
                 await handle.chmod(0o666 & ~process.umask());
             } finally {
                 await handle.close();
@@ -397,7 +434,13 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
             if (!fsCaps.matchesRecordedIdentity(resolved, stat)) {
                 reject("writeFile denied: file changed since it was opened in the editor");
             }
-            if (expectedNlink === null || stat.nlink !== expectedNlink) {
+            // expectedNlink null = file missing at validation; it
+            // exists now with the recorded identity, so it is the
+            // file a serialized save just recreated (an external
+            // recreation would carry a different inode and fail
+            // the identity check above), not a change to refuse.
+            if (expectedNlink === null) expectedNlink = stat.nlink;
+            if (stat.nlink !== expectedNlink) {
                 reject("writeFile denied: file changed since it was opened in the editor");
             }
             writtenIdentity = { dev: stat.dev, ino: stat.ino };
@@ -406,18 +449,18 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
                 stat.nlink > 1 ||
                 (typeof process.getuid === "function" && stat.uid !== process.getuid());
             if (preserveInode) {
-                await writeThroughHandle(handle, content as string);
+                await writeThroughHandle(handle, content);
             } else {
                 let tmp: string | null = null;
                 try {
-                    tmp = await writeTempFile(resolved, content as string, { mode: stat.mode & 0o777 });
+                    tmp = await writeTempFile(resolved, content, { mode: stat.mode & 0o777 });
                 } catch (err) {
                     const code = (err as NodeJS.ErrnoException).code;
                     // Directory not writable but file is: rename impossible, pinned handle write is the only save.
                     // Other failures (ENOSPC etc.) must not fall back — truncating first loses old content for a
                     // write that may not fit.
                     if (code !== "EACCES" && code !== "EPERM" && code !== "EROFS") throw err;
-                    await writeThroughHandle(handle, content as string);
+                    await writeThroughHandle(handle, content);
                 }
                 if (tmp) {
                     try {
