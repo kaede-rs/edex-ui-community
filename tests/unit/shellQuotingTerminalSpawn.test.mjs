@@ -92,8 +92,8 @@ test("relativeCdCommand: ./ prefix defeats CDPATH and the '-' OLDPWD operand", (
 });
 
 test("terminal spawn fallbacks: win32 never falls back to bash or a POSIX $PWD", () => {
-    assert.equal(terminalFallbackShell("win32"), "powershell.exe");
-    assert.equal(terminalFallbackShell("linux"), "bash");
+    assert.match(terminalFallbackShell("win32"), /System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/);
+    assert.equal(terminalFallbackShell("linux"), "/usr/bin/bash");
     assert.equal(terminalFallbackShell("darwin"), "/bin/zsh"); // stock macOS shell, as defaultShell
     // Git-Bash/MSYS $PWD form is not a ConPTY cwd.
     assert.equal(terminalSpawnCwd(undefined, "win32", "/c/Users/test", "C:\\Users\\test"), "C:\\Users\\test");

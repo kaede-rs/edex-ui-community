@@ -38,6 +38,11 @@ export interface TerminalSpawnDeps {
     cleanEnv: Record<string, string | undefined>;
     extraTtys: ExtraTerminals;
     getMainTty: () => TerminalLike;
+    // How long a spawned extra terminal may sit without a client
+    // connecting before it is reaped and its slot freed (renderer
+    // mount failure / crash after spawn). Test seam; production
+    // default is generous — mount+connect normally takes <1s.
+    connectTimeoutMs?: number;
 }
 
 export const terminalRegistry = new Map<number, TerminalLike>();
@@ -136,9 +141,13 @@ export function registerTerminalSpawn(ctx: BootContext, deps: TerminalSpawnDeps)
             // Wire lifecycle callbacks BEFORE awaiting bind: a shell exiting in the whenListening gap fired
             // the default no-op onclosed, leaking a dead terminal + slot. `dead` distinguishes teardown.
             let dead = false;
+            let opened = false;
+            let connectTimer: ReturnType<typeof setTimeout> | null = null;
             const teardown = (): void => {
                 if (dead) return;
                 dead = true;
+                if (connectTimer) clearTimeout(connectTimer);
+                connectTimer = null;
                 term.ondisconnected = () => {};
                 term.onclosed = () => {};
                 term.close();
@@ -151,6 +160,11 @@ export function registerTerminalSpawn(ctx: BootContext, deps: TerminalSpawnDeps)
                 if (!wasDead) log.complete(`TTY exited at ${port}`, code, signal);
             };
             term.onopened = (pid) => {
+                // Client connected: the mount succeeded, so the
+                // unconnected-reap below must not fire.
+                opened = true;
+                if (connectTimer) clearTimeout(connectTimer);
+                connectTimer = null;
                 log.success(`TTY ${port} connected to frontend (process PID ${pid})`);
             };
             term.onresized = () => {};
@@ -177,6 +191,19 @@ export function registerTerminalSpawn(ctx: BootContext, deps: TerminalSpawnDeps)
             terminalRegistry.set(term.port, term);
             log.success(`New terminal back-end initialized at ${port}`);
             extraTtys[port] = term;
+            // Mount failure / renderer crash after spawn: a spawned
+            // extra terminal no client ever connects to is reaped
+            // and its slot freed, instead of leaking one of four
+            // until the shell exits on its own.
+            if (!opened) {
+                connectTimer = setTimeout(() => {
+                    connectTimer = null;
+                    if (dead || opened) return;
+                    log.warn(`Extra TTY port ${port} never connected; releasing its slot.`);
+                    teardown();
+                }, deps.connectTimeoutMs ?? 30_000);
+                connectTimer.unref?.();
+            }
             return { ok: true, port };
         }
     });

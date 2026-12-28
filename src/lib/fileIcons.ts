@@ -32,3 +32,35 @@ export function pruneIconCache<T>(
 export function parseFileIcons(rawText: string): Record<string, unknown> {
     return JSON.parse(rawText) as Record<string, unknown>;
 }
+
+export interface SanitizedIcon {
+    width: number;
+    height: number;
+    svg: string;
+}
+
+// Runtime check before an icon crosses to the renderer, which
+// interpolates width/height into a viewBox and svg into
+// innerHTML. The bundled JSON is trusted, but a replaced/corrupt
+// copy must not become markup injection: dimensions must be
+// positive finite numbers (numeric strings in the shipped file
+// coerce; null/string payloads drop the entry, and the renderer
+// falls back to its generic icon), and the svg must carry no
+// <script> or on*= handler. Lightweight by design — a full SVG
+// sanitizer for a bundled asset is out of scope.
+const MAX_ICON_DIMENSION = 100_000;
+const UNSAFE_SVG = /<script\b|\son[a-z]+\s*=/i;
+
+export function sanitizeIcon(value: unknown): SanitizedIcon | null {
+    if (!value || typeof value !== "object") return null;
+    const { width, height, svg } = value as { width?: unknown; height?: unknown; svg?: unknown };
+    const dimension = (input: unknown): number | null => {
+        const num =
+            typeof input === "number" ? input : typeof input === "string" && input.trim() !== "" ? Number(input) : NaN;
+        return Number.isFinite(num) && num > 0 && num <= MAX_ICON_DIMENSION ? num : null;
+    };
+    const w = dimension(width);
+    const h = dimension(height);
+    if (w === null || h === null || typeof svg !== "string" || UNSAFE_SVG.test(svg)) return null;
+    return { width: w, height: h, svg };
+}

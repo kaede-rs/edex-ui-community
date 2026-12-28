@@ -13,6 +13,9 @@ export interface SiPollEntry {
     // Platforms where the value is discarded/unavailable: polling
     // there is pure spawn cost (cpuTemperature on win32).
     excludePlatforms?: string[];
+    // Only polled while GeoIP lookup is enabled: the sole
+    // consumer (globe pins) discards the value when it is off.
+    requiresGeoIp?: boolean;
 }
 
 export const SI_POLL_SCHEDULE: SiPollEntry[] = [
@@ -21,8 +24,7 @@ export const SI_POLL_SCHEDULE: SiPollEntry[] = [
     { type: "cpuCurrentSpeed", intervalMs: 2000 },
     // Temperature label; sensors exec is the priciest recurring
     // one and the value moves slowly, so 10s loses no freshness
-    // a reader can see. networkConnections stays 5s: the netstat
-    // list is watched live, and its exec runs in the worker.
+    // a reader can see.
     { type: "cpuTemperature", intervalMs: 10000, excludePlatforms: ["win32"] },
     { type: "mem", intervalMs: 2000 },
     { type: "processesViews", intervalMs: 2000 },
@@ -30,7 +32,9 @@ export const SI_POLL_SCHEDULE: SiPollEntry[] = [
     // after a switch (networkStats keeps polling known iface at 1s). Service caches this type 30s,
     // so at 10s most polls were cache hits still costing a push-diff cycle.
     { type: "networkInterfaces", intervalMs: 60000 },
-    { type: "networkConnections", intervalMs: 5000 },
+    // GeoIP-gated: with geoIpLookup off (the default) the globe
+    // places no pins, so the 5s connections exec bought nothing.
+    { type: "networkConnections", intervalMs: 5000, requiresGeoIp: true },
     { type: "battery", intervalMs: 15000 },
     // Static identity (system/chassis/cpu model); live speed is cpuCurrentSpeed. Bounded at 1h, not
     // Infinity, so a VM resize/CPU hotplug eventually reflects without restart.
@@ -50,11 +54,15 @@ export function duePollEntries(
     platform: string = process.platform,
     // Learned exclusions: types whose value this machine cannot
     // produce (cpuTemperature with no sensor), found by polling.
-    excludedTypes?: ReadonlySet<string>
+    excludedTypes?: ReadonlySet<string>,
+    // GeoIP opt-in state; defaults on so existing callers/tests
+    // keep the full schedule, main passes the live setting.
+    geoIpEnabled: boolean = true
 ): SiPollEntry[] {
     return schedule.filter((entry) => {
         if (entry.excludePlatforms?.includes(platform)) return false;
         if (excludedTypes?.has(entry.type)) return false;
+        if (entry.requiresGeoIp && !geoIpEnabled) return false;
         if (entry.needsIface && !hasIface) return false;
         const last = lastRunAt.get(entry.type);
         return last === undefined || now - last >= entry.intervalMs;

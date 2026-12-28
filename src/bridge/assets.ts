@@ -7,6 +7,7 @@ import { registerInvoke } from "../main/rpcRegistry.js";
 import type { BootContext } from "../main/bootContext.js";
 import { MAX_JSON_FILE_BYTES, readFileCappedSync } from "../lib/jsonFile.js";
 import { loadMatchIconFrom } from "../lib/fileIconsLoader.js";
+import { sanitizeIcon } from "../lib/fileIcons.js";
 import { canonicalRealpathSync } from "../lib/fsCapabilities.js";
 import { MAX_LIST_ENTRIES } from "../lib/limits.js";
 
@@ -117,7 +118,15 @@ export function registerAssetsBridge(ctx: BootContext): void {
             if (typeof name !== "string" || name.length > 128) {
                 reject("icon names must be strings of at most 128 characters");
             }
-            if (Object.hasOwn(all, name as string)) subset[name as string] = all[name as string];
+            // Sanitised on the way out (numeric dimensions, no
+            // script/handlers in svg): the renderer interpolates
+            // these into viewBox/innerHTML. Unsafe entries are
+            // dropped, not rejected — one bad icon must not break
+            // the whole listing; the generic icon renders instead.
+            if (Object.hasOwn(all, name as string)) {
+                const icon = sanitizeIcon(all[name as string]);
+                if (icon) subset[name as string] = icon;
+            }
         }
         return subset;
     });

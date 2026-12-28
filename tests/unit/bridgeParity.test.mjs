@@ -25,13 +25,16 @@ test("computeTerminalColors rejects bad themeColor and NaN filter steps", () => 
 
 test("defaultSettings shape is stable", () => {
     const d = defaultSettings("/home/tester", "linux", null);
-    assert.equal(d.shell, "bash");
+    assert.match(d.shell, /^\/(usr\/)?bin\/bash$/);
     assert.equal(d.cwd, "/home/tester");
     assert.equal(d.port, 3000);
     assert.equal(d.geoIpLookup, false); // opt-in only
     assert.equal(d.maxmindAccountId, "");
     assert.equal(d.maxmindLicenseKey, "");
-    assert.equal(defaultSettings("C:\\Users\\t", "win32", null).shell, "powershell.exe");
+    assert.match(
+        defaultSettings("C:\\Users\\t", "win32", null).shell,
+        /System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/
+    );
 });
 
 function read(rel) {

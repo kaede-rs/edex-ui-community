@@ -36,20 +36,45 @@ export interface DefaultSettings {
 // real executable but exits immediately as terminal shell, so fall back to stock. Basename match.
 const NON_INTERACTIVE_SHELLS = new Set(["nologin", "false", "true", "git-shell"]);
 
+// Stock shell candidates, absolute paths only: a bare name
+// ("bash", "powershell.exe") resolves through PATH, which a GUI
+// launch may inherit empty or attacker-planted — the fallback of
+// last resort must not depend on it. Windows: the in-box
+// PowerShell under System32 (SystemRoot/windir when set, the
+// C:\Windows default otherwise). macOS: zsh (bash is frozen 3.2,
+// not login default since Catalina), then bash/sh. Other POSIX:
+// bash from /usr/bin or /bin, then /bin/sh, which exists
+// everywhere.
+export function stockShellCandidates(
+    platform: string = process.platform,
+    env: Record<string, string | undefined> = process.env
+): string[] {
+    if (platform === "win32") {
+        const root = (env.SystemRoot || env.windir || "C:\\Windows").replace(/[\\/]+$/, "");
+        return [`${root}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`];
+    }
+    if (platform === "darwin") return ["/bin/zsh", "/bin/bash", "/bin/sh"];
+    return ["/usr/bin/bash", "/bin/bash", "/bin/sh"];
+}
+
 // Default shell when settings.shell is unset/unresolvable: $SHELL if it names an existing
-// executable, else stock (macOS zsh — bash is frozen 3.2, not login default since Catalina;
-// Linux bash; Windows PowerShell, $SHELL ignored). A configured settings.shell always wins.
-// Executable check accepts absolute paths only, so relative $SHELL cannot resolve against cwd.
+// executable, else the first existing stock candidate (Windows ignores $SHELL). A configured
+// settings.shell always wins. Executable check accepts absolute paths only, so relative
+// $SHELL cannot resolve against cwd. When no candidate verifies (checker blind spot), the
+// first candidate still wins over a bare name: an absolute path that fails loudly beats a
+// PATH lookup that might find a planted binary.
 export function defaultShell(
     platform: string = process.platform,
     envShell: string | null | undefined = process.env.SHELL,
-    isExecutable: (candidate: string) => boolean = isExecutableFile
+    isExecutable: (candidate: string) => boolean = isExecutableFile,
+    env: Record<string, string | undefined> = process.env
 ): string {
-    if (platform === "win32") return "powershell.exe";
+    const candidates = stockShellCandidates(platform, env);
+    if (platform === "win32") return candidates[0] as string;
     if (envShell && !NON_INTERACTIVE_SHELLS.has(path.posix.basename(envShell)) && isExecutable(envShell)) {
         return envShell;
     }
-    return platform === "darwin" ? "/bin/zsh" : "bash";
+    return candidates.find((candidate) => isExecutable(candidate)) ?? (candidates[0] as string);
 }
 
 function isExecutableFile(candidate: string): boolean {

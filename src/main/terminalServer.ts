@@ -8,6 +8,7 @@ import { normalizeWsMessage } from "../lib/normalizeWsMessage.js";
 import { sanitizeTerminalEnv } from "../lib/terminalEnv.js";
 import { generateTerminalToken, isAuthorizedTerminalClient } from "../lib/terminalAuth.js";
 import { shellBasename } from "../lib/shellQuote.js";
+import { stockShellCandidates } from "../lib/bootDefaults.js";
 
 // Minimal Bun surface used here (Bun.Terminal spawn options are
 // not in the bundled types).
@@ -388,11 +389,11 @@ const SHORT_LOGIN_FLAG_SHELLS = new Set(["sh", "dash", "ash", "mksh"]);
 
 // Spawn fallbacks with no shell/cwd supplied: win32 POSIX defaults are wrong ("bash" may not
 // exist; Git-Bash $PWD "/c/Users/..." is rejected by ConPTY as cwd). Windows uses stock shell +
-// home, POSIX-form supplied cwd likewise replaced. macOS stock shell is zsh (matching
-// defaultShell in lib/bootDefaults); other POSIX platforms keep bash/$PWD.
-export function terminalFallbackShell(platform: string): string {
-    if (platform === "win32") return "powershell.exe";
-    return platform === "darwin" ? "/bin/zsh" : "bash";
+// home, POSIX-form supplied cwd likewise replaced. The stock shell is the first absolute
+// candidate from lib/bootDefaults (System32 PowerShell / /bin/zsh / /usr/bin/bash), never a
+// bare name: PATH may be empty or planted, and this is the fallback of last resort.
+export function terminalFallbackShell(platform: string, env: Record<string, string | undefined> = process.env): string {
+    return stockShellCandidates(platform, env)[0] as string;
 }
 
 export function terminalSpawnCwd(
@@ -419,27 +420,38 @@ export function terminalSpawnCwd(
 // Spawn attempts for one terminal: the configured shell first,
 // then — only if that spawn throws (bad shebang, wrong arch,
 // .ps1/extensionless on win32, deleted cwd: resolution passed
-// but exec fails) — the stock shell once, params dropped (they
-// belong to the configured shell), and finally stock+home when
-// the cwd itself is what died (dead UNC share). Deduped: a
-// stock shell already in home gets exactly one attempt, so a
-// genuinely broken environment still ends in terminal exit.
+// but exec fails) — each stock candidate in order, params
+// dropped (they belong to the configured shell), and finally
+// first-stock+home when the cwd itself is what died (dead UNC
+// share). Candidates are absolute paths, so an empty/planted
+// PATH cannot break or hijack the fallback; walking the list
+// covers /usr/bin/bash absent but /bin/sh present. Deduped: a
+// stock shell already in home gets exactly one attempt per
+// candidate, so a genuinely broken environment still ends in
+// terminal exit.
 export function terminalSpawnAttempts(
     shell: string,
     params: string[],
     platform: string,
     cwd: string | undefined,
-    home: string = homedir()
+    home: string = homedir(),
+    env: Record<string, string | undefined> = process.env
 ): { cmd: string[]; cwd: string | undefined }[] {
-    const stock = terminalFallbackShell(platform);
-    const stockFlag = loginFlagForShell(stock);
-    const stockCmd = [stock, ...(stockFlag ? [stockFlag] : [])];
+    const candidates = stockShellCandidates(platform, env);
     const shellFlag = loginFlagForShell(shell);
     const attempts: { cmd: string[]; cwd: string | undefined }[] = [
         { cmd: [shell, ...(params.length > 0 ? params : shellFlag ? [shellFlag] : [])], cwd },
     ];
-    if (shell !== stock) attempts.push({ cmd: stockCmd, cwd });
-    if (cwd && cwd !== home) attempts.push({ cmd: stockCmd, cwd: home });
+    for (const stock of candidates) {
+        if (shell === stock) continue;
+        const stockFlag = loginFlagForShell(stock);
+        attempts.push({ cmd: [stock, ...(stockFlag ? [stockFlag] : [])], cwd });
+    }
+    if (cwd && cwd !== home) {
+        const stock = candidates[0] as string;
+        const stockFlag = loginFlagForShell(stock);
+        attempts.push({ cmd: [stock, ...(stockFlag ? [stockFlag] : [])], cwd: home });
+    }
     return attempts;
 }
 
@@ -485,6 +497,12 @@ export class TerminalServer {
     // frame, 64KiB flushes at once. Backpressured socket: buffer
     // held (capped, drop-oldest).
     private _outBuffer = new TextChunks();
+    // Chars in _earlyBuffer that arrived via rescue (a failed send
+    // of an already-accepted chunk, up to the 1MiB ack window).
+    // They were held under the out-buffer cap, so the early cap
+    // must not mass-trim them; _emitText's pre-connect trim adds
+    // this allowance. Reset when the early buffer merges into out.
+    private _rescuedChars = 0;
     // One scheduled retry per rescued chunk episode: a send that
     // keeps failing must not re-arm the 16ms retry forever.
     private _rescueRetryArmed = false;
@@ -845,7 +863,10 @@ export class TerminalServer {
     private _emitText(text: string): void {
         if (!this._client) {
             this._earlyBuffer.push(text);
-            this._earlyBuffer.trim(EARLY_BUFFER_CAP, EARLY_TRIM_SLACK, true);
+            // Rescued bytes keep their out-cap allowance (see
+            // _rescuedChars): only fresh pre-connect output is
+            // bounded by the early cap alone.
+            this._earlyBuffer.trim(EARLY_BUFFER_CAP + this._rescuedChars, EARLY_TRIM_SLACK, true);
             return;
         }
         this._outBuffer.push(text);
@@ -892,6 +913,7 @@ export class TerminalServer {
         // not waiting for a reconnect that may never come. Retries only at flush opportunities, so a
         // dead socket cannot busy-loop.
         this._outBuffer.prependChunks(this._earlyBuffer);
+        this._rescuedChars = 0;
         if (!this._outBuffer.length) return;
         // Every attempt (sent, held, rescued) opens the next
         // coalesce window, so a failing socket retries at most
@@ -953,7 +975,14 @@ export class TerminalServer {
     // every failure would spin against a dead socket.
     private _rescueChunk(chunk: string): void {
         this._earlyBuffer.prepend(chunk);
-        this._earlyBuffer.trim(EARLY_BUFFER_CAP, EARLY_TRIM_SLACK, true);
+        // The chunk was already accepted under the out-buffer cap
+        // (it can be a full 1MiB ack window): trimming it to the
+        // 256KiB early cap silently ate most of it. Retain under
+        // the out cap instead — the explicit bound is
+        // OUT_BUFFER_CAP + slack, same as a held out buffer.
+        this._rescuedChars = Math.min(this._earlyBuffer.length, OUT_BUFFER_CAP);
+        this._earlyBuffer.trim(OUT_BUFFER_CAP, OUT_TRIM_SLACK, true);
+        this._rescuedChars = Math.min(this._rescuedChars, this._earlyBuffer.length);
         if (this._rescueRetryArmed || this._flushTimer || this._tornDown) return;
         this._rescueRetryArmed = true;
         this._armFlushTimer(16);

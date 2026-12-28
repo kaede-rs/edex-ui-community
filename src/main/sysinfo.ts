@@ -23,6 +23,12 @@ export interface SysinfoServiceOptions {
     // Boot's prefixed console logger (ctx.log); the default keeps
     // the same [level] format for tests/direct use.
     log?: SysinfoLogger;
+    // Live GeoIP opt-in (settings.geoIpLookup): entries flagged
+    // requiresGeoIp (networkConnections, globe pins only) poll
+    // only while it returns true. Read per tick so toggling the
+    // setting takes effect without a restart. Default on for
+    // tests/direct use; production wires the real setting.
+    geoIpLookupEnabled?: () => boolean;
 }
 
 const defaultLog: SysinfoLogger = {
@@ -70,6 +76,7 @@ export class SysinfoService {
     private readonly executeOverride: SysinfoServiceOptions["execute"];
     private readonly platform: string;
     private readonly log: SysinfoLogger;
+    private readonly geoIpLookupEnabled: () => boolean;
 
     // At most two workers, spawned lazily on the first
     // systeminformation call; steady state is one.
@@ -184,6 +191,7 @@ export class SysinfoService {
         this.executeOverride = options.execute;
         this.platform = options.platform ?? process.platform;
         this.log = options.log ?? defaultLog;
+        this.geoIpLookupEnabled = options.geoIpLookupEnabled ?? (() => true);
         if (process.env.EDEX_SI_STATS) {
             let last = 0;
             this.statsTimer = setInterval(() => {
@@ -213,6 +221,11 @@ export class SysinfoService {
             this.log.warn(`Illegal request for systeminformation: ${parsed.issues[0].message}`);
             throw new Error(parsed.issues[0].message);
         }
+        // GeoIP off: networkConnections has no consumer (globe pins
+        // only) and the schedule entry is gated, but the renderer's
+        // proxy fallback would still call through every 5s. Answer
+        // the empty shape without exec'ing si.
+        if (parsed.output.type === "networkConnections" && !this.geoIpLookupEnabled()) return [];
         return this.callSysinfo(parsed.output.type, parsed.output.args);
     }
 
@@ -808,7 +821,8 @@ export class SysinfoService {
             Date.now(),
             Boolean(poller.iface),
             this.platform,
-            poller.excludedTypes
+            poller.excludedTypes,
+            this.geoIpLookupEnabled()
         );
         if (!due.length) {
             this.schedulePollTimer();
@@ -906,6 +920,9 @@ export class SysinfoService {
             // 100ms floor forever.
             if (entry.excludePlatforms?.includes(this.platform)) continue;
             if (poller.excludedTypes.has(entry.type)) continue;
+            // GeoIP-gated entries never run while disabled; their
+            // lastRunAt stays unset and would pin the delay floor.
+            if (entry.requiresGeoIp && !this.geoIpLookupEnabled()) continue;
             const last = poller.lastRunAt.get(entry.type);
             delay = Math.min(delay, last === undefined ? 0 : last + entry.intervalMs - now);
         }

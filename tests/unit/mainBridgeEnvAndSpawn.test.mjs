@@ -1,4 +1,4 @@
-// Grill round 6 (main/bridge/lib): env denylist internal git spellings,
+// Main/bridge/lib env + spawn: env denylist internal git spellings,
 // updateCheck main-side gate, sensitive-path tails, settings.json mode,
 // shell spawn fallback + win32 shell/cwd spelling guards, mount probe
 // latch cap, Unicode-normalized case folding.
@@ -113,20 +113,28 @@ test("terminalSpawnCwd win32: device paths and server-only UNC fall back home, s
     assert.equal(terminalSpawnCwd("D:\\Work", "win32", undefined, home), "D:\\Work");
 });
 
-test("terminalSpawnAttempts: configured, then stock shell once, then stock+home for a dead cwd", () => {
+test("terminalSpawnAttempts: configured, then absolute stock candidates, then stock+home", () => {
     assert.deepEqual(terminalSpawnAttempts("/opt/fish", ["--login"], "linux", "/work", "/home/u"), [
         { cmd: ["/opt/fish", "--login"], cwd: "/work" },
-        { cmd: ["bash", "--login"], cwd: "/work" },
-        { cmd: ["bash", "--login"], cwd: "/home/u" },
+        { cmd: ["/usr/bin/bash", "--login"], cwd: "/work" },
+        { cmd: ["/bin/bash", "--login"], cwd: "/work" },
+        { cmd: ["/bin/sh", "-l"], cwd: "/work" },
+        { cmd: ["/usr/bin/bash", "--login"], cwd: "/home/u" },
     ]);
-    // Stock shell in home: one attempt, no retry loop.
+    // Bare stock name in home (old settings.json): PATH may be
+    // empty, so the absolute candidates still follow.
     assert.deepEqual(terminalSpawnAttempts("bash", [], "linux", "/home/u", "/home/u"), [
         { cmd: ["bash", "--login"], cwd: "/home/u" },
+        { cmd: ["/usr/bin/bash", "--login"], cwd: "/home/u" },
+        { cmd: ["/bin/bash", "--login"], cwd: "/home/u" },
+        { cmd: ["/bin/sh", "-l"], cwd: "/home/u" },
     ]);
-    // Stock shell, dead cwd: home rescue only.
-    assert.deepEqual(terminalSpawnAttempts("powershell.exe", [], "win32", "\\\\dead\\share", "C:\\Users\\u"), [
+    // Bare PowerShell, dead cwd: System32 candidate, then home rescue.
+    const systemPowerShell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    assert.deepEqual(terminalSpawnAttempts("powershell.exe", [], "win32", "\\\\dead\\share", "C:\\Users\\u", {}), [
         { cmd: ["powershell.exe"], cwd: "\\\\dead\\share" },
-        { cmd: ["powershell.exe"], cwd: "C:\\Users\\u" },
+        { cmd: [systemPowerShell], cwd: "\\\\dead\\share" },
+        { cmd: [systemPowerShell], cwd: "C:\\Users\\u" },
     ]);
 });
 

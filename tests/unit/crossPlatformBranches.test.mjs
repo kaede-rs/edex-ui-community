@@ -109,17 +109,17 @@ test("defaultShell: $SHELL executable wins off Windows, else zsh on darwin / bas
     assert.equal(defaultShell("darwin", "/bin/fish", no), "/bin/zsh");
     assert.equal(defaultShell("darwin", null, yes), "/bin/zsh");
     assert.equal(defaultShell("darwin", "", yes), "/bin/zsh");
-    assert.equal(defaultShell("linux", null, yes), "bash");
-    assert.equal(defaultShell("linux", "/bin/zsh", no), "bash");
+    assert.equal(defaultShell("linux", null, yes), "/usr/bin/bash");
+    assert.equal(defaultShell("linux", "/bin/zsh", no), "/usr/bin/bash");
     // Windows ignores $SHELL entirely.
-    assert.equal(defaultShell("win32", "/usr/bin/zsh", yes), "powershell.exe");
+    assert.match(defaultShell("win32", "/usr/bin/zsh", yes), /System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/);
     // defaultSettings threads the same choice through.
-    assert.equal(defaultSettings("/Users/t", "darwin", null).shell, "/bin/zsh");
+    assert.equal(defaultSettings("/Users/t", "darwin", null, yes).shell, "/bin/zsh");
     assert.equal(defaultSettings("/Users/t", "darwin", "/bin/fish", yes).shell, "/bin/fish");
     // The real executable check rejects relative/bare and missing paths.
-    assert.equal(defaultShell("linux", "zsh"), "bash");
-    assert.equal(defaultShell("linux", "/nonexistent/zsh"), "bash");
-    assert.equal(defaultShell("linux", "/bin"), "bash");
+    assert.match(defaultShell("linux", "zsh"), /^\/(usr\/)?bin\/bash$/);
+    assert.match(defaultShell("linux", "/nonexistent/zsh"), /^\/(usr\/)?bin\/bash$/);
+    assert.match(defaultShell("linux", "/bin"), /^\/(usr\/)?bin\/bash$/);
     // Non-interactive account shells are real executables but
     // exit immediately as a terminal shell: fall back instead,
     // wherever the distro puts them.
@@ -132,7 +132,7 @@ test("defaultShell: $SHELL executable wins off Windows, else zsh on darwin / bas
         "/bin/true",
         "/usr/bin/git-shell",
     ]) {
-        assert.equal(defaultShell("linux", shell, yes), "bash", shell);
+        assert.equal(defaultShell("linux", shell, yes), "/usr/bin/bash", shell);
         assert.equal(defaultShell("darwin", shell, yes), "/bin/zsh", shell);
     }
     // A real shell with a similar name is not rejected.

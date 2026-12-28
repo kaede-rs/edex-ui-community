@@ -115,13 +115,30 @@ one the sums were written for — the sums are unsigned, so anyone
 who could replace the artifact could replace `SHA256SUMS` with
 it. They detect corruption, not authorship.
 
+Release assets are not a separate build: they are the CI build
+job's uploaded artifact files (installer, `stable-*`,
+`SHA256SUMS`) published as-is. The same verification therefore
+applies to a release download and to the CI artifact it came
+from, and a file whose hash or attestation does not check out
+is not the file CI produced, wherever it was downloaded from.
+
 CI builds (not fork pull requests) also carry a GitHub build
 provenance attestation for the installer and `stable-*` files,
-which does bind them to this repository's workflow run:
+which does bind them to this repository's workflow run. Verify
+each downloaded file (installer and any `stable-*` file you
+keep) against it — this needs the GitHub CLI (`gh`) and network
+access to GitHub's attestation store:
 
 ```sh
 gh attestation verify <installer-file> --repo kaede-rs/edex-ui-community
+gh attestation verify stable-linux-x64-eDEX-UICommunity.tar.zst --repo kaede-rs/edex-ui-community
 ```
+
+A successful verify prints the workflow run that built the
+file; check it is this repository's CI workflow. A failure
+means the file was not produced by that workflow (or was
+modified after): do not run it. `SHA256SUMS` alone cannot give
+this guarantee, since it is unsigned.
 
 ## Residual renderer risks (accepted, not bugs)
 
@@ -139,8 +156,11 @@ Within that model, these behaviours are deliberate and unconfirmed:
   has no confirmation dialog and no user-gesture proof: main
   cannot tie an RPC call to the paste shortcut. Any renderer
   code can read the system clipboard (capped at 1 MiB) and
-  replace its contents. This is kept for terminal copy/paste and
-  recorded here as accepted renderer-compromise impact.
+  replace its contents. Reads are rate-limited (burst of 8, then
+  one per second) and audit-logged by length, which bounds
+  polling exfiltration but does not prevent a targeted read.
+  This is kept for terminal copy/paste and recorded here as
+  accepted renderer-compromise impact.
 - **Update check**: on every startup the app asks GitHub's API
   (`api.github.com/repos/kaede-rs/edex-ui-community/releases/latest`)
   whether a newer release exists. It sends no user data beyond
@@ -161,6 +181,24 @@ Within that model, these behaviours are deliberate and unconfirmed:
   GeoIP location lookup is separate and off by default: it
   downloads the GeoLite2-City database from MaxMind with the
   user's own account ID and license key only after opt-in.
+- **MaxMind credentials are stored in plaintext**:
+  `maxmindAccountId` / `maxmindLicenseKey` live in
+  `settings.json`, not in an OS keychain. The file is written
+  atomically with mode `0600` (owner read/write only; on POSIX
+  the mode is also re-applied to an existing file at startup,
+  while on Windows protection is whatever the user profile
+  directory's ACLs provide), and the key is
+  redacted from validation errors and never sent anywhere except
+  MaxMind's download endpoint over HTTPS. A keychain migration
+  was considered and deferred: Electrobun exposes no keychain
+  API, so it would mean three platform integrations (DPAPI,
+  Keychain, Secret Service) with their own failure modes, for a
+  credential whose only power is downloading the free GeoLite2
+  database under the user's MaxMind account. Anyone who can read
+  your `settings.json` despite `0600` already runs as your user —
+  the same trust level as the terminal this app provides. If
+  that trade-off does not suit you, leave GeoIP off (the
+  default) and no credential is stored at all.
 - **Connectivity ping**: the network panel measures latency
   with a TCP connect to `pingAddr` port 80 (default
   `1.1.1.1:80`), roughly every 4 seconds while the panel is
