@@ -316,6 +316,133 @@ const ENV_DENYLIST = new Set([
     "LIBGL_DRIVERS_PATH",
     "ELECTRON_NO_ASAR",
     "DENO_CERT",
+    // Tails of the classes above, keyed individually: SOCKS_* are the proxy spellings
+    // stripProxyEnv already removes; TMPDIR is TEMP/TMP on POSIX; PERLLIB/PERL5DB are
+    // Perl's fallback lib path and debugger code; PYTHONUSERBASE/PHP_INI_SCAN_DIR move
+    // interpreter code/config lookup; DBUS_SYSTEM_BUS_ADDRESS is the system-bus twin of
+    // the session address; JRE_HOME/HOMESHARE/COMMONPROGRAMFILES*/PROGRAMW6432 are the
+    // remaining toolchain/Windows directory redirects.
+    "SOCKS_PROXY",
+    "SOCKS5_PROXY",
+    "TMPDIR",
+    "DBUS_SYSTEM_BUS_ADDRESS",
+    "PERLLIB",
+    "PERL5DB",
+    "PYTHONUSERBASE",
+    "PHP_INI_SCAN_DIR",
+    "OPENSSL_CONF_INCLUDE",
+    "SSH_ASKPASS_REQUIRE",
+    "JRE_HOME",
+    "HOMESHARE",
+    "COMMONPROGRAMFILES",
+    "COMMONPROGRAMW6432",
+    "PROGRAMW6432",
+    // Build-flag bypass spellings: cargo's encoded/env-config rustflags and rustc
+    // wrappers route around RUSTFLAGS/RUSTC_WRAPPER, CGO_* flags inject into every
+    // cgo compile like CFLAGS/LDFLAGS.
+    "CARGO_ENCODED_RUSTFLAGS",
+    "CARGO_BUILD_RUSTFLAGS",
+    "CARGO_BUILD_RUSTC",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "RUSTDOCFLAGS",
+    "CGO_CFLAGS",
+    "CGO_CPPFLAGS",
+    "CGO_CXXFLAGS",
+    "CGO_FFLAGS",
+    "CGO_LDFLAGS",
+    // Supply-chain/TLS tails: pip trusted-host/cert/find-links and uv's current
+    // index spellings (UV_INDEX_URL above is the deprecated name), Vault TLS-off,
+    // AWS CA bundle, Electron download mirror/dist override.
+    "PIP_TRUSTED_HOST",
+    "PIP_CERT",
+    "PIP_FIND_LINKS",
+    "UV_DEFAULT_INDEX",
+    "UV_INDEX",
+    "UV_FIND_LINKS",
+    "VAULT_SKIP_VERIFY",
+    "AWS_CA_BUNDLE",
+    "ELECTRON_MIRROR",
+    "ELECTRON_OVERRIDE_DIST_PATH",
+    // Config/session/plugin redirects: compose file + docker context pick what runs
+    // where, MISE_TRUSTED_CONFIG_PATHS trusts every mise.toml under it, NIX_CONFIG
+    // injects substituters/signature policy, TF_CLI_CONFIG_FILE carries credentials
+    // and provider mirrors, hg/svn editor/pager/ssh hooks, NVIM_APPNAME/VIMRUNTIME/
+    // SCREENRC move editor/screen config, TERMINAL/SYSTEMD_* name helper programs,
+    // KRB5_*/LDAP* redirect credential caches and TLS policy, bundler/gem/helm/
+    // packer plugin+config homes load code.
+    "COMPOSE_FILE",
+    "DOCKER_CONTEXT",
+    "MISE_TRUSTED_CONFIG_PATHS",
+    "NIX_CONFIG",
+    "NIX_CONF_DIR",
+    "NIX_USER_CONF_FILES",
+    "TF_CLI_CONFIG_FILE",
+    "HGRCPATH",
+    "HGEDITOR",
+    "HGPAGER",
+    "SVN_EDITOR",
+    "SVN_SSH",
+    "NVIM_APPNAME",
+    "VIMRUNTIME",
+    "SCREENRC",
+    "TERMINAL",
+    "SYSTEMD_PAGER",
+    "SYSTEMD_EDITOR",
+    "KRB5_CONFIG",
+    "KRB5CCNAME",
+    "KRB5_KTNAME",
+    "LDAPCONF",
+    "LDAPRC",
+    "LDAPTLS_CACERT",
+    "LDAPTLS_REQCERT",
+    "BUNDLE_USER_CONFIG",
+    "BUNDLE_USER_PLUGIN",
+    "GEMRC",
+    "HELM_PLUGINS",
+    "PACKER_PLUGIN_PATH",
+    // Runtime/module/loader paths and flag injection: R/Julia/Tcl/Guile/Emacs/zsh
+    // load paths, Erlang VM flags, Deno prompt-off/V8 flags, Node REPL module,
+    // glibc tunables, EGL/OpenCL/VA-API/GBM driver libraries, QtWebEngine Chromium
+    // flags + remote debugging, WebKit sandbox-off/inspector, Ghostscript options
+    // (-dNOSAFER), man/tar option injection, PowerShell process execution policy.
+    "R_LIBS",
+    "R_LIBS_USER",
+    "R_LIBS_SITE",
+    "JULIA_LOAD_PATH",
+    "JULIA_DEPOT_PATH",
+    "JULIA_PROJECT",
+    "TCLLIBPATH",
+    "GUILE_LOAD_PATH",
+    "EMACSLOADPATH",
+    "MODULE_PATH",
+    "ERL_AFLAGS",
+    "ERL_FLAGS",
+    "ELIXIR_ERL_OPTIONS",
+    "DENO_NO_PROMPT",
+    "DENO_V8_FLAGS",
+    "NODE_REPL_EXTERNAL_MODULE",
+    "GLIBC_TUNABLES",
+    "__EGL_VENDOR_LIBRARY_FILENAMES",
+    "__EGL_VENDOR_LIBRARY_DIRS",
+    "OCL_ICD_VENDORS",
+    "LIBVA_DRIVERS_PATH",
+    "GBM_BACKENDS_PATH",
+    "QTWEBENGINE_CHROMIUM_FLAGS",
+    "QTWEBENGINE_REMOTE_DEBUGGING",
+    "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS",
+    "WEBKIT_INSPECTOR_SERVER",
+    "GS_OPTIONS",
+    "MANOPT",
+    "TAR_OPTIONS",
+    "PSEXECUTIONPOLICYPREFERENCE",
+    // History-file redirects, the HISTFILE class for other REPLs/tools.
+    "MYSQL_HISTFILE",
+    "PSQL_HISTORY",
+    "SQLITE_HISTORY",
+    "NODE_REPL_HISTORY",
+    "REDISCLI_HISTFILE",
+    "LESSHISTFILE",
 ]);
 
 export function isDeniedSettingsEnvKey(key: string): boolean {
@@ -343,8 +470,11 @@ export function isDeniedSettingsEnvKey(key: string): boolean {
         upper.startsWith("NPM_CONFIG_") ||
         upper.startsWith("COREPACK_") ||
         // LUA_INIT_5_4 etc.: versioned spellings of LUA_INIT,
-        // executed at every Lua startup.
+        // executed at every Lua startup; LUA_PATH_5_4/LUA_CPATH_5_4
+        // are the versioned module-path spellings Lua checks first.
         upper.startsWith("LUA_INIT_") ||
+        upper.startsWith("LUA_PATH_") ||
+        upper.startsWith("LUA_CPATH_") ||
         // AWS_ENDPOINT_URL_S3 etc.: per-service spellings of the
         // endpoint redirection denied above.
         upper.startsWith("AWS_ENDPOINT_URL_") ||

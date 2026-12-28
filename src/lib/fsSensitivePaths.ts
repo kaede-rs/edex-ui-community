@@ -39,6 +39,36 @@ export const SENSITIVE_SEGMENTS = new Set([
     // .codex/.claude. NEAR CLI key store (~/.near-credentials).
     ".gemini",
     ".near-credentials",
+    // Tor/Mullvad bundle spellings without the space (tor-browser
+    // bundle dir, torbrowser-launcher data, ~/.mullvad-browser).
+    "tor-browser",
+    "torbrowser",
+    ".mullvad-browser",
+    // Chat/remote-access credential homes: Pidgin accounts.xml,
+    // WeeChat sec.conf, Irssi config passwords, VNC passwd,
+    // AnyDesk/Parsec config, mitmproxy CA key, Ollama cloud
+    // keypair, Codeium/Amazon Q tokens.
+    ".purple",
+    ".weechat",
+    ".irssi",
+    ".vnc",
+    ".anydesk",
+    ".parsec",
+    ".mitmproxy",
+    ".ollama",
+    ".codeium",
+    ".amazonq",
+    // Cloud/infra CLI homes: OCI config+keys, Supabase access
+    // token, Terraform/Vagrant/Chef/Subversion credential stores,
+    // Foundry keystores, Monero wallet keys.
+    ".oci",
+    ".supabase",
+    ".terraform.d",
+    ".vagrant.d",
+    ".chef",
+    ".subversion",
+    ".foundry",
+    ".bitmonero",
 ]);
 // Credential locations identified by a parent/child segment pair.
 export const SENSITIVE_PAIRS = new Set([
@@ -165,6 +195,9 @@ export const SENSITIVE_PAIRS = new Set([
     // Solana CLI keypair (~/.config/solana/id.json): id.json
     // alone is a plausible project file, the pair is not.
     "solana/id.json",
+    "solana/validator-keypair.json",
+    "solana/vote-account-keypair.json",
+    "solana/stake-account-keypair.json",
     // Crypto wallets / keystores: seed and key material on disk.
     ".electrum/wallets",
     ".bitcoin/wallet.dat",
@@ -222,6 +255,133 @@ export const SENSITIVE_PAIRS = new Set([
     ".config/microsoft-edge-beta",
     "google/chrome beta",
     "microsoft/edge beta",
+    // Firefox-fork/mail profiles under macOS Application Support
+    // and Windows Roaming (the ~/.zen-style dot spellings are
+    // segments above; these trees carry no dot).
+    "application support/zen",
+    "roaming/zen",
+    "application support/librewolf",
+    "roaming/librewolf",
+    "application support/floorp",
+    "roaming/floorp",
+    "application support/waterfox",
+    "roaming/waterfox",
+    "application support/thunderbird",
+    "roaming/thunderbird",
+    "application support/betterbird",
+    "roaming/betterbird",
+    // Opera/Thorium and Chrome/Edge dev/canary/unstable profiles,
+    // same cookie/session store under their own dirs.
+    "opera software/opera stable",
+    "opera software/opera gx stable",
+    "application support/com.operasoftware.opera",
+    "application support/com.operasoftware.operagx",
+    ".config/thorium",
+    "application support/thorium",
+    "local/thorium",
+    "google/chrome canary",
+    "google/chrome dev",
+    "microsoft/edge dev",
+    "microsoft/edge canary",
+    ".config/google-chrome-unstable",
+    ".config/microsoft-edge-dev",
+    // macOS FileZilla and KeePassXC/KeePass spellings the Linux/
+    // Windows pairs above miss; Proton Pass vault/session store.
+    "application support/filezilla",
+    "application support/keepassxc",
+    "roaming/keepassxc",
+    "roaming/keepass",
+    ".config/proton pass",
+    "application support/proton pass",
+    "roaming/proton pass",
+    // Teams/Zoom session stores.
+    "microsoft/teams",
+    ".config/zoom",
+    "application support/zoom.us",
+    "roaming/zoom",
+    // JetBrains IDEs (database passwords, account tokens) and
+    // Postman/Insomnia (request history, auth tokens).
+    ".config/jetbrains",
+    "application support/jetbrains",
+    "roaming/jetbrains",
+    ".config/postman",
+    "application support/postman",
+    "roaming/postman",
+    ".config/insomnia",
+    "application support/insomnia",
+    "roaming/insomnia",
+    // More VS Code forks with the state.vscdb session store.
+    ".config/vscodium",
+    "application support/vscodium",
+    "roaming/vscodium",
+    ".config/code - oss",
+    "application support/code - oss",
+    "roaming/code - oss",
+    ".config/trae",
+    "application support/trae",
+    "roaming/trae",
+    ".config/positron",
+    "application support/positron",
+    "roaming/positron",
+    ".config/azuredatastudio",
+    "application support/azuredatastudio",
+    "roaming/azuredatastudio",
+    ".config/antigravity",
+    "application support/antigravity",
+    "roaming/antigravity",
+    // Cloud CLI token configs; configstore holds many CLIs'
+    // tokens (firebase-tools etc.), .wrangler the Cloudflare
+    // OAuth token, fly/railway their config tokens, Syncthing
+    // config.xml its API key, RustDesk its config passwords.
+    ".config/doctl",
+    ".config/hcloud",
+    ".config/openstack",
+    ".config/netlify",
+    ".config/configstore",
+    ".config/.wrangler",
+    ".fly/config.yml",
+    ".railway/config.json",
+    ".config/syncthing",
+    ".config/rustdesk",
+    "application support/rustdesk",
+    "roaming/rustdesk",
+    // age/SOPS key files, gopass store config, KDE wallet files.
+    // (.config/solana stays file-scoped: cli/config.yml is an
+    // ordinary neighbour, only the keypair is sensitive.)
+    ".config/age",
+    ".config/sops",
+    ".config/gopass",
+    "share/gopass",
+    "share/kwalletd",
+    // Package-manager credential files: legacy cargo credentials
+    // (no .toml), Maven server passwords, NuGet API keys,
+    // bundler gem credentials.
+    ".cargo/credentials",
+    ".m2/settings.xml",
+    "nuget/nuget.config",
+    ".bundle/config",
+    // Apple Mail/iMessage stores (mail + message history).
+    "library/mail",
+    "library/messages",
+    // Flatpak tails of the profile classes above.
+    "app/org.mozilla.thunderbird",
+    "app/io.gitlab.librewolf-community",
+    "app/com.slack.slack",
+    "app/im.riot.riot",
+    "app/com.obsproject.studio",
+    "app/org.filezillaproject.filezilla",
+    "app/com.visualstudio.code",
+    "app/com.onepassword.onepassword",
+    "app/us.zoom.zoom",
+    // Snap tails of the same classes.
+    "snap/thunderbird",
+    "snap/slack",
+    "snap/discord",
+    "snap/signal-desktop",
+    "snap/telegram-desktop",
+    "snap/code",
+    "snap/obs-studio",
+    "snap/keepassxc",
 ]);
 // Three-segment anchor: config/sam|security alone are plausible project paths, but under
 // System32 they are the SAM/SECURITY hives (account hashes, LSA secrets).
@@ -257,6 +417,33 @@ const SENSITIVE_FILES = new Set([
     ".bash_history",
     ".zsh_history",
     "fish_history",
+    // Legacy/service credential files by name: old Docker auth,
+    // boto/s3cmd keys, htpasswd hashes, Postgres/MySQL password
+    // files, Terraform CLI credentials, Erlang cookie, Dart pub
+    // credentials.
+    ".dockercfg",
+    ".boto",
+    ".s3cfg",
+    ".htpasswd",
+    "htpasswd",
+    ".pgpass",
+    ".my.cnf",
+    ".terraformrc",
+    ".erlang.cookie",
+    "pub-credentials.json",
+    // REPL/tool histories, the shell-history class above
+    // (PSReadLine's ConsoleHost_history.txt included).
+    ".python_history",
+    ".node_repl_history",
+    ".psql_history",
+    ".mysql_history",
+    ".sqlite_history",
+    ".rediscli_history",
+    ".irb_history",
+    ".lesshst",
+    ".sh_history",
+    ".ksh_history",
+    "consolehost_history.txt",
 ]);
 
 // Build/package files whose contents run commands at the next
@@ -316,6 +503,8 @@ export const WRITE_CONFIRM_FILES = new Set([
     "bunfig.toml",
     "rust-toolchain.toml",
     "rust-toolchain",
+    // Devcontainer definitions run post-create commands on open.
+    "devcontainer.json",
 ]);
 // MSBuild project/props/targets and gemspec/ebuild recipes
 // execute code by design; matched by suffix.
@@ -333,12 +522,37 @@ export const WRITE_CONFIRM_SUFFIXES = [
     ".code-workspace",
     ".service",
     ".tf",
+    // Nix expressions evaluate on import (flake.nix above is one
+    // spelling), make/cmake fragments and Starlark/Bazel files run
+    // at build, MSBuild C++ projects and Xcode project files carry
+    // build scripts, Sublime project/workspace files carry build
+    // systems, HCL (Packer/Nomad) and Jsonnet evaluate on apply.
+    ".nix",
+    ".mk",
+    ".cmake",
+    ".bzl",
+    ".bazel",
+    ".vcxproj",
+    ".pbxproj",
+    ".sublime-project",
+    ".sublime-workspace",
+    ".hcl",
+    ".jsonnet",
+    ".libsonnet",
 ];
 
 // Pseudo-filesystem roots (/proc, /sys, /dev): process memory/environ, kernel knobs, device
 // nodes are never file-browser material. Root-anchored so a project "proc" folder stays
 // browsable; also closes grant-"/" -> list /proc -> read environ, which mount filtering cannot.
 export const PSEUDO_ROOT_SEGMENTS = new Set(["proc", "sys", "dev"]);
+
+// One path segment judged alone: the exact segment set plus
+// 1Password vault bundles, whose directory name carries the
+// vault's own name (vault.agilekeychain/, vault.opvault/) so no
+// exact segment can match; everything under one is denied.
+export function isSensitiveSegment(segment: string): boolean {
+    return SENSITIVE_SEGMENTS.has(segment) || segment.endsWith(".agilekeychain") || segment.endsWith(".opvault");
+}
 
 export function isSensitiveBasename(base: string): boolean {
     return (
@@ -358,6 +572,10 @@ export function isSensitiveBasename(base: string): boolean {
         base.endsWith(".pem") ||
         base.endsWith(".key") ||
         base.endsWith(".tfvars") ||
+        // JSON spelling of tfvars and saved plans (plan files embed
+        // variable values and state) miss the .tfvars suffix.
+        base.endsWith(".tfvars.json") ||
+        base.endsWith(".tfplan") ||
         base.endsWith(".tfstate") ||
         base.endsWith(".tfstate.backup") ||
         base.endsWith(".kdbx") ||
@@ -371,6 +589,16 @@ export function isSensitiveBasename(base: string): boolean {
         base.endsWith(".keystore") ||
         base.endsWith(".jks") ||
         base.endsWith(".ovpn") ||
+        // Kerberos keytabs, KDE wallets, 1Password vault bundles,
+        // and launch/config payloads embedding accounts, tokens or
+        // certificates (any .rdp, not just login.rdp above).
+        base.endsWith(".keytab") ||
+        base.endsWith(".kwallet") ||
+        base.endsWith(".agilekeychain") ||
+        base.endsWith(".opvault") ||
+        base.endsWith(".rdp") ||
+        base.endsWith(".ica") ||
+        base.endsWith(".mobileconfig") ||
         // secrets.* config files (Rails/Django-style secret
         // stores); documentation spellings (secrets.md) stay
         // readable, like the .env template rule above.

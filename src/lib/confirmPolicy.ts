@@ -95,6 +95,13 @@ const SECRET_ENV_VALUE = new RegExp(
         "gl(?:pat|rt|dt|soat|agent)-\\S+|sk-[A-Za-z0-9_-]{6,}|(?:sk|rk|pk)_(?:live|test)_\\S+|" +
         "whsec_\\S+|xox[baprs]-\\S+|xapp-\\S+|AIza[0-9A-Za-z_-]{10,}|ya29\\.\\S+|" +
         "npm_[A-Za-z0-9]{8,}|pypi-\\S+|hf_[A-Za-z0-9]{8,}|dop_v1_\\S+|shpat_\\S+|" +
+        // Newer provider shapes: xAI/Perplexity/Groq/Replicate/
+        // Supabase/Linear/Notion/Figma/Sentry/Pinecone keys, Google
+        // OAuth client secrets, age secret keys, Shopify shared
+        // secrets, generic sk_/rk_ keys, Telegram bot tokens.
+        "xai-\\S+|pplx-\\S+|gsk_\\S+|r8_[A-Za-z0-9]{8,}|sbp_\\S+|lin_api_\\S+|ntn_\\S+|" +
+        "figd_\\S+|sntrys_\\S+|pcsk_\\S+|GOCSPX-\\S+|AGE-SECRET-KEY-\\S+|" +
+        "shp(?:pa|ss|ca)_\\S+|(?:sk|rk)_[A-Za-z0-9]{8,}|\\d{8,}:[A-Za-z0-9_-]{30,}|" +
         "SG\\.[A-Za-z0-9_-]{8,}\\.|-----BEGIN|eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.|Bearer\\s+\\S+)" +
         "|^[A-Za-z][A-Za-z0-9+.-]*://[^/@\\s]+@|hooks\\.slack\\.com/|discord(?:app)?\\.com/api/webhooks/"
 );

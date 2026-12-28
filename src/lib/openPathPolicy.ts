@@ -116,6 +116,37 @@ const REFUSED_EXTENSIONS = new Set([
     ".mhtml",
     ".svg",
     ".chm",
+    // Tails of the classes above: AutoHotkey/AutoIt macros and the
+    // remaining shell-script spellings run on open like .sh/.ps1,
+    // Python zipapps execute, Flatpak/Snap bundles and browser/
+    // editor extension packages install, .img mounts like .iso,
+    // Citrix .ica launches a session, .settingcontent-ms applies
+    // settings, .shs/.xnk launch their embedded target, .mst is an
+    // MSI transform, macOS .alias launches its target, .wdgt/.air/
+    // .swf are widget/installer/script payloads.
+    ".ahk",
+    ".au3",
+    ".fish",
+    ".ksh",
+    ".csh",
+    ".tcsh",
+    ".pyz",
+    ".pyzw",
+    ".flatpak",
+    ".snap",
+    ".crx",
+    ".xpi",
+    ".vsix",
+    ".img",
+    ".ica",
+    ".settingcontent-ms",
+    ".shs",
+    ".xnk",
+    ".mst",
+    ".alias",
+    ".wdgt",
+    ".air",
+    ".swf",
 ]);
 
 // Bridge writes to a refused type confirm like config files
@@ -196,13 +227,47 @@ const SOURCE_EXTENSIONS = new Set([
     ".toml",
     ".yaml",
     ".yml",
+    // More script/source types whose next run executes them
+    // (Nushell/Elvish/xonsh, PowerShell module manifests, Emacs
+    // Lisp/Vimscript, Tcl/Awk, and current language sources).
+    ".nu",
+    ".elv",
+    ".xsh",
+    ".psd1",
+    ".el",
+    ".vim",
+    ".tcl",
+    ".awk",
+    ".cr",
+    ".d",
+    ".gleam",
+    ".odin",
+    ".prisma",
+    ".rego",
+    ".bicep",
+    ".dhall",
+    ".pkl",
+    ".sol",
+    ".move",
 ]);
 // Types opening stays a confirmation (unknown-type path) but
 // writing confirms like the refused set: kernel drivers / EFI
 // binaries / Android packages / ActiveX controls are persistence
 // or install payloads, and .theme/.searchconnector-ms apply
 // system configuration when the written file is later opened.
-const WRITE_CONFIRM_ONLY_EXTENSIONS = new Set([".sys", ".efi", ".apk", ".ocx", ".theme", ".searchconnector-ms"]);
+// Native libraries/kernel modules join that set: overwriting one
+// is persistence, opening one stays a confirmation.
+const WRITE_CONFIRM_ONLY_EXTENSIONS = new Set([
+    ".sys",
+    ".efi",
+    ".apk",
+    ".ocx",
+    ".theme",
+    ".searchconnector-ms",
+    ".dylib",
+    ".so",
+    ".ko",
+]);
 const WRITE_CONFIRM_EXTENSIONS: ReadonlySet<string> = new Set([
     ...REFUSED_EXTENSIONS,
     ...WRITE_CONFIRM_ONLY_EXTENSIONS,
