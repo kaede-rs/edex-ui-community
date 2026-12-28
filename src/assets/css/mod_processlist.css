@@ -5,6 +5,10 @@ table#processContainer {
 }
 
 table#processContainer th.header {
+    /* Header stays visible while the process rows scroll. */
+    position: sticky;
+    top: 0;
+    z-index: 1;
     font-size: 1.7vh;
     font-weight: bold;
     background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.6);

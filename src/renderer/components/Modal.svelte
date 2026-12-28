@@ -193,7 +193,13 @@
         // assign/replace onclose after construction (e.g. to unmount
         // a child component mounted into this modal).
         if (typeof handle.onclose === "function") {
-            handle.onclose();
+            // A throwing onclose must not propagate into the
+            // click/Escape handler that closed the modal.
+            try {
+                handle.onclose();
+            } catch (err) {
+                console.warn("Modal onclose failed", err);
+            }
         }
     }
 

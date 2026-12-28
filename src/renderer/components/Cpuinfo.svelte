@@ -128,7 +128,7 @@
                 if (destroyed) return;
                 const TimeSeries = w.TimeSeries as new (options?: { resetBounds?: boolean }) => TimeSeriesLike;
                 const SmoothieChart = w.SmoothieChart;
-                divide = Math.floor(data.cores / 2);
+                divide = Math.max(1, Math.floor(data.cores / 2));
                 cores = data.cores;
 
                 let name = data.manufacturer + data.brand;
@@ -141,7 +141,8 @@
                 await tick();
                 if (destroyed) return;
 
-                for (let i = 0; i < 2; i++) {
+                const chartCount = data.cores > divide ? 2 : 1;
+                for (let i = 0; i < chartCount; i++) {
                     rawCharts.push(
                         new SmoothieChart({
                             limitFPS: 15,
@@ -181,7 +182,7 @@
                     }
                 }
 
-                for (let i = 0; i < 2; i++) {
+                for (let i = 0; i < chartCount; i++) {
                     charts.push(
                         scheduleSmoothieChart(
                             rawCharts[i] as SmoothieChartLike,
@@ -241,4 +242,4 @@
 </script>
 
 <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
-<div id="mod_cpuinfo" role="region" aria-label="CPU usage">{#if ready}<div id="mod_cpuinfo_innercontainer"><h1 role="presentation">CPU USAGE<i>{cpuName}</i></h1><div><h1 role="presentation">{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h1><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div><div><h1 role="presentation">{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h1><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div><div><div><h1 role="presentation">{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h1></div><div><h1 role="presentation">SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h1></div><div><h1 role="presentation">MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h1></div><div><h1 role="presentation">TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h1></div></div></div>{/if}</div>
+<div id="mod_cpuinfo" role="region" aria-label="CPU usage" aria-busy={!ready}>{#if ready}<div id="mod_cpuinfo_innercontainer"><h1 role="presentation">CPU USAGE<i>{cpuName}</i></h1><div><h1 role="presentation">{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h1><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div>{#if cores > divide}<div><h1 role="presentation">{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h1><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div>{/if}<div><div><h1 role="presentation">{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h1></div><div><h1 role="presentation">SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h1></div><div><h1 role="presentation">MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h1></div><div><h1 role="presentation">TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h1></div></div></div>{:else}<div id="mod_cpuinfo_innercontainer"><h1 role="presentation">CPU USAGE<i>--</i></h1><div role="status">--</div></div>{/if}</div>

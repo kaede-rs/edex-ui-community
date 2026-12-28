@@ -249,8 +249,24 @@
         if (handle.destroy) handle.destroy();
         if (handle.onclose) handle.onclose(e);
     }
+    // Each connect step gets a deadline: a getConnection that
+    // never answers or a socket that neither opens nor closes
+    // otherwise wedges the retry loop forever.
+    const CONNECT_TIMEOUT_MS = 3000;
+    function withConnectTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+        let timer: ReturnType<typeof setTimeout>;
+        return Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(
+                    () => reject(new Error(`${label} timed out after ${CONNECT_TIMEOUT_MS}ms`)),
+                    CONNECT_TIMEOUT_MS
+                );
+            }),
+        ]).finally(() => clearTimeout(timer));
+    }
     async function connectOnce(): Promise<void> {
-        const connection = await w.edex.terminal.getConnection(port);
+        const connection = await withConnectTimeout(w.edex.terminal.getConnection(port), "terminal connection");
         if (destroyed) throw new Error("terminal destroyed");
         // Token in the subprotocol header, not the URL.
         const newSocket = new WebSocket(`ws://127.0.0.1:${connection.port}/`, ["edex-terminal", connection.token]);
@@ -259,7 +275,22 @@
         newSocket.addEventListener("message", onSocketMessage);
         await new Promise<void>((resolve, reject) => {
             let opened = false;
+            const openTimer = setTimeout(() => {
+                // Neither open nor close arrived: abandon this
+                // socket so the retry loop can try again.
+                try {
+                    newSocket.close();
+                } catch {
+                    // Already gone.
+                }
+                if (socket === newSocket) {
+                    socket = null;
+                    handle.socket = null;
+                }
+                reject(new Error(`terminal socket open timed out after ${CONNECT_TIMEOUT_MS}ms`));
+            }, CONNECT_TIMEOUT_MS);
             newSocket.onopen = () => {
+                clearTimeout(openTimer);
                 opened = true;
                 wireTerminalIo();
                 for (const queued of socketQueue) newSocket.send(queued);
@@ -272,6 +303,7 @@
                 console.warn("Terminal socket error", e);
             };
             newSocket.onclose = (e) => {
+                clearTimeout(openTimer);
                 if (opened) {
                     notifyClose(e);
                 } else {
@@ -294,7 +326,7 @@
             if (destroyed) return;
             if (opts.retryConnect) {
                 try {
-                    const info = await w.edex.app.getAppInfo();
+                    const info = await withConnectTimeout(w.edex.app.getAppInfo(), "terminal port lookup");
                     if (typeof info.terminalPort === "number" && Number.isInteger(info.terminalPort) && info.terminalPort !== port) {
                         port = info.terminalPort;
                         handle.port = port;

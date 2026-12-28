@@ -13,6 +13,9 @@
     let listUpdater: PollHandle | undefined;
     let modalUpdater: PollHandle | undefined;
     let modalRemoved: (() => void) | undefined;
+    // Re-entry guard: a second process modal would duplicate the
+    // processContainer/processList ids and split the updates.
+    let processModal: { id: string; closed: boolean; focus: () => void } | undefined;
 
     export function updateList(): void {
         if (currentlyUpdating) return;
@@ -40,10 +43,18 @@
     }
 
     export function processList(): void {
+        if (processModal && !processModal.closed) {
+            processModal.focus();
+            const modalEl = document.getElementById(`modal_${processModal.id}`);
+            const buttons = modalEl?.querySelectorAll("button");
+            buttons?.[buttons.length - 1]?.focus();
+            return;
+        }
         let sortKey: string | null | undefined;
         let ascending = false;
         let removed = false;
         let currentlyUpdating = false;
+        let refreshQueued = false;
         let updateInterval: PollHandle | undefined;
 
         function setSortKey(fieldName: string | null): void {
@@ -79,7 +90,13 @@
         }
 
         function updateProcessList(): void {
-            if (document.hidden || currentlyUpdating) return;
+            if (document.hidden) return;
+            if (currentlyUpdating) {
+                // A sort click during a poll must still land now,
+                // not at the next 1s tick.
+                refreshQueued = true;
+                return;
+            }
             currentlyUpdating = true;
             w.si
                 .processes()
@@ -173,6 +190,12 @@
                 })
                 .catch(() => {
                     currentlyUpdating = false;
+                })
+                .finally(() => {
+                    if (refreshQueued && !removed) {
+                        refreshQueued = false;
+                        updateProcessList();
+                    }
                 });
         }
 
@@ -207,11 +230,13 @@
             },
             () => {
                 removed = true;
+                if (processModal?.id === modal.id) processModal = undefined;
                 updateInterval?.clear();
                 if (opener?.isConnected && opener !== document.body) opener.focus();
                 else w.term[w.currentTerm]?.term.focus();
             }
         );
+        processModal = modal;
         modalRemoved = () => {
             removed = true;
         };
@@ -237,6 +262,7 @@
                     header.textContent = `${title}${ascending ? "\u25B2" : "\u25BC"}`;
                     header.setAttribute("aria-sort", ascending ? "ascending" : "descending");
                 }
+                updateProcessList();
             });
         }
 

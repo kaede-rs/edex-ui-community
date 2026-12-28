@@ -17,10 +17,16 @@
         status: HTMLElement
     ): Promise<void> => {
         const w = window as EditorWindow;
+        const snapshot = editor.value;
+        const saving = document.createElement("i");
+        saving.textContent = "Saving…";
+        status.replaceChildren(saving);
         try {
-            await w.edex.fs.writeFile(path, editor.value);
+            await w.edex.fs.writeFile(path, snapshot);
             const saved = document.createElement("i");
-            saved.textContent = "File saved.";
+            // Typed during the save: the file holds the snapshot,
+            // not the current text.
+            saved.textContent = editor.value === snapshot ? "File saved." : "Unsaved changes.";
             status.replaceChildren(saved);
         } catch (err) {
             const failed = document.createElement("i");
@@ -186,7 +192,15 @@
         value === MAXMIND_UNCHANGED_VALUE ? MAXMIND_DISPLAY_VALUE : (value as string) || "";
 
     type Row =
-        | { key: string; desc: string; kind: "text" | "number" | "password"; value: string }
+        | {
+              key: string;
+              desc: string;
+              kind: "text" | "number" | "password";
+              value: string;
+              min?: number;
+              max?: number;
+              step?: number;
+          }
         | { key: string; desc: string; kind: "select"; options: string[] };
 
     const bool = (v: unknown): string[] => [String(v), String(!v)];
@@ -222,6 +236,9 @@
             desc: "Size of the terminal text in pixels",
             kind: "number",
             value: String(s.termFontSize),
+            min: 6,
+            max: 72,
+            step: 1,
         },
         { key: "audio", desc: "Activate audio sound effects", kind: "select", options: bool(s.audio) },
         {
@@ -229,6 +246,9 @@
             desc: "Set default volume for sound effects (0.0 - 1.0)",
             kind: "number",
             value: String(s.audioVolume ?? "1.0"),
+            min: 0,
+            max: 1,
+            step: 0.05,
         },
         {
             key: "disableFeedbackAudio",
@@ -236,7 +256,15 @@
             kind: "select",
             options: bool(s.disableFeedbackAudio),
         },
-        { key: "port", desc: "Local port to use for UI-shell connection", kind: "number", value: String(s.port) },
+        {
+            key: "port",
+            desc: "Local port to use for UI-shell connection",
+            kind: "number",
+            value: String(s.port),
+            min: 1024,
+            max: 65529,
+            step: 1,
+        },
         {
             key: "pingAddr",
             desc: "IPv4 address to test Internet connectivity",
@@ -360,4 +388,4 @@
 </script>
 
 <!-- svelte-ignore a11y_no_redundant_roles -- tbody is display:block; explicit roles restore table semantics -->
-<table id="settingsEditor" role="table" aria-label="Settings"><tbody role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Key</th><th scope="col" role="columnheader">Description</th><th scope="col" role="columnheader">Value</th></tr>{#each rows as row (row.key)}<tr role="row"><td role="cell"><label for="settingsEditor-{row.key}">{row.key}</label></td><td role="cell" id="settingsEditor-{row.key}-desc">{row.desc}</td><td role="cell">{#if row.kind === "select"}<select id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc">{#each row.options as option}<option>{option}</option>{/each}</select>{:else}<input type={row.kind} id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" value={row.value} />{/if}</td></tr>{/each}</tbody></table><h6 id="settingsEditorStatus" aria-live="polite">Loaded values from memory</h6><br />
+<table id="settingsEditor" role="table" aria-label="Settings"><tbody role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Key</th><th scope="col" role="columnheader">Description</th><th scope="col" role="columnheader">Value</th></tr>{#each rows as row (row.key)}<tr role="row"><td role="cell"><label for="settingsEditor-{row.key}">{row.key}</label></td><td role="cell" id="settingsEditor-{row.key}-desc">{row.desc}</td><td role="cell">{#if row.kind === "select"}<select id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" disabled={row.options.length <= 1}>{#if row.options.length === 0}<option value="">--</option>{/if}{#each row.options as option}<option>{option}</option>{/each}</select>{:else}<input type={row.kind} id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" value={row.value} min={row.min} max={row.max} step={row.step} />{/if}</td></tr>{/each}</tbody></table><h6 id="settingsEditorStatus" aria-live="polite">Loaded values from memory</h6><br />

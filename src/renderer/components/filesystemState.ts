@@ -262,6 +262,13 @@ export class FilesystemState {
         deferred = false
     ): void {
         this._unbindListeners();
+        // Re-attach must not stack a second fs-changed
+        // subscription / poll timer / detached retry on the old.
+        if (this._unsubscribeFsChanged) this._unsubscribeFsChanged();
+        this._unsubscribeFsChanged = null;
+        this._timer?.clear();
+        if (this._detachedRetryTimer) clearTimeout(this._detachedRetryTimer);
+        this._detachedRetryTimer = null;
         this._destroyed = false;
         this.container = refs.container;
         this.filesContainer = refs.filesContainer;
@@ -424,19 +431,65 @@ export class FilesystemState {
             void this._handleFsClick(index, block.dataset.fsAction);
             return;
         }
+        const list = this._renderedList;
+        if (list.length === 0) return;
+        // Visual rows, not list order: Left/Right step one cell,
+        // Up/Down one grid row, PageUp/PageDown one visible page.
+        // List view is one column, so Up/Down step one there too.
+        const columns = this._gridColumns();
+        const pageSize = columns * this._gridVisibleRows(block);
         const step =
-            e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : e.key === "ArrowUp" || e.key === "ArrowLeft" ? -1 : 0;
+            e.key === "ArrowRight"
+                ? 1
+                : e.key === "ArrowLeft"
+                  ? -1
+                  : e.key === "ArrowDown"
+                    ? columns
+                    : e.key === "ArrowUp"
+                      ? -columns
+                      : e.key === "PageDown"
+                        ? pageSize
+                        : e.key === "PageUp"
+                          ? -pageSize
+                          : 0;
         if (step === 0 && e.key !== "Home" && e.key !== "End") return;
         e.preventDefault();
-        const list = this._renderedList;
         let next = e.key === "Home" ? 0 : e.key === "End" ? list.length - 1 : index + step;
-        const direction = e.key === "End" ? -1 : step === 0 ? 1 : step;
+        // Down/PageDown from a partial last row lands on the
+        // last entry instead of falling off the list.
+        if (step > 0 && next >= list.length) next = list.length - 1;
+        if (step < 0 && next < 0) next = 0;
+        const direction = e.key === "End" || step < 0 ? -1 : 1;
         while (next >= 0 && next < list.length && this._isRowHidden(list[next] as FsEntry)) {
             next += direction;
         }
-        if (next < 0 || next >= list.length) return;
+        if (next < 0 || next >= list.length || next === index) return;
         this._setRovingIndex(next, true);
     };
+
+    // Cells in the first visual row (grid and disk-flex alike);
+    // 1 in list view or before layout exists.
+    private _gridColumns(): number {
+        if (this.container.classList.contains("list-view") && !this._isDiskView) return 1;
+        const children = this.filesContainer.children;
+        let firstTop: number | null = null;
+        let columns = 0;
+        for (const child of children) {
+            const el = child as HTMLElement;
+            if (!(el.offsetWidth > 0)) continue;
+            if (firstTop === null) firstTop = el.offsetTop;
+            else if (el.offsetTop !== firstTop) break;
+            columns++;
+        }
+        return Math.max(1, columns);
+    }
+
+    private _gridVisibleRows(block: HTMLElement): number {
+        const rowHeight = block.offsetHeight;
+        const viewHeight = this.filesContainer.clientHeight;
+        if (!(rowHeight > 0) || !(viewHeight > 0)) return 1;
+        return Math.max(1, Math.floor(viewHeight / rowHeight));
+    }
 
     private _onSpaceBarClick = (): void => {
         if (this._isDiskView) this.render(this.cwd).catch((err: unknown) => console.warn(err));
@@ -484,6 +537,8 @@ export class FilesystemState {
     // Watcher lives in main (edex.fs.watchDir); changes set the 1s refresh flag. Deferred until
     // start() when mounted early, so no listing/sound happens during intro.
     private _subscribeAndPoll(): void {
+        if (this._unsubscribeFsChanged) this._unsubscribeFsChanged();
+        this._timer?.clear();
         this._unsubscribeFsChanged = window.edex.fs.onFsChanged((eventType: string) => {
             if (eventType !== "change") {
                 // #758 - Don't refresh file view if only file contents have changed.
@@ -525,6 +580,8 @@ export class FilesystemState {
         // h2 and _clearFailedState undoes the rest.
         this.filesContainer.style.display = "block";
         this.spaceBarEl.style.display = "none";
+        const emptyEl = document.getElementById("fs_disp_empty");
+        if (emptyEl) emptyEl.hidden = true;
         this._isDiskView = false;
         this._syncSpaceBarA11y();
         setStaticHtml(
@@ -933,6 +990,7 @@ export class FilesystemState {
         this.filesContainer.style.display = "";
         this._isDiskView = !!isDiskView;
         this._syncSpaceBarA11y();
+        this._syncEmptyPlaceholder(blockList);
         // _renderedList updates only once placement completes
         // (below): assigning here let an identical re-render of a
         // superseded, never-painted listing early-return over the
@@ -963,6 +1021,20 @@ export class FilesystemState {
         const toReveal = await this._applyRowDiff(blockList, rows, token, budget);
         if (!toReveal) return false;
         return this._revealRows(toReveal, token, budget);
+    }
+
+    // Empty directory / no disks: say so instead of a blank grid
+    // (Show disks / Go up rows alone read as a failed listing).
+    private _syncEmptyPlaceholder(blockList: FsEntry[] | null): void {
+        const emptyEl = document.getElementById("fs_disp_empty");
+        if (!emptyEl) return;
+        const hasVisibleEntry =
+            blockList !== null &&
+            blockList.some((entry) => entry.type !== "showDisks" && entry.type !== "up" && !this._isRowHidden(entry));
+        emptyEl.hidden = hasVisibleEntry;
+        if (!hasVisibleEntry) {
+            emptyEl.textContent = this._isDiskView ? "No disks found" : "Empty directory";
+        }
     }
 
     private _sliceBudget(token: number): SliceBudget {
@@ -1542,6 +1614,9 @@ export class FilesystemState {
                     // text into the second file (getElementById first hit).
                     let editor: HTMLTextAreaElement | null = null;
                     let status: HTMLElement | null = null;
+                    // Unsaved-indicator baseline: loaded text,
+                    // then each successfully saved snapshot.
+                    let savedValue = data;
                     const editorModal = new Modal(
                         {
                             type: "custom",
@@ -1552,10 +1627,16 @@ export class FilesystemState {
                             buttons: [
                                 {
                                     label: "Save to Disk",
-                                    action: () =>
-                                        editor && status
-                                            ? window.writeFile(block.path as string, editor, status)
-                                            : undefined,
+                                    action: async () => {
+                                        if (!editor || !status) return;
+                                        const snapshot = editor.value;
+                                        await window.writeFile(block.path as string, editor, status);
+                                        // writeFile leaves "Unsaved
+                                        // changes." when typed mid-save;
+                                        // only a clean save moves the
+                                        // baseline.
+                                        if (status.textContent === "File saved.") savedValue = snapshot;
+                                    },
                                 },
                             ],
                         },
@@ -1570,10 +1651,21 @@ export class FilesystemState {
                     if (editor) {
                         editor.value = data;
                         editor.setAttribute("aria-label", `Edit ${name}`);
+                        editor.addEventListener("input", () => {
+                            if (status) {
+                                status.textContent = editor.value === savedValue ? "" : "Unsaved changes.";
+                            }
+                        });
                     }
                     status?.setAttribute("aria-live", "polite");
                     break;
                 }
+                new Modal({
+                    type: "info",
+                    title: name,
+                    message: `Cannot open ${name}: unsupported file type${filetype ? ` (${filetype})` : ""}.`,
+                });
+                break;
         }
     }
 

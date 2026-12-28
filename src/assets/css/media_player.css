@@ -107,3 +107,15 @@
     outline: 0.2vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
     outline-offset: 0.1vh;
 }
+
+/* Load failure: controls announce aria-disabled and must look
+   inert too (no hover fill / pointer). */
+.media_controls [aria-disabled="true"] {
+    opacity: 0.45;
+    cursor: default;
+}
+.media_controls .media_button[aria-disabled="true"]:hover,
+.media_controls .volume_icon[aria-disabled="true"]:hover {
+    cursor: default;
+    background: transparent;
+}

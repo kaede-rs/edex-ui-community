@@ -19,9 +19,10 @@
     // strings in the DOM, no deep-proxy array churn.
     let activeCount = $state(0);
     let availableCount = $state(0);
-    let infoText = $state("");
+    let loaded = $state(false);
+    let infoText = $state("USING -- OUT OF -- GiB");
     let swapPercent = $state(0);
-    let swapText = $state("0.0 GiB");
+    let swapText = $state("-- GiB");
 
     let currentlyUpdating = false;
     let infoUpdater: PollHandle | undefined;
@@ -61,6 +62,7 @@
 
                     // Update grid (thresholds; template derives
                     // each point's class from its shuffled rank)
+                    loaded = true;
                     activeCount = active;
                     availableCount = available;
 
@@ -93,4 +95,4 @@
     });
 </script>
 
-<div id="mod_ramwatcher" role="region" aria-label="Memory"><div id="mod_ramwatcher_inner"><h1 role="presentation">MEMORY<i id="mod_ramwatcher_info">{infoText}</i></h1><div id="mod_ramwatcher_pointmap" aria-hidden="true">{#each shuffledOrder as rank, i (i)}<div class={rank < activeCount ? "mod_ramwatcher_point active" : rank < activeCount + availableCount ? "mod_ramwatcher_point available" : "mod_ramwatcher_point free"}></div>{/each}</div><div id="mod_ramwatcher_swapcontainer"><h1 role="presentation">SWAP</h1><progress id="mod_ramwatcher_swapbar" max="100" value={swapPercent} aria-label="Swap usage" aria-valuetext="{swapPercent}% ({swapText})"></progress><h3 id="mod_ramwatcher_swaptext">{swapText}</h3></div></div></div>
+<div id="mod_ramwatcher" role="region" aria-label="Memory" aria-busy={!loaded}><div id="mod_ramwatcher_inner"><h1 role="presentation">MEMORY<i id="mod_ramwatcher_info">{infoText}</i></h1><div id="mod_ramwatcher_pointmap" aria-hidden="true">{#each shuffledOrder as rank, i (i)}<div class={rank < activeCount ? "mod_ramwatcher_point active" : rank < activeCount + availableCount ? "mod_ramwatcher_point available" : "mod_ramwatcher_point free"}></div>{/each}</div><div id="mod_ramwatcher_swapcontainer"><h1 role="presentation">SWAP</h1><progress id="mod_ramwatcher_swapbar" max="100" value={loaded ? swapPercent : undefined} aria-label="Swap usage" aria-valuetext={loaded ? `${swapPercent}% (${swapText})` : "Loading"}></progress><h3 id="mod_ramwatcher_swaptext">{swapText}</h3></div></div></div>

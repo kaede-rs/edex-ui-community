@@ -152,6 +152,20 @@ div.modal_popup button:hover {
     background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);
 }
 
+/* Outranks the hover fill above: a disabled button must not
+   light up as if clickable (main.css dims it). */
+div.modal_popup button:disabled:hover {
+    background: transparent;
+}
+
+/* Long paths/URLs in titles, messages and table cells wrap
+   inside the modal instead of forcing horizontal scroll. */
+div.modal_popup > h1,
+div.modal_popup > h5,
+div.modal_popup td {
+    overflow-wrap: anywhere;
+}
+
 /* Keyboard focus must be visible on buttons/selects too,
    same inversion as textarea/summary below. */
 div.modal_popup button:focus-visible,
