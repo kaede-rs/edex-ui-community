@@ -52,28 +52,34 @@ jobs:
     # must report.
     matrix:
         name: CI matrix (single source)
+        # Bootstrap leg: this job produces the outputs the
+        # other jobs' runs-on read, so its own label cannot
+        # come from them. It only reads ci-matrix.json; every
+        # other ubuntu label below is host-os from that file
+        # (the linux-x64 leg), so bumping the leg bumps all.
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         outputs:
             include: ${{ steps.matrix.outputs.include }}
+            host-os: ${{ steps.matrix.outputs.host-os }}
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
+            - uses: $/.github/actions/checkout
             - id: matrix
               run: >-
-                  python3 -c "import json; print('include=' +
-                  json.dumps(json.load(open('.github/ci-matrix.json'))))"
+                  python3 -c "import json;
+                  legs = json.load(open('.github/ci-matrix.json'));
+                  print('include=' + json.dumps(legs));
+                  print('host-os=' + next(leg['os'] for leg in legs
+                  if leg['slug'] == 'linux-x64'))"
                   >> "$GITHUB_OUTPUT"
 
     lint:
         name: Lint, format, typecheck & svelte-check
-        runs-on: ubuntu-24.04
+        runs-on: ${{ needs.matrix.outputs.host-os }}
+        needs: [matrix]
         timeout-minutes: 15
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
+            - uses: $/.github/actions/checkout
             - uses: ./.github/actions/setup-project
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
@@ -84,23 +90,21 @@ jobs:
 
     test-unit:
         name: Unit tests
-        runs-on: ubuntu-24.04
+        runs-on: ${{ needs.matrix.outputs.host-os }}
+        needs: [matrix]
         timeout-minutes: 10
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
+            - uses: $/.github/actions/checkout
             - uses: ./.github/actions/setup-project
             - run: bun test tests/unit
 
     audit:
         name: Dependency audit (moderate+)
-        runs-on: ubuntu-24.04
+        runs-on: ${{ needs.matrix.outputs.host-os }}
+        needs: [matrix]
         timeout-minutes: 5
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
+            - uses: $/.github/actions/checkout
             - uses: ./.github/actions/setup-project
               with:
                   cache-mode: none
@@ -126,9 +130,7 @@ jobs:
             matrix:
                 include: ${{ fromJSON(needs.matrix.outputs.include) }}
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
+            - uses: $/.github/actions/checkout
             - uses: ./.github/actions/setup-project
               with:
                   cache-mode: save
@@ -204,7 +206,7 @@ jobs:
     # instead of reddening the run.
     attest:
         name: Attest ${{ matrix.label }} provenance
-        runs-on: ubuntu-24.04
+        runs-on: ${{ needs.matrix.outputs.host-os }}
         timeout-minutes: 10
         needs: [build, matrix]
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -278,9 +280,7 @@ jobs:
             matrix:
                 include: ${{ fromJSON(needs.matrix.outputs.include) }}
         steps:
-            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
+            - uses: $/.github/actions/checkout
             - uses: ./.github/actions/setup-project
             - name: Install Xvfb + Linux runtime libraries
               if: runner.os == 'Linux'

@@ -3,12 +3,9 @@ import assert from "node:assert/strict";
 import os from "node:os";
 import path from "node:path";
 import { cdShellCommand } from "../../src/lib/shellQuote.ts";
-import { createSysinfoCallSchema, safeParseSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
+import { createSysinfoCallSchema } from "../../src/lib/sysinfoSchema.ts";
+import { sysinfoArgs } from "./bridgeHelpers.mjs";
 
-function sysinfoArgs(type, args, platform) {
-    const result = safeParseSysinfoCall(type, args, platform);
-    return result.success ? result.output.args : result.issues[0].message;
-}
 import fs from "node:fs";
 import { assertStays, waitFor } from "./waitFor.mjs";
 import { tmpDir } from "./fsHelpers.mjs";

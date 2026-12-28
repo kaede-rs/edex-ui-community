@@ -81,7 +81,7 @@ function mediaListing() {
         category: "file",
         hidden: false,
         size: 100 + i,
-        lastAccessed: 1700000000000 + i,
+        mtimeMs: 1700000000000 + i,
     }));
 }
 

@@ -4,7 +4,6 @@
 // latch cap, Unicode-normalized case folding.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isDeniedSettingsEnvKey, normalizeEnv } from "../../src/lib/settingsNormalize.ts";
@@ -17,10 +16,7 @@ import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts"
 import { makeBridgeCtx } from "./bridgeHelpers.mjs";
 import { installFakeTimers } from "./fakeTimers.mjs";
 import { waitFor } from "./waitFor.mjs";
-
-function readSource(rel) {
-    return fs.readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
-}
+import { readSource } from "./fsHelpers.mjs";
 
 test("env denylist: GIT_CONFIG_PARAMETERS and git internal spellings denied", () => {
     for (const key of [

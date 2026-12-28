@@ -1,4 +1,4 @@
-// Round 7 renderer/visual/correctness regressions: CSS cascade order,
+// Renderer recovery + panels: CSS cascade order,
 // dead-tab recovery, main-terminal reconnect, single-flight saves and
 // finder submit, netstat opt-out/loopback clearing, media drag/focus,
 // cpuinfo build retry, GeoIP opt-out caching, adaptive globe fps.
@@ -12,8 +12,9 @@ import {
     stubWebSocket,
     restoreWebSocketStub,
 } from "./componentMount.mjs";
-import { clampLongTimers } from "./fakeTimers.mjs";
-import { waitFor, sleep } from "./waitFor.mjs";
+import { clampLongTimers, installFakeTimers } from "./fakeTimers.mjs";
+import { waitFor } from "./waitFor.mjs";
+import { readSource } from "./fsHelpers.mjs";
 import { createUseAppShortcut } from "../../src/renderer/appShortcut.ts";
 
 let dom;
@@ -24,7 +25,7 @@ let unmountInto;
 afterEach(restoreWebSocketStub);
 
 const harness = createComponentHarness({
-    name: "round7-renderer",
+    name: "renderer-recovery-panels",
     stubLazyScripts: true,
     entry: ({ component, src }) => [
         'export { mount, unmount, flushSync } from "svelte";',
@@ -312,7 +313,7 @@ function fakeSocketClass(sockets) {
 
 test(
     "main terminal reconnects after an established socket drops; extra tab still closes",
-    { timeout: 30000 },
+    { timeout: 15000 },
     async () => {
         const w = dom.window;
         stubTerminalGlobals();
@@ -367,10 +368,19 @@ test(
         try {
             await waitFor(() => sockets.length === 1, "extra socket");
             sockets[0].open();
-            sockets[0].drop();
-            await waitFor(() => closed2 === 1, "extra tab closed");
-            await sleep(600);
-            assert.equal(sockets.length, 1, "extra tab does not reconnect");
+            // Fake clock from the drop: a reconnect timer armed
+            // here (250ms in the main-tab path) is captured and
+            // fired by advance, so the 600ms negative window
+            // costs no wall clock and cannot be outrun by load.
+            const fakeTimers = installFakeTimers();
+            try {
+                sockets[0].drop();
+                await fakeTimers.advance(600);
+                assert.equal(closed2, 1, "extra tab closed");
+                assert.equal(sockets.length, 1, "extra tab does not reconnect");
+            } finally {
+                fakeTimers.restore();
+            }
         } finally {
             handle2.destroy?.();
             parent2.remove();
@@ -541,13 +551,18 @@ test("globe caches null geo results instead of re-looking-up every poll", async 
     }
 });
 
-test("globe degrades frame rate when ticks are slow", { timeout: 30000 }, async () => {
+test("globe degrades frame rate when ticks are slow", { timeout: 15000 }, async () => {
     const w = dom.window;
     const previousMods = w.mods;
     const previousEncom = w.ENCOM;
     const previousFetch = globalThis.fetch;
     globalThis.fetch = async () => ({ json: async () => ({ tiles: [] }) });
     let ticks = 0;
+    // Null while the globe builds (tick busy-waits 40ms of real
+    // frame work); a number once the measurement window switches
+    // to a fake performance.now that tick() advances by the same
+    // 40ms, so EMA/interval math sees identical tick costs.
+    let fakeNow = null;
     class SlowGlobe {
         constructor() {
             this.domElement = document.createElement("div");
@@ -561,6 +576,10 @@ test("globe degrades frame rate when ticks are slow", { timeout: 30000 }, async 
         }
         tick() {
             ticks++;
+            if (fakeNow !== null) {
+                fakeNow += 40;
+                return;
+            }
             const until = performance.now() + 40;
             while (performance.now() < until) {
                 // Busy tick: 40ms of frame work.
@@ -585,11 +604,36 @@ test("globe degrades frame rate when ticks are slow", { timeout: 30000 }, async 
     try {
         await waitFor(() => w.mods.globe?.globe, "globe built");
         timers.restore();
-        await sleep(500); // EMA settles into the degraded rate.
-        ticks = 0;
-        await sleep(1000);
-        assert.ok(ticks <= 17, `slow ticks degrade toward 15/10fps, got ${ticks} ticks in 1s`);
-        assert.ok(ticks >= 3, "globe still animates");
+        // Measurement on fake time: performance.now reports the
+        // 40ms tick cost, setTimeout is manual, so the 500ms EMA
+        // settle + 1000ms count window run without wall clock.
+        // The one already-armed real animate timer (<=66ms) must
+        // fire first and re-arm on the fake clock.
+        const realSetTimeout = globalThis.setTimeout;
+        const realPerformanceNow = performance.now.bind(performance);
+        fakeNow = realPerformanceNow();
+        performance.now = () => fakeNow;
+        const fakeTimers = installFakeTimers();
+        // The fake timer clock is wall time, but tick() no
+        // longer consumes it: animate schedules its sleep as
+        // interval - tickCost (66 - 40 = 26ms), so add the 40ms
+        // tick cost back to every delay armed in the window or
+        // ticks would land every 26 fake ms instead of 66.
+        const fakeSetTimeout = globalThis.setTimeout;
+        globalThis.setTimeout = (fn, delay, ...args) => fakeSetTimeout(fn, (delay || 0) + 40, ...args);
+        try {
+            await new Promise((resolve) => realSetTimeout(resolve, 100));
+            await fakeTimers.advance(500); // EMA settles into the degraded rate.
+            ticks = 0;
+            await fakeTimers.advance(1000);
+            assert.ok(ticks <= 17, `slow ticks degrade toward 15/10fps, got ${ticks} ticks in 1s`);
+            assert.ok(ticks >= 3, "globe still animates");
+        } finally {
+            globalThis.setTimeout = fakeSetTimeout;
+            fakeTimers.restore();
+            performance.now = realPerformanceNow;
+            fakeNow = null;
+        }
     } finally {
         timers.restore();
         await unmountInto(mounted);
@@ -600,7 +644,7 @@ test("globe degrades frame rate when ticks are slow", { timeout: 30000 }, async 
     }
 });
 
-test("MediaPlayer volume drag ends on blur; fullscreen controls stay while focused", { timeout: 30000 }, async () => {
+test("MediaPlayer volume drag ends on blur; fullscreen controls stay while focused", { timeout: 10000 }, async () => {
     const mounted = mountInto(bundle.MediaPlayer, { type: "video", path: "/home/a.mp4", icons });
     try {
         const volume = mounted.target.querySelector(".volume");
@@ -621,9 +665,17 @@ test("MediaPlayer volume drag ends on blur; fullscreen controls stay while focus
         document.dispatchEvent(new dom.window.Event("fullscreenchange"));
         const playpause = mounted.target.querySelector(".playpause");
         playpause.focus();
-        container.dispatchEvent(new dom.window.MouseEvent("mousemove", { bubbles: true }));
-        await sleep(2200);
-        assert.equal(controls.classList.contains("fullscreen_hidden"), false, "focused controls stay visible");
+        // Fake clock: any 2000ms hide timer the mousemove arms is
+        // captured and fired by advance, so the 2200ms window
+        // costs no wall clock.
+        const fakeTimers = installFakeTimers();
+        try {
+            container.dispatchEvent(new dom.window.MouseEvent("mousemove", { bubbles: true }));
+            await fakeTimers.advance(2200);
+            assert.equal(controls.classList.contains("fullscreen_hidden"), false, "focused controls stay visible");
+        } finally {
+            fakeTimers.restore();
+        }
         Object.defineProperty(document, "fullscreenElement", { value: null, configurable: true });
         document.dispatchEvent(new dom.window.Event("fullscreenchange"));
     } finally {
@@ -631,7 +683,7 @@ test("MediaPlayer volume drag ends on blur; fullscreen controls stay while focus
     }
 });
 
-test("Cpuinfo retries when chart construction fails after ready", { timeout: 30000 }, async () => {
+test("Cpuinfo retries when chart construction fails after ready", { timeout: 15000 }, async () => {
     const w = dom.window;
     const previousChart = w.SmoothieChart;
     let constructions = 0;
@@ -645,39 +697,43 @@ test("Cpuinfo retries when chart construction fails after ready", { timeout: 300
         stop() {}
         render() {}
     };
+    // The 2000ms init-retry delay runs immediately (clamped,
+    // delay asserted below) instead of costing 2s of wall clock.
+    const clamp = clampLongTimers(2000, 2000);
     const mounted = mountInto(bundle.Cpuinfo);
     try {
         await waitFor(() => /Avg\. 15%/.test(mounted.target.textContent), "usage updates after retry", 10000);
         assert.ok(constructions > 1, "construction retried");
+        assert.ok(clamp.clamped.includes(2000), "retry delay is 2000ms");
     } finally {
+        clamp.restore();
         await unmountInto(mounted);
         w.SmoothieChart = previousChart;
     }
 });
 
 test("long panel values ellipsize with titles; focus-visible and blink period styles exist", async () => {
-    const read = (rel) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
     // Blink: no sub-0.34s infinite blink remains.
     for (const rel of ["src/assets/css/filesystem.css", "src/assets/css/modal.css"]) {
-        const css = read(rel);
+        const css = readSource(rel);
         assert.doesNotMatch(css, /animation-duration:\s*0\.1s/, `${rel} blink slowed`);
         assert.match(css, /animation-duration:\s*0\.34s/, `${rel} blink period >= 0.34s`);
     }
     // Ellipsis rules for the long-value surfaces.
-    assert.match(read("src/assets/css/mod_cpuinfo.css"), /h1:first-child > i \{[^}]*text-overflow:\s*ellipsis/);
-    assert.match(read("src/assets/css/mod_hardwareInspector.css"), /h2 \{[^}]*text-overflow:\s*ellipsis/);
-    assert.match(read("src/assets/css/mod_netstat.css"), /h1:first-child > i \{[^}]*text-overflow:\s*ellipsis/);
-    assert.match(read("src/assets/css/mod_sysinfo.css"), /h2 \{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(readSource("src/assets/css/mod_cpuinfo.css"), /h1:first-child > i \{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(readSource("src/assets/css/mod_hardwareInspector.css"), /h2 \{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(readSource("src/assets/css/mod_netstat.css"), /h1:first-child > i \{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(readSource("src/assets/css/mod_sysinfo.css"), /h2 \{[^}]*text-overflow:\s*ellipsis/);
     assert.match(
-        read("src/assets/css/filesystem.css"),
+        readSource("src/assets/css/filesystem.css"),
         /list-view > div#fs_disp_container:not\(\.disks\) > div > h4 \{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/
     );
     // Focus-visible on the modal root and the DocReader root.
-    assert.match(read("src/assets/css/modal.css"), /div\.modal_popup:focus-visible/);
-    assert.match(read("src/assets/css/filesystem.css"), /\.doc_reader:focus-visible/);
-    assert.match(read("src/renderer/components/DocReader.svelte"), /class="doc_reader"/);
+    assert.match(readSource("src/assets/css/modal.css"), /div\.modal_popup:focus-visible/);
+    assert.match(readSource("src/assets/css/filesystem.css"), /\.doc_reader:focus-visible/);
+    assert.match(readSource("src/renderer/components/DocReader.svelte"), /class="doc_reader"/);
     // A successful (queued) render clears a previous render error.
-    assert.match(read("src/renderer/components/DocReader.svelte"), /rendered = true;[\s\S]{0,300}loadError = ""/);
+    assert.match(readSource("src/renderer/components/DocReader.svelte"), /rendered = true;[\s\S]{0,300}loadError = ""/);
 
     // Titles carry the full value where CSS ellipsizes.
     const hw = mountInto(bundle.HardwareInspector);

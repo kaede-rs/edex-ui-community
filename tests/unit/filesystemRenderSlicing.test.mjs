@@ -75,7 +75,7 @@ function listing(count, mtimeBase = 1700000000000) {
         category: "file",
         hidden: false,
         size: 100 + i,
-        lastAccessed: mtimeBase + i,
+        mtimeMs: mtimeBase + i,
     }));
 }
 
@@ -104,7 +104,7 @@ test("identical re-render touches no DOM; raw mtime change rebuilds only that ro
     // Same displayed date (1ms later), raw signature differs:
     // that row alone is rebuilt/revealed, neighbours keep elements.
     const changed = listing(200);
-    changed[7] = { ...changed[7], lastAccessed: changed[7].lastAccessed + 1 };
+    changed[7] = { ...changed[7], mtimeMs: changed[7].mtimeMs + 1 };
     await state.render(changed);
     const final = [...container.childNodes];
     assert.equal(final[6], before[6], "neighbour untouched");

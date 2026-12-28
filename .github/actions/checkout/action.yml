@@ -1,0 +1,17 @@
+name: Check out (no persisted credentials)
+description: >-
+    The one checkout spelling every ci.yml job shares: pinned
+    actions/checkout with persist-credentials off, so no job
+    leaves the workflow token in .git/config for later steps
+    (or PR code) to read. Callers reference it as
+    $/.github/actions/checkout (self-repository reference,
+    resolves at the running commit), which needs no prior
+    checkout — the ./ form would, since it reads the action
+    from the workspace. Bump the pin here only.
+
+runs:
+    using: composite
+    steps:
+        - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+          with:
+              persist-credentials: false

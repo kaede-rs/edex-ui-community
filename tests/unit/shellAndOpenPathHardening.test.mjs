@@ -10,11 +10,7 @@ import { parseLinuxMountRoots } from "../../src/bridge/fs.ts";
 import { createCachedUpdateCheck } from "../../src/bridge/update.ts";
 import { sanitizeConfirmText } from "../../src/lib/confirmText.ts";
 import { waitFor } from "./waitFor.mjs";
-import { tmpDir } from "./fsHelpers.mjs";
-
-function readSource(rel) {
-    return fs.readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
-}
+import { readSource, tmpDir } from "./fsHelpers.mjs";
 
 test("shellQuote branches on shell basename, crafted quote filename stays inert", () => {
     const crafted = "a';cmd;'b";
@@ -292,9 +288,13 @@ test("sanitizeConfirmText replaces controls and bidi/zero-width chars, value new
 });
 
 test("CI checkouts do not persist credentials", () => {
+    // One composite spelling (.github/actions/checkout) for all
+    // six ci.yml jobs: the pin + persist-credentials live there,
+    // and no job hand-writes its own actions/checkout.
     const ci = readSource(".github/workflows/ci.yml");
-    const checkouts = ci.match(/uses: actions\/checkout@/g) || [];
-    const persisted = ci.match(/persist-credentials: false/g) || [];
-    assert.ok(checkouts.length > 0);
-    assert.equal(persisted.length, checkouts.length);
+    assert.equal(ci.match(/uses: \$\/\.github\/actions\/checkout/g)?.length, 6);
+    assert.doesNotMatch(ci, /uses: actions\/checkout@/);
+    const checkout = readSource(".github/actions/checkout/action.yml");
+    assert.equal(checkout.match(/uses: actions\/checkout@[0-9a-f]{40} # v/g)?.length, 1);
+    assert.equal(checkout.match(/persist-credentials: false/g)?.length, 1);
 });

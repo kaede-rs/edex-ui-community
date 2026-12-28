@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 // The returned path never contains a dot segment (".tmp-xxx"): capability checks treat any
 // dot segment as hidden/sensitive, so a TMPDIR like ~/workspace/.tmp-xxx would make granted
@@ -98,4 +99,13 @@ export function trySymlink(target, linkPath, type = "file") {
     } catch {
         return false;
     }
+}
+
+// Repo file as text, for the source-string asserts that pin
+// declarative wiring with no local runtime (CI YAML, CSS,
+// boot order). One spelling: fileURLToPath, not URL.pathname
+// (on Windows the latter yields "/C:/..." which fs cannot open).
+const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
+export function readSource(rel) {
+    return fs.readFileSync(path.join(repoRoot, rel), "utf8");
 }

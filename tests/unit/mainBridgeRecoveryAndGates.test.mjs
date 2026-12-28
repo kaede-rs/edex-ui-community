@@ -1,4 +1,4 @@
-// Round 7 main/bridge/lib fixes: terminal rescue retention,
+// Main/bridge recovery + gates: terminal rescue retention,
 // extra-terminal slot release/reap, instanceLock watcher
 // defence, GeoIP-gated networkConnections polling, stock-shell
 // absolute candidates, getIcons sanitising, clipboard read gate.
@@ -120,7 +120,7 @@ test("extra terminal: unconnected terminal is reaped and its slot freed", async 
 });
 
 test("instanceLock: a throwing focus callback does not kill the watcher", async () => {
-    const dir = tmpDir("edex-round7-lock-");
+    const dir = tmpDir("edex-lock-watcher-");
     const lock = await acquireInstanceLock(dir);
     assert.ok(lock);
     let calls = 0;

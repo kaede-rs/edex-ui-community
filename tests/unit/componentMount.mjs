@@ -381,4 +381,3 @@ const shared = createComponentHarness({
 });
 
 export const ensureComponents = shared.ensure;
-export const cleanupComponents = shared.cleanup;

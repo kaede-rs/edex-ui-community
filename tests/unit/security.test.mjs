@@ -1,20 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { settingsError } from "./bridgeHelpers.mjs";
+import { settingsError, sysinfoArgs } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
 import { quoteShellArg } from "../../src/lib/shellQuote.ts";
 import { generateTerminalToken, isAuthorizedTerminalClient, isLoopbackAddress } from "../../src/lib/terminalAuth.ts";
 import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
 import { assertPayload } from "../../src/lib/ipcGuard.ts";
-import { safeParseSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
 import { normalizeEnv, normalizeShellArgs } from "../../src/lib/settingsNormalize.ts";
 import { makeTree as makeHomeTree } from "./fsHelpers.mjs";
-
-function sysinfoArgs(type, args) {
-    const result = safeParseSysinfoCall(type, args);
-    return result.success ? result.output.args : result.issues[0].message;
-}
 
 test("terminal token is high-entropy hex and unique", () => {
     const a = generateTerminalToken();

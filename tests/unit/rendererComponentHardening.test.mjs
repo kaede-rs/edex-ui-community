@@ -1,9 +1,9 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import { createComponentHarness, stubEscapeHtml, closeAllModals as closeModals } from "./componentMount.mjs";
 import { attachFilesystem } from "./filesystemHarness.mjs";
 import { waitFor } from "./waitFor.mjs";
+import { readSource } from "./fsHelpers.mjs";
 
 const { normalizeShellArgs } = require("../../src/lib/settingsNormalize.ts");
 
@@ -455,10 +455,9 @@ test("openFile uses the clicked entry snapshot, not a re-listed cwd index", asyn
 });
 
 test("source pins: no redundant polls, restart quit, globe poll cadence", () => {
-    const read = (rel) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
-    assert.doesNotMatch(read("src/renderer/components/HardwareInspector.svelte"), /pollWhileVisible/);
-    assert.doesNotMatch(read("src/renderer/panels.ts"), /relaunch\(\);\s*window\.edex\.app\.quit/);
-    assert.match(read("src/renderer/components/LocationGlobe.svelte"), /updateConns\(\), 5000/);
-    assert.match(read("src/renderer/components/TerminalClient.svelte"), /screenReaderMode: true/);
-    assert.match(read("src/renderer/initUI.ts"), /role="tabpanel"/);
+    assert.doesNotMatch(readSource("src/renderer/components/HardwareInspector.svelte"), /pollWhileVisible/);
+    assert.doesNotMatch(readSource("src/renderer/panels.ts"), /relaunch\(\);\s*window\.edex\.app\.quit/);
+    assert.match(readSource("src/renderer/components/LocationGlobe.svelte"), /updateConns\(\), 5000/);
+    assert.match(readSource("src/renderer/components/TerminalClient.svelte"), /screenReaderMode: true/);
+    assert.match(readSource("src/renderer/initUI.ts"), /role="tabpanel"/);
 });

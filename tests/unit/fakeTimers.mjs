@@ -15,6 +15,11 @@
 // asserted); shorter timers and intervals stay real, so
 // waitFor and pollers keep working. For subjects that only
 // sleep once before acting (globe build/retry).
+//
+// clampLongIntervals: the interval twin — a long-period
+// interval (the terminal servers' shared 1s ticker) runs at a
+// short period instead, recorded likewise. Only the period
+// shrinks; the callback and its own time gates stay real.
 
 export function installFakeTimers(startMs = Date.now()) {
     const realSetTimeout = globalThis.setTimeout;
@@ -127,6 +132,24 @@ export function clampLongTimers(thresholdMs, maxMs = Infinity) {
         clamped,
         restore() {
             globalThis.setTimeout = realSetTimeout;
+        },
+    };
+}
+
+export function clampLongIntervals(thresholdMs, maxMs = Infinity, clampedMs = 10) {
+    const realSetInterval = globalThis.setInterval;
+    const clamped = [];
+    globalThis.setInterval = (fn, delay, ...args) => {
+        if (typeof delay === "number" && delay >= thresholdMs && delay <= maxMs) {
+            clamped.push(delay);
+            return realSetInterval(fn, clampedMs, ...args);
+        }
+        return realSetInterval(fn, delay, ...args);
+    };
+    return {
+        clamped,
+        restore() {
+            globalThis.setInterval = realSetInterval;
         },
     };
 }

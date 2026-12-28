@@ -11,12 +11,8 @@ import { pruneIconCache, ICON_CACHE_MAX } from "../../src/lib/fileIcons.ts";
 import { terminalFallbackShell, terminalSpawnCwd } from "../../src/main/terminalServer.ts";
 import { registerAppBridge } from "../../src/bridge/app.ts";
 import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
-import { tmpDir } from "./fsHelpers.mjs";
+import { readSource, tmpDir } from "./fsHelpers.mjs";
 import { makeBridgeCtx } from "./bridgeHelpers.mjs";
-
-function readSource(rel) {
-    return fs.readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
-}
 
 test("effectiveShellForQuoting: fallback/symlink/wrapper decide the quoting rules", () => {
     const crafted = "x';id;#'"; // fish-quoted, this executes in bash

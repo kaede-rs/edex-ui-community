@@ -2,7 +2,8 @@
 // rpcRegistry invoke envelope, and a fake BootContext, previously
 // copy-pasted per test file.
 import { safeParseSettings } from "../../src/lib/settingsSchema.ts";
-import { dispatchInvoke } from "../../src/main/rpcRegistry.ts";
+import { safeParseSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
+import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
 
 // First settings-schema issue message, or null when valid.
 export function settingsError(input) {
@@ -98,4 +99,20 @@ export function makeBridgeCtx(overrides = {}) {
         relaunch() {},
         ...rest,
     };
+}
+
+// reset + makeBridgeCtx in one call, for tests registering a
+// single bridge against a clean registry. (makeBridgeCtx alone
+// deliberately does not reset: see its comment.)
+export function fakeCtx(overrides = {}) {
+    resetRPCRegistry();
+    return makeBridgeCtx(overrides);
+}
+
+// Sysinfo schema verdict as a value: the validated args, or the
+// first issue message for assert.match. Platform defaults to
+// the host's, as safeParseSysinfoCall's does.
+export function sysinfoArgs(type, args, platform) {
+    const result = safeParseSysinfoCall(type, args, platform);
+    return result.success ? result.output.args : result.issues[0].message;
 }

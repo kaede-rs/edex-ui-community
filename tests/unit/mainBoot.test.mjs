@@ -6,8 +6,11 @@
 // process on failure paths.
 import { test, mock } from "bun:test";
 import assert from "node:assert/strict";
+import { fakeCtx, invoke } from "./bridgeHelpers.mjs";
 
 const shortcutCalls = [];
+let clipboardText = "";
+const clipboardWrites = [];
 const registered = new Map();
 const displays = [
     {
@@ -50,10 +53,15 @@ mock.module("electrobun/main", () => ({
         getAllDisplays: () => displays,
         getPrimaryDisplay: () => displays[0],
     },
-    Utils: { paths: { appData: "/tmp", userData: "/tmp" } },
+    Utils: {
+        paths: { appData: "/tmp", userData: "/tmp" },
+        clipboardReadText: () => clipboardText,
+        clipboardWriteText: (text) => clipboardWrites.push(text),
+    },
 }));
 
 const boot = await import("../../src/main/boot.ts");
+const { registerClipboardBridge } = await import("../../src/bridge/clipboard.ts");
 
 test("NAVIGATION_RULES pins the view to views://mainview/*", () => {
     assert.deepEqual(JSON.parse(boot.NAVIGATION_RULES), ["^*", "views://mainview/*"]);
@@ -101,4 +109,15 @@ test("display info derives size/workAreaSize from bounds/workArea", () => {
         },
     ]);
     assert.equal(boot.getPrimaryDisplay().id, 1);
+});
+
+test("clipboard read and write are both capped at 1 MiB", async () => {
+    registerClipboardBridge(fakeCtx());
+    clipboardText = "x".repeat(1024 * 1024 + 1);
+    await assert.rejects(invoke("clipboard", "readText"), /exceeds 1 MiB/);
+    clipboardText = "hello";
+    assert.equal(await invoke("clipboard", "readText"), "hello");
+    await assert.rejects(invoke("clipboard", "writeText", ["x".repeat(1024 * 1024 + 1)]), /at most 1 MiB/);
+    assert.equal(await invoke("clipboard", "writeText", ["hello"]), true);
+    assert.deepEqual(clipboardWrites, ["hello"]);
 });

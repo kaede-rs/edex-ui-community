@@ -458,8 +458,13 @@ test("CI matrix is defined once; cache restore-keys prefix-matches its key", () 
     assert.equal(new Set(matrix.map((leg) => leg.artifact)).size, matrix.length);
     const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
     assert.equal(ci.match(/fromJSON\(needs\.matrix\.outputs\.include\)/g)?.length, 3);
-    // No leg is redefined inline in ci.yml.
+    // No leg is redefined inline in ci.yml. The one literal
+    // ubuntu-24.04 is the matrix job's own bootstrap label (it
+    // produces the outputs); lint/test-unit/audit/attest take
+    // runs-on from its host-os output (the linux-x64 leg).
     assert.doesNotMatch(ci, /ubuntu-24\.04-arm|windows-2025|macos-26/);
+    assert.equal(ci.match(/runs-on: ubuntu-24\.04/g)?.length, 1);
+    assert.equal(ci.match(/runs-on: \$\{\{ needs\.matrix\.outputs\.host-os \}\}/g)?.length, 4);
     // restore-keys must be a literal prefix of the cache key
     // template (up to the hashFiles tail), or actions/cache
     // never falls back to it.

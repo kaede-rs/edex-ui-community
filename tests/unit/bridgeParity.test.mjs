@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { readSource } from "./fsHelpers.mjs";
 import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
@@ -37,12 +38,8 @@ test("defaultSettings shape is stable", () => {
     );
 });
 
-function read(rel) {
-    return fs.readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
-}
-
 function adapterCalls() {
-    const adapter = read("src/renderer/edexAdapter.ts");
+    const adapter = readSource("src/renderer/edexAdapter.ts");
     const invoked = new Set();
     const sent = new Set();
     for (const m of adapter.matchAll(/\binvoke(?:<[^>]+>)?\("([a-z]+)",\s*"([A-Za-z]+)"/g)) {
@@ -106,13 +103,13 @@ test("edexAdapter invoke/send surface matches bridge registrations exactly", () 
 test("adapter push subscriptions are all pushed from main", () => {
     const { subscribed } = adapterCalls();
     const main =
-        read("src/main/boot.ts") +
-        read("src/main/sysinfo.ts") +
-        read("src/bun/index.ts") +
+        readSource("src/main/boot.ts") +
+        readSource("src/main/sysinfo.ts") +
+        readSource("src/bun/index.ts") +
         fs
             .readdirSync(new URL("../../src/bridge/", import.meta.url))
             .filter((f) => f.endsWith(".ts"))
-            .map((f) => read(`src/bridge/${f}`))
+            .map((f) => readSource(`src/bridge/${f}`))
             .join("");
     assert.deepEqual(
         [...subscribed].sort(),
@@ -129,7 +126,7 @@ test("adapter push subscriptions are all pushed from main", () => {
     }
     // Terminal cwd/process pushes use the per-port channel the
     // adapter subscribes to via template literal.
-    assert.match(read("src/renderer/edexAdapter.ts"), /subscribe\(`terminal_channel-\$\{[^}]+\}`/);
+    assert.match(readSource("src/renderer/edexAdapter.ts"), /subscribe\(`terminal_channel-\$\{[^}]+\}`/);
     assert.match(main, /pushToRenderer\(`terminal_channel-\$\{[^}]+\}`/, "main pushes terminal_channel-<port>");
 });
 
@@ -137,7 +134,7 @@ test("settings overrides register with the other handlers, before terminal start
     // The renderer calls getThemeOverride/getKbOverride during
     // boot; registering them after terminal startup raced that
     // call and left a blank window ("unknown method").
-    const index = read("src/bun/index.ts");
+    const index = readSource("src/bun/index.ts");
     const calls = [...index.matchAll(/^\s+registerSettingsOverrides\(ctx\);$/gm)];
     assert.equal(calls.length, 1, "registerSettingsOverrides must be called exactly once");
     const overridesAt = calls[0].index;

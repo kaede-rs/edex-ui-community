@@ -2,7 +2,6 @@
 // states, grid navigation, editor save state, connect timeout.
 import { test, before, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import {
     createComponentHarness,
     fakeXtermTerminalClass,
@@ -13,6 +12,8 @@ import {
 } from "./componentMount.mjs";
 import { attachFilesystem } from "./filesystemHarness.mjs";
 import { waitFor } from "./waitFor.mjs";
+import { clampLongTimers } from "./fakeTimers.mjs";
+import { readSource } from "./fsHelpers.mjs";
 
 let dom;
 let bundle;
@@ -193,16 +194,15 @@ test("Toplist process modal does not reopen while open; sort refreshes at once",
 });
 
 test("disabled, sticky-header, overflow-wrap and aria-disabled styles exist", () => {
-    const read = (rel) => fs.readFileSync(new URL(`../../${rel}`, import.meta.url), "utf8");
-    assert.match(read("src/assets/css/main.css"), /:disabled\s*\{[^}]*opacity/);
-    assert.match(read("src/assets/css/main.css"), /:disabled[^}]*cursor:\s*default/);
-    assert.match(read("src/assets/css/modal.css"), /button:disabled:hover/);
-    assert.match(read("src/assets/css/modal.css"), /overflow-wrap:\s*anywhere/);
-    assert.match(read("src/assets/css/mod_processlist.css"), /position:\s*sticky/);
-    assert.match(read("src/assets/css/media_player.css"), /aria-disabled="true"/);
-    assert.match(read("src/renderer/main.ts"), /try\s*\{[\s\S]*mount\(App[\s\S]*catch[\s\S]*reportBootFailure/);
+    assert.match(readSource("src/assets/css/main.css"), /:disabled\s*\{[^}]*opacity/);
+    assert.match(readSource("src/assets/css/main.css"), /:disabled[^}]*cursor:\s*default/);
+    assert.match(readSource("src/assets/css/modal.css"), /button:disabled:hover/);
+    assert.match(readSource("src/assets/css/modal.css"), /overflow-wrap:\s*anywhere/);
+    assert.match(readSource("src/assets/css/mod_processlist.css"), /position:\s*sticky/);
+    assert.match(readSource("src/assets/css/media_player.css"), /aria-disabled="true"/);
+    assert.match(readSource("src/renderer/main.ts"), /try\s*\{[\s\S]*mount\(App[\s\S]*catch[\s\S]*reportBootFailure/);
     assert.match(
-        read("src/renderer/components/LocationGlobe.svelte"),
+        readSource("src/renderer/components/LocationGlobe.svelte"),
         /setAttribute\("role", "img"\)[\s\S]*aria-label/
     );
 });
@@ -454,7 +454,7 @@ test("Modal onclose exception does not propagate out of close", async () => {
     }
 });
 
-test("TerminalClient connect attempt times out when getConnection never answers", { timeout: 15000 }, async () => {
+test("TerminalClient connect attempt times out when getConnection never answers", { timeout: 10000 }, async () => {
     const w = dom.window;
     w.Terminal = fakeXtermTerminalClass();
     w.FitAddon = {
@@ -472,6 +472,9 @@ test("TerminalClient connect attempt times out when getConnection never answers"
     w.edex.terminal.send = () => {};
     w.edex.terminal.onMessage = () => () => {};
     w.edex.terminal.getConnection = () => new Promise(() => {});
+    // The 3000ms connect deadline runs immediately (clamped,
+    // delay asserted below) instead of costing 3s of wall clock.
+    const clamp = clampLongTimers(3000, 3000);
     const parent = document.createElement("pre");
     parent.id = "terminal6";
     document.body.appendChild(parent);
@@ -489,7 +492,9 @@ test("TerminalClient connect attempt times out when getConnection never answers"
         };
         await waitFor(() => closed !== null, "connect timeout closes the terminal", 8000);
         assert.match(String(closed?.message ?? closed), /timed out/i);
+        assert.ok(clamp.clamped.includes(3000), "connect deadline is 3000ms");
     } finally {
+        clamp.restore();
         handle.destroy?.();
         parent.remove();
     }

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { invoke, makeBridgeCtx } from "./bridgeHelpers.mjs";
+import { fakeCtx, invoke } from "./bridgeHelpers.mjs";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,16 +17,15 @@ const { registerFileBytes, registerMediaFile } = require("../../src/main/fileByt
 const { TerminalServer } = require("../../src/main/terminalServer.ts");
 const { SysinfoService } = require("../../src/main/sysinfo.ts");
 import { waitFor } from "./waitFor.mjs";
+import { clampLongIntervals } from "./fakeTimers.mjs";
 import { tmpDir } from "./fsHelpers.mjs";
 
-function fakeCtx(overrides = {}) {
-    resetRPCRegistry();
-    return makeBridgeCtx(overrides);
-}
-
-test("navigation rules pin the view to views://mainview/*", () => {
+test("navigation rules are wired into the window; fatal handlers installed", () => {
+    // The NAVIGATION_RULES value itself is behavior-tested in
+    // mainBoot.test.mjs; boot() wiring has no local runtime
+    // (it installs fatal handlers and spawns the terminal), so
+    // the two wiring lines stay source-pinned here.
     const boot = fs.readFileSync(new URL("../../src/main/boot.ts", import.meta.url), "utf-8");
-    assert.match(boot, /NAVIGATION_RULES = JSON\.stringify\(\["\^\*", "views:\/\/mainview\/\*"\]\)/);
     assert.match(boot, /navigationRules: NAVIGATION_RULES/);
     assert.match(boot, /unhandledRejection/);
 });
@@ -171,6 +170,11 @@ test(
     "terminal output before connect is buffered and flushed on open",
     { skip: process.platform === "win32" ? "win32: needs bash -c / sleep / POSIX paths" : false },
     async () => {
+        // The shared cwd/process ticker is a 1000ms interval;
+        // run it at 10ms so the cwd probe lands without waiting
+        // out a tick phase. No-op if an earlier server already
+        // started the shared ticker (waitFor still bounds it).
+        const intervals = clampLongIntervals(1000, 1000);
         const server = new TerminalServer({
             shell: "bash",
             // CD_DONE re-arms the cwd tick flag after cd, so a probe racing ahead cannot strand _cwd at "/" (flag is
@@ -214,6 +218,7 @@ test(
             assert.equal(server._cwd, tmpReal);
         } finally {
             server.close();
+            intervals.restore();
         }
     }
 );

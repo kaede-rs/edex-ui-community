@@ -289,12 +289,6 @@ test("migrateUserData: marker source with trailing space still resumes", (t) => 
     assert.ok(copied.includes("themes/custom.json"), "resumed from the untrimmed source path");
 });
 
-test("migrateUserData: pending marker is written atomically, never through a planted symlink", () => {
-    const source = fs.readFileSync(new URL("../../src/lib/migrateUserData.ts", import.meta.url), "utf8");
-    assert.match(source, /writeFileAtomicSync\(pendingFile,/);
-    assert.doesNotMatch(source, /writeFileSync\(pendingFile/);
-});
-
 test("migrateUserData: rewriting a symlinked marker replaces the link, never its target", (t) => {
     const base = tmpDir("edex-mainlib-migrate-");
     const oldDir = path.join(base, "old");

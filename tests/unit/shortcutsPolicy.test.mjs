@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
-import { invoke, makeBridgeCtx } from "./bridgeHelpers.mjs";
+import { fakeCtx, invoke } from "./bridgeHelpers.mjs";
 import { ConfirmQueue } from "../../src/lib/confirmQueue.ts";
 
 const require = createRequire(import.meta.url);
@@ -38,12 +38,11 @@ function appShortcuts(count) {
     }));
 }
 
-function fakeCtx(onDisk, warnings) {
-    resetRPCRegistry();
+function onDiskCtx(onDisk, warnings) {
     // platform defaults to linux in makeBridgeCtx: expectations
     // below count user entries, and a darwin host would add a Cmd
     // twin per Ctrl trigger. Darwin tests override ctx.platform.
-    return makeBridgeCtx({
+    return fakeCtx({
         readJsonFile: () => onDisk,
         log: { warn: (message) => warnings.push(message) },
     });
@@ -52,7 +51,7 @@ function fakeCtx(onDisk, warnings) {
 test("registerAll truncates over-cap lists instead of rejecting, warns once", async () => {
     const list = appShortcuts(MAX_SHORTCUTS + 1);
     const warnings = [];
-    registerShortcutsBridge(fakeCtx(list, warnings));
+    registerShortcutsBridge(onDiskCtx(list, warnings));
     const registerAll = (shortcuts) => dispatchInvoke({ ns: "shortcuts", method: "registerAll", args: [shortcuts] });
 
     const first = await registerAll(list);
@@ -73,7 +72,7 @@ test("registerAll at the cap does not warn; non-array still rejects", async () =
     // set this large cannot be shown in full in one confirmation
     // dialog and is refused instead of hidden behind a cap.
     const list = appShortcuts(MAX_SHORTCUTS);
-    registerShortcutsBridge(fakeCtx(list, warnings));
+    registerShortcutsBridge(onDiskCtx(list, warnings));
     const registerAll = (shortcuts) => dispatchInvoke({ ns: "shortcuts", method: "registerAll", args: [shortcuts] });
 
     const atCap = await registerAll(list);
@@ -88,7 +87,7 @@ test("registerAll at the cap does not warn; non-array still rejects", async () =
 test("registerAll cap counts user entries on darwin; Cmd twins ride on top", async () => {
     const list = appShortcuts(MAX_SHORTCUTS + 1);
     const warnings = [];
-    const ctx = fakeCtx(list, warnings);
+    const ctx = onDiskCtx(list, warnings);
     ctx.platform = "darwin";
     registerShortcutsBridge(ctx);
     const registerAll = (shortcuts) => dispatchInvoke({ ns: "shortcuts", method: "registerAll", args: [shortcuts] });
@@ -104,7 +103,7 @@ test("registerAll cap counts user entries on darwin; Cmd twins ride on top", asy
 test("getShortcuts truncates over-cap lists, warns once", async () => {
     const list = appShortcuts(MAX_SHORTCUTS + 5);
     const warnings = [];
-    registerSettingsBridge(fakeCtx(list, warnings));
+    registerSettingsBridge(onDiskCtx(list, warnings));
     const getShortcuts = () => dispatchInvoke({ ns: "settings", method: "getShortcuts", args: [] });
 
     const first = await getShortcuts();
@@ -140,7 +139,7 @@ test("darwinCmdTrigger: Cmd twin only on darwin, only for plain Ctrl triggers", 
 
 test("registerAll on darwin adds Cmd twins; user claims and failures ride the same lists", async () => {
     const warnings = [];
-    const ctx = fakeCtx([], warnings);
+    const ctx = onDiskCtx([], warnings);
     ctx.platform = "darwin";
     // Cmd+Shift+V is taken at the OS level: its twin must land
     // in failed, not vanish or throw.
@@ -185,7 +184,7 @@ test("registerAll on darwin adds Cmd twins; user claims and failures ride the sa
 test("registerAll off darwin registers exactly the user list, no Cmd twins", async () => {
     for (const platform of ["linux", "win32"]) {
         const warnings = [];
-        const ctx = fakeCtx([], warnings);
+        const ctx = onDiskCtx([], warnings);
         ctx.platform = platform;
         registerShortcutsBridge(ctx);
         const registerAll = (shortcuts) =>
@@ -214,7 +213,7 @@ test("registerAll entry guards: defaults/TAB_X/extra keys register, bad entries 
         null,
     ];
     const warnings = [];
-    const ctx = fakeCtx(list, warnings);
+    const ctx = onDiskCtx(list, warnings);
     const forwarded = new Map();
     ctx.registerGlobalShortcut = (accel, callback) => {
         forwarded.set(accel, callback);
@@ -245,9 +244,8 @@ test("registerAll entry guards: defaults/TAB_X/extra keys register, bad entries 
 });
 
 function shortcutsCtx(confirmInMain, registered, unregisters = { count: 0 }) {
-    resetRPCRegistry();
     registerShortcutsBridge(
-        makeBridgeCtx({
+        fakeCtx({
             readJsonFile: () => [],
             confirmInMain,
             registerGlobalShortcut: (trigger) => {

@@ -6,9 +6,7 @@
 import path from "node:path";
 import { runSteps, type Step } from "./stepRunner.ts";
 
-type BundleStep = Step;
-
-export function bundleSteps(bun: string, dev: boolean): BundleStep[] {
+export function bundleSteps(bun: string, dev: boolean): Step[] {
     const root = path.join(import.meta.dirname, "..");
     const devFlag = dev ? ["--dev"] : [];
     return [
@@ -18,7 +16,7 @@ export function bundleSteps(bun: string, dev: boolean): BundleStep[] {
 }
 
 export function runBundleSteps(
-    steps: BundleStep[],
+    steps: Step[],
     write: (text: string) => void = (text) => process.stdout.write(text)
 ): Promise<number> {
     return runSteps(steps, write);

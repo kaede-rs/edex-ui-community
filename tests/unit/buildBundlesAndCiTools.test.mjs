@@ -410,7 +410,10 @@ test("CI: smoke needs build artifact, attestation split from PR-code build job",
     assert.doesNotMatch(build, /id-token: write|attestations: write/);
     const attest = ci.slice(ci.indexOf("    attest:"), ci.indexOf("    # Launch smoke:"));
     assert.match(attest, /needs: \[build, matrix\]/);
-    assert.doesNotMatch(attest, /actions\/checkout/);
+    // No checkout in any spelling (direct or the composite):
+    // sourcing ci-helpers.sh retry3 here would run repo code
+    // in the id-token job, so its download retry stays inline.
+    assert.doesNotMatch(attest, /checkout/);
     const project = fs.readFileSync(path.join(root, ".github", "actions", "setup-project", "action.yml"), "utf8");
     assert.match(project, /verify-bun-binary\.sh/);
     const codeql = fs.readFileSync(path.join(root, ".github", "workflows", "codeql-analysis.yml"), "utf8");

@@ -4,7 +4,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
 import { registerAssetsBridge } from "../../src/bridge/assets.ts";
 import { registerTerminalSpawn } from "../../src/bridge/terminal.ts";
 import { dispatchInvoke, resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
@@ -14,15 +13,11 @@ import { isPortFree } from "../../src/lib/portProbe.ts";
 import { TerminalServer } from "../../src/main/terminalServer.ts";
 import { SysinfoService } from "../../src/main/sysinfo.ts";
 import { assertStays } from "./waitFor.mjs";
-import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
+import { readSource, tmpDir as makeTmpDir } from "./fsHelpers.mjs";
 import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
 import { minifyJson } from "../../tools/build-view.ts";
 import { makeBridgeCtx } from "./bridgeHelpers.mjs";
 
-// fileURLToPath, not URL.pathname: on Windows the latter
-// yields "/C:/..." which fs/path cannot open.
-const root = fileURLToPath(new URL("../../", import.meta.url));
-const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 const tmpDir = () => makeTmpDir("edex-reliability-");
 
 test("matchIcons accepts a full 20000-entry listing, rejects 20001", async () => {
@@ -83,7 +78,7 @@ test("instance lock: stale and unparseable locks reclaimed, live holder untouche
 });
 
 test("grid.json minification is deep-equal to the source value", () => {
-    const source = read("src/assets/misc/grid.json");
+    const source = readSource("src/assets/misc/grid.json");
     const minified = minifyJson(source);
     assert.deepEqual(JSON.parse(minified), JSON.parse(source));
     assert.ok(minified.length < source.length, "minified is smaller");

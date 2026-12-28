@@ -43,12 +43,7 @@ test("mirrorAssetsAsync matches sync semantics: fresh copy, user edit preserved,
 });
 
 import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue } from "../../src/lib/siPollSchedule.ts";
-import { safeParseSysinfoCall } from "../../src/lib/sysinfoSchema.ts";
-
-function sysinfoArgs(type, args) {
-    const result = safeParseSysinfoCall(type, args);
-    return result.success ? result.output.args : result.issues[0].message;
-}
+import { sysinfoArgs } from "./bridgeHelpers.mjs";
 
 test("si poll schedule: chart data 1s, slow panels lengthened, cpu bounded", () => {
     const byType = new Map(SI_POLL_SCHEDULE.map((e) => [e.type, e.intervalMs]));

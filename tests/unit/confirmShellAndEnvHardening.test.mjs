@@ -771,9 +771,10 @@ test("log bridge: newline and C1 controls cannot forge log lines", () => {
     resetRPCRegistry();
 });
 
-test("clipboard read is capped like write; DocReader canvas is capped", () => {
-    const clipboard = fs.readFileSync(new URL("../../src/bridge/clipboard.ts", import.meta.url), "utf-8");
-    assert.match(clipboard, /readText[\s\S]*text\.length > 1024 \* 1024/);
+test("DocReader canvas is capped", () => {
+    // Canvas caps are declarative constants inside the component;
+    // the clipboard 1 MiB cap that used to share this test is
+    // behavior-tested in mainBoot.test.mjs (electrobun mocked).
     const docReader = fs.readFileSync(
         new URL("../../src/renderer/components/DocReader.svelte", import.meta.url),
         "utf-8"

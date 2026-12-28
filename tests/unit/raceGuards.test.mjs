@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { invoke, makeBridgeCtx } from "./bridgeHelpers.mjs";
+import { fakeCtx, invoke } from "./bridgeHelpers.mjs";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
@@ -17,13 +17,6 @@ import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
 import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
 
 const tmpDir = () => makeTmpDir("edex-race-");
-
-function fakeCtx(overrides = {}) {
-    resetRPCRegistry();
-    // readJsonFile defaults to an empty shortcuts list here,
-    // not makeBridgeCtx's null.
-    return makeBridgeCtx({ readJsonFile: () => [], ...overrides });
-}
 
 test(
     "openPath: file swapped during confirm is not opened",
@@ -253,7 +246,8 @@ test("instance lock: waitMs waits for the relaunch parent to release", async () 
 
 test("shortcut duplicates are case-insensitive within a batch", async () => {
     // Pin non-darwin: on darwin the Cmd twin would also register.
-    registerShortcutsBridge(fakeCtx({ platform: "linux" }));
+    // Empty on-disk shortcuts list, not makeBridgeCtx's null.
+    registerShortcutsBridge(fakeCtx({ platform: "linux", readJsonFile: () => [] }));
     const result = await invoke("shortcuts", "registerAll", [
         [
             { type: "app", trigger: "Ctrl+Shift+C", action: "COPY", enabled: true },
