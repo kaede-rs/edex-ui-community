@@ -135,3 +135,45 @@ find_dev_launcher() {
         fi
     fi
 }
+
+# sha256sum (Linux/Windows Git Bash) vs shasum (macOS): one
+# spelling for every caller. No tool = fail closed, never a
+# silently unverified hash.
+sha256_of() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum "$1" | awk '{print $1}'
+    elif command -v shasum > /dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print $1}'
+    else
+        echo "::error::neither sha256sum nor shasum found; sha256 cannot be verified (fail-closed)" >&2
+        return 1
+    fi
+}
+
+# $1 = check file in sha256sum format; omit or "-" for stdin.
+sha256_check() {
+    if command -v sha256sum > /dev/null 2>&1; then
+        sha256sum --check "${1:--}"
+    elif command -v shasum > /dev/null 2>&1; then
+        shasum -a 256 --check "${1:--}"
+    else
+        echo "::error::neither sha256sum nor shasum found; sha256 cannot be verified (fail-closed)" >&2
+        return 1
+    fi
+}
+
+# Three attempts with growing sleeps for network fetches
+# (registry, gh download): transient failures retry instead of
+# reddening the leg; a real error fails all three identically.
+# $1 = label for the retry line, rest = command + args.
+retry3() {
+    local label="$1"
+    shift
+    local attempt
+    for attempt in 1 2 3; do
+        "$@" && return 0
+        echo "$label attempt $attempt failed; retrying"
+        sleep $((attempt * 5))
+    done
+    return 1
+}

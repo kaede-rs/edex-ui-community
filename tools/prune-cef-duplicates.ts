@@ -29,7 +29,7 @@ const DUPLICATES = [
 // rel path -> sha256 for every file under target (a plain file
 // is its own single entry). Two trees are duplicates only when
 // these maps are identical: same names, same bytes.
-export function treeHashes(target: string, rel = ""): Map<string, string> {
+function treeHashes(target: string, rel = ""): Map<string, string> {
     const hashes = new Map<string, string>();
     const stat = fs.statSync(target);
     if (!stat.isDirectory()) {
@@ -63,7 +63,7 @@ function sameTree(a: string, b: string): boolean {
     return true;
 }
 
-export function pruneBinDir(binDir: string): number {
+function pruneBinDir(binDir: string): number {
     const cefDir = path.join(binDir, "cef");
     if (!fs.existsSync(path.join(cefDir, ".cef-complete"))) {
         console.log(`prune-cef: no-op for ${binDir} (no cef/.cef-complete marker)`);
@@ -87,7 +87,7 @@ export function pruneBinDir(binDir: string): number {
     return removed;
 }
 
-export function pruneBuildOutput(buildOutput: string): number {
+function pruneBuildOutput(buildOutput: string): number {
     if (!fs.existsSync(buildOutput)) {
         console.log(`prune-cef: no-op (${buildOutput} does not exist)`);
         return 0;

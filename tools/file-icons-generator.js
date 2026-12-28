@@ -31,7 +31,7 @@ const suffixRegExp = (literal) => new RegExp(literal.replace(/\\/g, "\\\\").repl
 // not smuggle active content: drop script-capable elements (incl. SMIL animate/set, which
 // can retarget href), and allowlist attributes + style declarations (paint/geometry only),
 // so on* handlers however separated ("/onload=" is valid markup), accesskey/contenteditable/
-// tabindex, non-fragment references (javascript:/data:/external, srcset, xml:base) and
+// tabindex, references of any kind (id/href/url(), javascript:/data:/external, srcset) and
 // layout CSS (position:fixed;inset:0 overlays) all fail closed instead of needing a
 // denylist entry each. A <style> element is global once inlined, so only the shipped .stN
 // class-selector rules survive it; any other selector could restyle the host page. The
@@ -71,10 +71,14 @@ const SVG_DROP_ELEMENTS = new Set([
 ]);
 // Geometry/paint attributes only (lowercased names; viewBox etc.
 // match case-insensitively and keep their original spelling).
-// href/xlink:href survive only as fragment references (checked
-// below); everything else reference- or interaction-shaped
-// (src, srcset, xml:base, on*, accesskey, tabindex, ...) is
-// absent here and drops whatever its value.
+// id and href/xlink:href are absent on purpose: inlined into the
+// host DOM, an arbitrary id clobbers host ids and a fragment
+// reference (<use href="#...">, fill="url(#...)") can only point
+// at host elements once no icon-local id survives, so references
+// drop with the ids (cssIsDangerous rejects every url()). The
+// shipped set carries no id/href/url() at all. Everything else
+// reference- or interaction-shaped (src, srcset, xml:base, on*,
+// accesskey, tabindex, ...) likewise drops whatever its value.
 const SVG_ALLOWED_ATTRS = new Set([
     "class",
     "clip-path",
@@ -90,8 +94,6 @@ const SVG_ALLOWED_ATTRS = new Set([
     "gradienttransform",
     "gradientunits",
     "height",
-    "href",
-    "id",
     "maskcontentunits",
     "maskunits",
     "offset",
@@ -123,7 +125,6 @@ const SVG_ALLOWED_ATTRS = new Set([
     "x",
     "x1",
     "x2",
-    "xlink:href",
     "xmlns",
     "xmlns:xlink",
     "y",
@@ -198,9 +199,10 @@ function cssIsDangerous(css) {
     // image-set()/cross-fade() take bare string URLs, no url()
     // token for the check below to vet; icons never need either.
     if (/(?:image-set|cross-fade)\(/i.test(decoded)) return true;
-    const urls = [...decoded.matchAll(/url\(\s*(['"]?)([^'")]*)\1\s*\)/gi)];
-    if (urls.length !== (decoded.match(/url\(/gi) || []).length) return true;
-    return urls.some((m) => !(m[2] ?? "").trim().startsWith("#"));
+    // Every url() drops, fragment ones included: no icon-local
+    // id survives sanitizing, so url(#...) can only reference a
+    // host element (paint server, clip path) by id.
+    return /url\(/i.test(decoded);
 }
 
 // Split a declaration block on top-level ";" only: a ";" inside
@@ -300,13 +302,14 @@ function cleanSvgAttr(attr) {
     // eslint-disable-next-line no-control-regex -- stripping controls is the point
     const decoded = decodeEntitiesForCheck(value).replace(/[\u0000-\u0020\u007f]/g, "");
     if (/^(?:javascript|vbscript|data:text\/html)/i.test(decoded)) return null;
-    if ((lower === "href" || lower === "xlink:href") && !value.trim().startsWith("#")) return null;
     // Any attribute can carry a CSS value (fill/clip-path paint
     // servers, ...), and the dangerous spellings hide behind
     // entities/CSS escapes a raw "url(" trigger would miss
     // (fill="url&#40;..." / fill="u\72l(..."), so judge every
     // value; benign icon attributes contain none of the constructs.
-    if (cssIsDangerous(value)) return null;
+    // style= is judged per declaration below instead, so one
+    // dangerous declaration drops alone, like a layout property.
+    if (lower !== "style" && cssIsDangerous(value)) return null;
     if (lower === "class") {
         // Only the icon sets' own class shapes survive: a host
         // class name (e.g. a modal/overlay class) would restyle

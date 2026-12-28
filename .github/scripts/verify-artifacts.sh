@@ -292,13 +292,4 @@ fi
 # A checksum tool bug (or a stub) writing well-formed lines
 # with wrong hashes must fail here, not ship sums that fail
 # every downloader's check. No sha256 tool = fail-closed.
-if command -v sha256sum > /dev/null 2>&1; then
-    (cd artifacts && sha256sum --check SHA256SUMS)
-elif command -v shasum > /dev/null 2>&1; then
-    (cd artifacts && shasum -a 256 --check SHA256SUMS)
-else
-    echo "::error::neither sha256sum nor shasum found on this runner; SHA256SUMS values cannot be verified (fail-closed)"
-    echo "runner diagnostics: RUNNER_OS=$RUNNER_OS RUNNER_ARCH=${RUNNER_ARCH:-<unset>} uname=$(uname -a 2>/dev/null || echo unknown)"
-    echo "PATH=$PATH"
-    exit 1
-fi
+(cd artifacts && sha256_check SHA256SUMS)

@@ -331,12 +331,8 @@ jobs:
               env:
                   GH_TOKEN: ${{ github.token }}
               run: |
-                  for attempt in 1 2 3; do
-                      gh run download "${{ github.run_id }}" --name "${{ matrix.artifact }}" --dir shipped-artifact && exit 0
-                      echo "gh run download attempt $attempt failed; retrying"
-                      sleep $((attempt * 5))
-                  done
-                  exit 1
+                  . .github/scripts/ci-helpers.sh
+                  retry3 "gh run download" gh run download "${{ github.run_id }}" --name "${{ matrix.artifact }}" --dir shipped-artifact
             # Stable installer smoke via the script's installer
             # mode: the self-extractor installs and auto-launches,
             # so the script stops that instance and judges a fresh

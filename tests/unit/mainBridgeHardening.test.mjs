@@ -1,4 +1,4 @@
-// Round-4 main/bridge/lib fixes: sysinfo fallback dispose +
+// Main/bridge/lib hardening: sysinfo fallback dispose +
 // postMessage cleanup + networkConnections trim, env denylist and
 // sensitive-path gaps, source write-confirm, quit/relaunch
 // cooldown, shell-kind shellArgs splitting, diskMount separator

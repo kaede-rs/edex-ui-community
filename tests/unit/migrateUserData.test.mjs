@@ -10,6 +10,7 @@ const {
     planUserDataMigration,
     migrateUserData,
     migrationSourceCandidates,
+    MAX_MIGRATION_FILES,
 } = require("../../src/lib/migrateUserData.ts");
 
 test("candidates: Linux Electron ~/.config before Electrobun ~/.local/share", () => {
@@ -199,32 +200,26 @@ test(
     }
 );
 
-// Explicit timeout: the cap is a fixed 10000 files (no injection
-// seam), so this copies 10000 real files; under parallel load
-// that passes the 5s default test timeout.
-test("migrate: copy-cap tail counts as failure, holds marker, lands next boot", { timeout: 60000 }, () => {
+test("migrate: copy-cap tail counts as failure, holds marker, lands next boot", () => {
+    // The real per-boot cap is pinned here; the behaviour runs
+    // at an injected cap of 3 (10000 real copies took ~2.7s).
+    assert.equal(MAX_MIGRATION_FILES, 10000);
     const { base, oldDir, newDir } = tmpDirs();
     try {
         fs.writeFileSync(path.join(oldDir, "settings.json"), '{"theme":"blade"}');
         fs.mkdirSync(path.join(oldDir, "themes"));
-        // Hardlinks to one seed: creating 10001 files is setup,
-        // not the behaviour under test (the copies still land as
-        // independent files). Seed sits outside oldDir so it is
-        // not itself a migration candidate.
-        const seed = path.join(base, "seed.json");
-        fs.writeFileSync(seed, "{}");
-        for (let i = 0; i < 10001; i++) {
-            fs.linkSync(seed, path.join(oldDir, "themes", `t${i}.json`));
+        for (let i = 0; i < 5; i++) {
+            fs.writeFileSync(path.join(oldDir, "themes", `t${i}.json`), "{}");
         }
         const marker = path.join(newDir, ".edex-migration-pending");
-        const copied = migrateUserData(newDir, oldDir, () => {});
-        assert.equal(copied.length, 10000, "per-boot copy cap");
+        const copied = migrateUserData(newDir, oldDir, () => {}, 3);
+        assert.equal(copied.length, 3, "per-boot copy cap");
         assert.ok(copied.includes("settings.json"), "settings not deferred past the cap");
         assert.equal(fs.readFileSync(path.join(newDir, "settings.json"), "utf-8"), '{"theme":"blade"}');
         assert.equal(fs.existsSync(marker), true, "deferred tail holds the pending marker");
-        const resumed = migrateUserData(newDir, oldDir, () => {});
-        assert.equal(resumed.length, 2, "deferred themes land on the next boot");
-        assert.equal(fs.readdirSync(path.join(newDir, "themes")).length, 10001);
+        const resumed = migrateUserData(newDir, oldDir, () => {}, 3);
+        assert.equal(resumed.length, 3, "deferred themes land on the next boot");
+        assert.equal(fs.readdirSync(path.join(newDir, "themes")).length, 5);
         assert.equal(fs.existsSync(marker), false, "marker cleared once the tail lands");
     } finally {
         fs.rmSync(base, { recursive: true, force: true });

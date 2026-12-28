@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import * as zlib from "node:zlib";
 import { tmpDir } from "./fsHelpers.mjs";
+import { installFakeTimers, advanceUntilSettled } from "./fakeTimers.mjs";
 
 const require = createRequire(import.meta.url);
 const { isAuthorizedTerminalClient, generateTerminalToken } = require("../../src/lib/terminalAuth.ts");
@@ -130,9 +131,16 @@ test("instanceLock: a lockfile with a non-positive pid is stale, not a live hold
         path.join(dir, ".instance.lock"),
         JSON.stringify({ pid: -1, token: "x", startTime: null, createdAt: Date.now() })
     );
-    const lock = await acquireInstanceLock(dir);
-    assert.ok(lock);
-    lock.release();
+    // Fake time: the unparseable-record grace (500ms) and
+    // clear age (1s) are waited out on the manual clock.
+    const timers = installFakeTimers();
+    try {
+        const lock = await advanceUntilSettled(timers, acquireInstanceLock(dir));
+        assert.ok(lock);
+        lock.release();
+    } finally {
+        timers.restore();
+    }
 });
 
 test("instanceLock: re-registering onFocusRequest does not leak the old watcher", async () => {

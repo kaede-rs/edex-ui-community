@@ -6,11 +6,16 @@
 # is what makes a swapped/corrupted download fail instead of
 # running. Unpinned platforms warn and print the actual hash
 # (pin it from the release SHASUMS256.txt, see that file).
-# Env: RUNNER_OS, RUNNER_ARCH (Actions-provided).
+# Env: RUNNER_OS, RUNNER_ARCH (Actions-provided). BUN_BIN
+# overrides which bun is verified (default: bun on PATH, what
+# setup-bun installed; tests pass the runner's own bun so a
+# different PATH bun cannot fail or pass the pin for it).
 set -eo pipefail
 
+. .github/scripts/ci-helpers.sh
+bun_bin="${BUN_BIN:-bun}"
 expected_version="$(tr -d '[:space:]' < .bun-version)"
-actual_version="$(bun --version)"
+actual_version="$("$bun_bin" --version)"
 if [ "$actual_version" != "$expected_version" ]; then
     echo "::error::bun version is $actual_version, .bun-version pins $expected_version"
     exit 1
@@ -25,15 +30,8 @@ case "$RUNNER_OS-$RUNNER_ARCH" in
     *) platform="$(echo "$RUNNER_OS-$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')" ;;
 esac
 
-bun_path="$(command -v bun)"
-if command -v sha256sum > /dev/null 2>&1; then
-    actual_hash="$(sha256sum "$bun_path" | awk '{print $1}')"
-elif command -v shasum > /dev/null 2>&1; then
-    actual_hash="$(shasum -a 256 "$bun_path" | awk '{print $1}')"
-else
-    echo "::error::neither sha256sum nor shasum found; bun binary hash cannot be verified (fail-closed)"
-    exit 1
-fi
+bun_path="$(command -v "$bun_bin")"
+actual_hash="$(sha256_of "$bun_path")"
 
 pinned_hash="$(awk -v platform="$platform" '$1 == platform {print $2}' .github/bun-binary-sha256.txt)"
 if [ -z "$pinned_hash" ]; then

@@ -1,7 +1,6 @@
 *.log
 /coverage/
 node_modules
-src/node_modules
 
 # Secrets / local config copies (never commit)
 .env*

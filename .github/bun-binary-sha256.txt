@@ -6,6 +6,12 @@
 # after checking the zip against it, then hash the bun binary
 # inside). A platform with no line here warns in CI and prints
 # the actual hash; it is not silently trusted.
-# linux-x64: bun 1.5.0 (release commit 9749a871a), binary from
-# the bun-linux-x64 release zip.
+# bun 1.5.0 (release commit 9749a871a). Each hash is the bun
+# binary inside the release zip setup-bun selects for that leg
+# (bun-linux-x64 / bun-linux-aarch64 / bun-windows-x64 /
+# bun-darwin-aarch64), the zip checked against the release
+# SHASUMS256.txt first.
 linux-x64 323303f7f3d43ff465f76d452a6a3a4a95c1493f76a4441b3f819f9a4e197f63
+linux-arm64 7f88e16aa5cf5a683d25b6896d10f1c9bd3d3c060055f668c309904da4d04a29
+windows-x64 19c7f6a954e07af88d7bd7dbdbef6fc8f77a361a2dbd0d11d96f45cb45d0734e
+darwin-arm64 1a41a4c12c8d5ea97ae760da50fdd914a8c912214ac12581026530f75f3a3a00

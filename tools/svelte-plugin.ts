@@ -4,7 +4,7 @@
 import { compile, compileModule } from "svelte/compiler";
 import type { BunPlugin } from "bun";
 
-export interface SveltePluginOptions {
+interface SveltePluginOptions {
     dev?: boolean;
 }
 

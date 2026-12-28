@@ -31,31 +31,17 @@ runs:
         - name: Verify Bun version + binary hash pin
           shell: bash
           run: bash .github/scripts/verify-bun-binary.sh
-        - name: Cache Bun install cache
-          if: inputs.cache-mode == 'save' && github.ref == 'refs/heads/main'
-          uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        - name: Bun install cache
+          uses: ./.github/actions/cache-save-restore
           with:
               path: ~/.bun/install/cache
               key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-bun-${{ hashFiles('bun.lock', '.bun-version') }}
               restore-keys: |
                   ${{ runner.os }}-${{ runner.arch }}-bun-
-        - name: Restore Bun install cache
-          if: inputs.cache-mode == 'restore' || (inputs.cache-mode == 'save' && github.ref != 'refs/heads/main')
-          uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-          with:
-              path: ~/.bun/install/cache
-              key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-bun-${{ hashFiles('bun.lock', '.bun-version') }}
-              restore-keys: |
-                  ${{ runner.os }}-${{ runner.arch }}-bun-
+              cache-mode: ${{ inputs.cache-mode }}
         - if: inputs.install == 'true'
           shell: bash
           # Registry fetch: retry transient network failures
           # instead of reddening the leg; a real lockfile error
           # fails all three attempts identically.
-          run: |
-              for attempt in 1 2 3; do
-                  bun install --frozen-lockfile && exit 0
-                  echo "bun install attempt $attempt failed; retrying"
-                  sleep $((attempt * 5))
-              done
-              exit 1
+          run: . .github/scripts/ci-helpers.sh && retry3 "bun install" bun install --frozen-lockfile

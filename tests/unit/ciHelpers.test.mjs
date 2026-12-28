@@ -282,22 +282,28 @@ test("check-pins.sh: current pins pass, a behind pin and an API failure go red",
 
 test("CI config pins: installer hashes in hutch cache key, main-only save, payload count is an error", () => {
     const hutch = fs.readFileSync(path.join(root, ".github", "actions", "setup-hutch", "action.yml"), "utf8");
-    assert.equal(hutch.match(/inputs\.install-sh-sha256 \}\}-\$\{\{ inputs\.install-ps1-sha256/g)?.length, 2);
-    // Sync loads electrobun.config.ts, which reads package.json:
-    // both are in the cache key (save + restore) so a change to
-    // either re-syncs instead of reusing a stale .hutch.
+    // The cache key is written once and shared by the save and
+    // restore steps inside cache-save-restore, so the two
+    // cannot drift: installer hashes and the sync-loaded
+    // configs are in it, and a change to any of them re-syncs
+    // instead of reusing a stale .hutch.
+    assert.equal(hutch.match(/inputs\.install-sh-sha256 \}\}-\$\{\{ inputs\.install-ps1-sha256/g)?.length, 1);
     assert.equal(
         hutch.match(/hashFiles\('hutch\.config\.ts', 'electrobun\.config\.ts', 'package\.json'\)/g)?.length,
-        2
+        1
     );
-    assert.match(hutch, /cache-mode == 'save' && github\.ref == 'refs\/heads\/main'/);
+    assert.match(hutch, /uses: \.\/\.github\/actions\/cache-save-restore/);
 
     const project = fs.readFileSync(path.join(root, ".github", "actions", "setup-project", "action.yml"), "utf8");
-    assert.equal(project.match(/hashFiles\('bun\.lock', '\.bun-version'\)/g)?.length, 2);
-    // Same main-only save rule as setup-hutch: a PR leg in save
-    // mode restores read-only, never seeds the cache.
-    assert.match(project, /cache-mode == 'save' && github\.ref == 'refs\/heads\/main'/);
-    assert.match(project, /cache-mode == 'save' && github\.ref != 'refs\/heads\/main'/);
+    assert.equal(project.match(/hashFiles\('bun\.lock', '\.bun-version'\)/g)?.length, 1);
+    assert.match(project, /uses: \.\/\.github\/actions\/cache-save-restore/);
+
+    // Main-only save, shared by both setup actions: a PR leg in
+    // save mode restores read-only, never seeds the cache.
+    const cache = fs.readFileSync(path.join(root, ".github", "actions", "cache-save-restore", "action.yml"), "utf8");
+    assert.match(cache, /cache-mode == 'save' && github\.ref == 'refs\/heads\/main'/);
+    assert.match(cache, /cache-mode == 'save' && github\.ref != 'refs\/heads\/main'/);
+    assert.equal(cache.match(/key: \$\{\{ inputs\.key \}\}/g)?.length, 2);
 
     const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
     // The verify step body lives in verify-artifacts.sh
@@ -318,4 +324,31 @@ test("CI config pins: installer hashes in hutch cache key, main-only save, paylo
     // never awk's second field, which truncates at the first space.
     assert.doesNotMatch(verify, /awk '\{print \$2\}'/);
     assert.doesNotMatch(ci, /Expand-Archive|apt-get/);
+});
+
+test("ci-helpers sha256_of/sha256_check roundtrip and retry3 attempts", posixOnly, () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-sha-"));
+    const file = path.join(dir, "payload.txt");
+    fs.writeFileSync(file, "hello\n");
+    const expected = run(`sha256_of ${JSON.stringify(file)}`).trim();
+    assert.match(expected, /^[0-9a-f]{64}$/);
+    // Check via stdin (installer) and via file (SHA256SUMS).
+    run(`echo "${expected}  ${file}" | sha256_check`);
+    const sums = path.join(dir, "SHA256SUMS");
+    fs.writeFileSync(sums, `${expected}  payload.txt\n`);
+    run(`cd ${JSON.stringify(dir)} && sha256_check SHA256SUMS`);
+    assert.throws(() => run(`echo "${"0".repeat(64)}  ${file}" | sha256_check`));
+
+    // sleep stubbed: attempt counts and labels are the contract.
+    const out = run(
+        [
+            "sleep() { :; }",
+            "n=0",
+            "flaky() { n=$((n+1)); [ $n -ge 2 ]; }",
+            'retry3 "flaky" flaky; echo "exit=$? attempts=$n"',
+            'retry3 "doomed" false; echo "exit=$?"',
+        ].join("\n")
+    );
+    assert.match(out, /flaky attempt 1 failed; retrying\nexit=0 attempts=2/);
+    assert.match(out, /doomed attempt 3 failed; retrying\nexit=1/);
 });

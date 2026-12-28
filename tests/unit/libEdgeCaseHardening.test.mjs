@@ -1,4 +1,4 @@
-// Regression tests for the 2026-12-27 review findings: geo op
+// Lib edge-case hardening: geo op
 // serialization, instance-lock release/heartbeat races, terminal ack
 // strictness, numeric guards, sensitive-path gaps, confirm-text
 // newline marking, boot shell/env/resize helpers, update asset pick.

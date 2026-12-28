@@ -13,7 +13,7 @@ let mountInto;
 let unmountInto;
 
 const harness = createComponentHarness({
-    name: "round4-renderer",
+    name: "renderer-component-hardening",
     entry: ({ component, src }) => [
         'export { mount, unmount, flushSync } from "svelte";',
         `export { Modal } from ${component("modalApi.ts")};`,
@@ -210,7 +210,7 @@ test("FuzzyFinder can submit a file literally named 'No results'", async () => {
 
 test("Modal is aria-modal, labelled/described, inerts background, avoids dangerous first button", async () => {
     const background = document.createElement("div");
-    background.id = "round4-background";
+    background.id = "component-hardening-background";
     document.body.appendChild(background);
     try {
         const modal = new bundle.Modal({

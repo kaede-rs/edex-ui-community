@@ -1,4 +1,4 @@
-// Round 5 renderer fixes: focus-region cycle, panel semantics,
+// Renderer panel hardening: focus-region cycle, panel semantics,
 // shell-kind-aware joinShellArgs, native paste sanitization,
 // fullscreen control reveal, error states.
 import { test, before, afterEach } from "node:test";
@@ -12,6 +12,7 @@ import {
     restoreWebSocketStub,
 } from "./componentMount.mjs";
 import { waitFor } from "./waitFor.mjs";
+import { clampLongTimers } from "./fakeTimers.mjs";
 
 const { normalizeShellArgs } = require("../../src/lib/settingsNormalize.ts");
 
@@ -23,7 +24,7 @@ let unmountInto;
 afterEach(restoreWebSocketStub);
 
 const harness = createComponentHarness({
-    name: "round5-renderer",
+    name: "renderer-panel-hardening",
     entry: ({ component, src }) => [
         'export { mount, unmount, flushSync } from "svelte";',
         `export { Modal } from ${component("modalApi.ts")};`,
@@ -272,6 +273,9 @@ test("RamWatcher point map is decorative, swap progress is labelled", async () =
 });
 
 test("MediaPlayer fullscreen controls reveal on focusin and keydown", async () => {
+    // The 2s hide timer runs immediately (clamped, delay still
+    // asserted below) instead of costing 2s of wall clock.
+    const clamp = clampLongTimers(2000);
     const mounted = mountInto(bundle.MediaPlayer, { type: "video", path: "/home/v.mp4", icons });
     try {
         for (const svg of mounted.target.querySelectorAll("svg")) {
@@ -286,12 +290,14 @@ test("MediaPlayer fullscreen controls reveal on focusin and keydown", async () =
         mounted.target.querySelector(".playpause").dispatchEvent(new dom.window.Event("focusin", { bubbles: true }));
         assert.ok(!controls.classList.contains("fullscreen_hidden"), "focusin reveals controls");
         await waitFor(() => controls.classList.contains("fullscreen_hidden"), "hide timer re-armed", 4000);
+        assert.ok(clamp.clamped.includes(2000), "hide delay is 2000ms");
         container.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
         assert.ok(!controls.classList.contains("fullscreen_hidden"), "keydown reveals controls");
     } finally {
         Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => null });
         document.dispatchEvent(new dom.window.Event("fullscreenchange"));
         await unmountInto(mounted);
+        clamp.restore();
     }
 });
 

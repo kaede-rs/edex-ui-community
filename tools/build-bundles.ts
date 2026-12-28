@@ -1,16 +1,12 @@
 // View + worker bundles write disjoint outputs (build/view,
-// build/worker, build/main-assets), so build them concurrently
-// instead of the old serial && chain: wall time becomes the
-// slower bundle, not the sum. Output is buffered per bundle and
-// printed whole under its header as it finishes (same shape as
-// tools/lint.ts), so parallel logs never interleave; any bundle
-// failing fails the run after both complete.
+// build/worker, build/main-assets), so tools/stepRunner.ts
+// builds them concurrently; see there for the output contract.
+// No step timeout: a bundle build is bounded by the CI job
+// timeout, unlike lint's per-step cap.
 import path from "node:path";
+import { runSteps, type Step } from "./stepRunner.ts";
 
-export interface BundleStep {
-    name: string;
-    argv: string[];
-}
+type BundleStep = Step;
 
 export function bundleSteps(bun: string, dev: boolean): BundleStep[] {
     const root = path.join(import.meta.dirname, "..");
@@ -21,33 +17,11 @@ export function bundleSteps(bun: string, dev: boolean): BundleStep[] {
     ];
 }
 
-async function collect(stream: ReadableStream<Uint8Array>, chunks: Uint8Array[]): Promise<void> {
-    for await (const chunk of stream) chunks.push(chunk);
-}
-
-export async function runBundleSteps(
+export function runBundleSteps(
     steps: BundleStep[],
     write: (text: string) => void = (text) => process.stdout.write(text)
 ): Promise<number> {
-    const results = await Promise.all(
-        steps.map(async (step) => {
-            const chunks: Uint8Array[] = [];
-            let exitCode: number;
-            try {
-                const proc = Bun.spawn(step.argv, { stdout: "pipe", stderr: "pipe" });
-                await Promise.all([collect(proc.stdout, chunks), collect(proc.stderr, chunks)]);
-                exitCode = await proc.exited;
-            } catch (err) {
-                chunks.push(new TextEncoder().encode(`${String(err)}\n`));
-                exitCode = 1;
-            }
-            const output = Buffer.concat(chunks).toString("utf8");
-            write(`==> ${step.name}\n${output}${output.endsWith("\n") || output === "" ? "" : "\n"}`);
-            if (exitCode !== 0) write(`==> ${step.name} failed (exit ${exitCode})\n`);
-            return exitCode;
-        })
-    );
-    return results.some((code) => code !== 0) ? 1 : 0;
+    return runSteps(steps, write);
 }
 
 if (import.meta.main) {

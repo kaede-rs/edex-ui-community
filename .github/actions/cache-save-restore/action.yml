@@ -1,0 +1,48 @@
+name: Cache save/restore (main-only save)
+description: >-
+    actions/cache with the save/restore split both setup
+    actions need: only a save-mode leg on refs/heads/main
+    writes the cache, so PR code cannot seed the cache main
+    later installs from; every other leg (restore mode, or
+    save mode off main) restores read-only. cache-mode none
+    runs neither step. The key is computed once by the caller
+    and shared by both steps, so save and restore cannot
+    drift apart. Caller checks out first (hashFiles in the
+    key reads the workspace).
+inputs:
+    path:
+        description: Cache path(s), as actions/cache path
+        required: true
+    key:
+        description: Cache key, as actions/cache key
+        required: true
+    restore-keys:
+        description: Restore keys, as actions/cache restore-keys
+        default: ""
+    cache-mode:
+        description: save, restore, or none
+        default: restore
+outputs:
+    cache-hit:
+        description: "'true' when either step exact-hit the key"
+        value: ${{ steps.save.outputs.cache-hit || steps.restore.outputs.cache-hit }}
+
+runs:
+    using: composite
+    steps:
+        - name: Cache (save on main)
+          id: save
+          if: inputs.cache-mode == 'save' && github.ref == 'refs/heads/main'
+          uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          with:
+              path: ${{ inputs.path }}
+              key: ${{ inputs.key }}
+              restore-keys: ${{ inputs.restore-keys }}
+        - name: Restore cache
+          id: restore
+          if: inputs.cache-mode == 'restore' || (inputs.cache-mode == 'save' && github.ref != 'refs/heads/main')
+          uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          with:
+              path: ${{ inputs.path }}
+              key: ${{ inputs.key }}
+              restore-keys: ${{ inputs.restore-keys }}

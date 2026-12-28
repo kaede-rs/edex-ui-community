@@ -1,4 +1,4 @@
-// Grill round 5 (main/lib): terminal ack fallthrough and the
+// Terminal ack fallthrough and the
 // Windows instance-lock heartbeat.
 //
 // Ack: a well-formed ack frame whose count exceeds the unacked

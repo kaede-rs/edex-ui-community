@@ -236,11 +236,27 @@ test("sanitizeSvg allowlists attributes and style declarations (no overlay/inter
     assert.equal(sanitizeSvg(benign), benign);
 });
 
+test("sanitizeSvg drops ids and fragment references (host DOM clobbering)", () => {
+    // Inlined into the host DOM: an arbitrary id collides with
+    // host ids, and with no icon-local id surviving, every
+    // fragment reference can only target a host element.
+    assert.equal(sanitizeSvg('<path id="modal" d="M0"/>'), '<path d="M0"/>');
+    assert.equal(sanitizeSvg('<use href="#modal"/><use xlink:href="#modal"/>'), "<use/><use/>");
+    assert.equal(sanitizeSvg('<path fill="url(#host-grad)" d="M0"/>'), '<path d="M0"/>');
+    assert.equal(sanitizeSvg('<path clip-path="url(#host-clip)" d="M0"/>'), '<path d="M0"/>');
+    assert.equal(
+        sanitizeSvg('<path style="fill:url(#host-grad);stroke:#000" d="M0"/>'),
+        '<path style="stroke:#000" d="M0"/>'
+    );
+    assert.equal(sanitizeSvg("<style>.st0{fill:url(#host-grad)}</style><path/>"), "<style></style><path/>");
+    // Entity/escape spellings of url( drop the same way.
+    assert.equal(sanitizeSvg('<path fill="url&#40;#host-grad)" d="M0"/>'), '<path d="M0"/>');
+});
+
 test("sanitizeSvg keeps benign icons byte-identical, incl. shipped set", () => {
     const benign =
         '<style type="text/css">.st0{fill-rule:evenodd;clip-rule:evenodd;fill:#111418;}</style>' +
-        '<path class="st0" d="M0 0L1 1" style="fill-rule:evenodd;"/>' +
-        '<use href="#shape"/><path fill="url(#grad)" d="M2 2"/>';
+        '<path class="st0" d="M0 0L1 1" style="fill-rule:evenodd;"/>';
     assert.equal(sanitizeSvg(benign), benign);
     const icons = JSON.parse(
         fs.readFileSync(new URL("../../src/assets/icons/file-icons.json", import.meta.url), "utf8")

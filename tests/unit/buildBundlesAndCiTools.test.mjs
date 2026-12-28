@@ -329,10 +329,21 @@ test("verify-bun-binary.sh verifies the pinned linux-x64 hash", posixOnly, (t) =
     if (process.platform !== "linux" || process.arch !== "x64") return t.skip("linux-x64 pin only");
     const pinned = fs.readFileSync(path.join(root, ".bun-version"), "utf8").trim();
     if (process.versions.bun !== pinned && Bun.version !== pinned) return t.skip("running bun is not the pin");
+    // A different bun first on PATH must not decide the pin:
+    // the script verifies BUN_BIN (the runner's own bun).
+    const bin = tmpDir("edex-fake-bun-");
+    fs.writeFileSync(path.join(bin, "bun"), "#!/bin/sh\necho 0.0.0\n");
+    fs.chmodSync(path.join(bin, "bun"), 0o755);
     const result = spawnSync("/bin/bash", [path.join(root, ".github", "scripts", "verify-bun-binary.sh")], {
         cwd: root,
         encoding: "utf8",
-        env: { ...process.env, RUNNER_OS: "Linux", RUNNER_ARCH: "X64" },
+        env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            BUN_BIN: process.execPath,
+            RUNNER_OS: "Linux",
+            RUNNER_ARCH: "X64",
+        },
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /binary sha256 verified for linux-x64/);

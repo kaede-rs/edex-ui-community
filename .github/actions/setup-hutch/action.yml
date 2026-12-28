@@ -36,40 +36,28 @@ inputs:
 runs:
     using: composite
     steps:
-        - name: Cache Hutch + devkit
+        - name: Hutch + devkit cache
           id: hutch-cache
-          if: inputs.cache-mode == 'save' && github.ref == 'refs/heads/main'
-          uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          uses: ./.github/actions/cache-save-restore
           with:
               path: |
                   ~/.hutch
                   .hutch
               key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts', 'electrobun.config.ts', 'package.json') }}-${{ inputs.install-sh-sha256 }}-${{ inputs.install-ps1-sha256 }}
-        - name: Restore Hutch + devkit cache
-          id: hutch-cache-restore
-          if: inputs.cache-mode == 'restore' || (inputs.cache-mode == 'save' && github.ref != 'refs/heads/main')
-          uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-          with:
-              path: |
-                  ~/.hutch
-                  .hutch
-              key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-hutch-${{ inputs.version }}-${{ hashFiles('hutch.config.ts', 'electrobun.config.ts', 'package.json') }}-${{ inputs.install-sh-sha256 }}-${{ inputs.install-ps1-sha256 }}
+              cache-mode: ${{ inputs.cache-mode }}
         - name: Install Hutch (pinned, hash-verified)
-          if: runner.os != 'Windows' && steps.hutch-cache.outputs.cache-hit != 'true' && steps.hutch-cache-restore.outputs.cache-hit != 'true'
+          if: runner.os != 'Windows' && steps.hutch-cache.outputs.cache-hit != 'true'
           shell: bash
           env:
               HUTCH_VERSION: ${{ inputs.version }}
               HUTCH_INSTALL_SH_SHA256: ${{ inputs.install-sh-sha256 }}
           run: |
               curl -fsSL --retry 3 --retry-delay 5 https://hutch.blackboard.sh/hutch/install.sh -o "$RUNNER_TEMP/hutch-install.sh"
-              if command -v sha256sum > /dev/null 2>&1; then
-                  echo "$HUTCH_INSTALL_SH_SHA256  $RUNNER_TEMP/hutch-install.sh" | sha256sum -c -
-              else
-                  echo "$HUTCH_INSTALL_SH_SHA256  $RUNNER_TEMP/hutch-install.sh" | shasum -a 256 -c -
-              fi
+              . .github/scripts/ci-helpers.sh
+              echo "$HUTCH_INSTALL_SH_SHA256  $RUNNER_TEMP/hutch-install.sh" | sha256_check
               sh "$RUNNER_TEMP/hutch-install.sh" --version "$HUTCH_VERSION" --no-modify-path
         - name: Install Hutch (pinned, hash-verified, Windows)
-          if: runner.os == 'Windows' && steps.hutch-cache.outputs.cache-hit != 'true' && steps.hutch-cache-restore.outputs.cache-hit != 'true'
+          if: runner.os == 'Windows' && steps.hutch-cache.outputs.cache-hit != 'true'
           shell: pwsh
           env:
               HUTCH_VERSION: ${{ inputs.version }}

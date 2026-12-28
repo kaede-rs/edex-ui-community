@@ -10,7 +10,8 @@ import { createMountRootRefresher } from "../../src/bridge/fs.ts";
 import { registerInvoke, dispatchInvoke } from "../../src/main/rpcRegistry.ts";
 import { SysinfoService } from "../../src/main/sysinfo.ts";
 
-import { waitFor, sleep } from "./waitFor.mjs";
+import { sleep } from "./waitFor.mjs";
+import { installFakeTimers } from "./fakeTimers.mjs";
 import { makeTree as makeHomeTree } from "./fsHelpers.mjs";
 
 const makeTree = () => makeHomeTree("edex-fsenv-");
@@ -212,17 +213,26 @@ test("mount probe: TTL runs from completion, not start", async () => {
         timeoutMs: 1000,
         ttlMs: 300,
     });
-    await refresh();
-    assert.equal(probes, 1);
-    const completedAt = Date.now();
-    // 240ms after completion (320ms after start): a start-based
-    // TTL would re-probe here, a completion-based one must not.
-    await waitFor(() => Date.now() >= completedAt + 240, "240ms past completion");
-    await refresh();
-    assert.equal(probes, 1);
-    await waitFor(() => Date.now() >= completedAt + 360, "past the 300ms TTL");
-    await refresh();
-    assert.equal(probes, 2);
+    // Fake time: same interleaving, no wall-clock TTL waits.
+    const timers = installFakeTimers();
+    try {
+        const pending = refresh();
+        await timers.advance(80);
+        await pending;
+        assert.equal(probes, 1);
+        // 240ms after completion (320ms after start): a start-based
+        // TTL would re-probe here, a completion-based one must not.
+        await timers.advance(240);
+        await refresh();
+        assert.equal(probes, 1);
+        await timers.advance(120);
+        const retry = refresh();
+        assert.equal(probes, 2, "past the 300ms TTL from completion");
+        await timers.advance(80);
+        await retry;
+    } finally {
+        timers.restore();
+    }
 });
 
 test("mount probe: no new probe while a timed-out probe is still pending", async () => {
@@ -239,24 +249,22 @@ test("mount probe: no new probe while a timed-out probe is still pending", async
         timeoutMs: 30,
         ttlMs: 60,
     });
-    await refresh(); // times out; underlying probe still pending
-    assert.equal(probes, 1);
-    const timedOutAt = Date.now();
-    await waitFor(() => Date.now() >= timedOutAt + 100, "past the TTL measured from the timeout");
-    await refresh();
-    assert.equal(probes, 1, "hung probe must not stack another stat");
-    release();
-    // Condition-wait: refresh keeps returning without probing
-    // until the hung probe's settle handler has run.
-    await waitFor(
-        async () => {
-            await refresh();
-            return probes >= 2;
-        },
-        "hung probe settled",
-        2000
-    );
-    assert.equal(probes, 2, "retry once the hung probe settled and TTL passed");
+    const timers = installFakeTimers();
+    try {
+        const pending = refresh(); // times out; underlying probe still pending
+        await timers.advance(30);
+        await pending;
+        assert.equal(probes, 1);
+        await timers.advance(100);
+        await refresh();
+        assert.equal(probes, 1, "hung probe must not stack another stat");
+        release();
+        await timers.advance(0);
+        await refresh();
+        assert.equal(probes, 2, "retry once the hung probe settled and TTL passed");
+    } finally {
+        timers.restore();
+    }
 });
 
 test("invoke rate limit: normal burst passes, per-method flood is rejected", async () => {
