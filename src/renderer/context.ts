@@ -22,13 +22,11 @@ export { currentTerm, publish } from "./windowGlobals.js";
 
 export type { EdexAppInfo, EdexPaths, RendererSettings, RendererShortcut, Theme, ThemeInput };
 
-// Shared renderer state; mirrored settings/theme/mods carry
-// the same types as their window publications.
+// Shared renderer state: only the intro-skip flag lives here.
+// settings/theme/mods are read off their own window
+// publications; mirroring them here was dead state nobody read.
 interface EdexState {
     skipAnimation: boolean;
-    settings?: RendererSettings;
-    theme?: Theme;
-    mods?: Mods;
     _skipIntro?: () => void;
 }
 
@@ -120,8 +118,7 @@ declare global {
     }
 }
 
-// Single home for shared renderer state: settings/theme/mods mirrored at assignment;
-// skipAnimation is the intro-skip flag.
+// Single home for the intro-skip flag.
 publish("edexState", window.edexState || { skipAnimation: false });
 
 // Disable eval(). No Node `global` in the sandboxed renderer:

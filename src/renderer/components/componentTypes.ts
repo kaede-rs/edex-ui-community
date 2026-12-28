@@ -1,6 +1,9 @@
 // Handle/options types shared by components' <script module> exports and .ts importers (via
 // svelte.d.ts). Single source: .svelte files re-export these, so views cannot drift.
 
+// File/UI icon object from main's icon registry (edex.assets).
+export type Icon = { width: number; height: number; svg: string };
+
 export type ModalButton = { label: string; action?: () => unknown };
 export type ModalOptions = {
     type: string;

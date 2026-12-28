@@ -3,10 +3,11 @@
    with its neighbour (22/15, 76/45, 56/27), so in-between ratios
    (3:2, 43:18, windowed sizes) get the nearest tuned layout
    instead of falling back to the 16:9 default. The default band
-   [76/45, 56/27] contains 16:9 unchanged. The narrow band is
-   lower-bounded at square: at/below 1/1 the tuned layout hid
-   the filesystem outright, so square/portrait fall back to the
-   default layout (cramped, but nothing silently disappears). */
+   [76/45, 56/27] contains 16:9 unchanged. At/below square
+   the filesystem is hidden explicitly (below): the default
+   layout there squeezed it into the wrap row and pushed the
+   keyboard off-screen, so terminal/panels/keyboard keep the
+   room and the panel's absence is a stated rule, not overflow. */
 @media (aspect-ratio > 22/15) and (aspect-ratio < 76/45) {
     /* Tuned at 16:10; also covers 3:2. */
     section#filesystem > h3.title {
@@ -41,7 +42,7 @@
         width: 17.5%;
     }
     div#mod_toplist i {
-        font-size: 1.1vh;
+        font-size: max(1.1vh, 9px);
     }
     table#mod_toplist_table {
         padding-left: 0.2vh;
@@ -51,7 +52,7 @@
     }
 
     div#mod_netstat_innercontainer {
-        font-size: 1vh;
+        font-size: max(1vh, 9px);
     }
 
     div#mod_conninfo canvas {
@@ -106,6 +107,14 @@
     }
 }
 
+/* Square/portrait rescue: same explicit hiding, so the shell
+   and keyboard are not crushed by the 43vw filesystem row. */
+@media (aspect-ratio <= 1/1) {
+    section#filesystem {
+        display: none;
+    }
+}
+
 @media (aspect-ratio > 1/1) and (aspect-ratio <= 22/15) {
     /* Tuned at 5:4 / 4:3. */
 
@@ -121,7 +130,7 @@
         width: 36vw;
     }
     div.keyboard_key > *:not(.kb-main) {
-        font-size: 1.2vh;
+        font-size: max(1.2vh, 9px);
     }
     div.keyboard_key > .kb-shift {
         top: 0.1vh;
@@ -137,31 +146,31 @@
     }
 
     div#mod_sysinfo h1 {
-        font-size: 1vh;
+        font-size: max(1vh, 9px);
     }
     div#mod_sysinfo h2 {
-        font-size: 1.1vh;
+        font-size: max(1.1vh, 9px);
     }
 
     div#mod_cpuinfo_innercontainer > h1:first-child > i {
-        font-size: 0.8vh;
+        font-size: max(0.8vh, 9px);
     }
     div#mod_cpuinfo h1 {
-        font-size: 1.1vh;
+        font-size: max(1.1vh, 9px);
     }
     div#mod_cpuinfo i {
-        font-size: 1vh;
+        font-size: max(1vh, 9px);
     }
 
     div#mod_ramwatcher_inner > h1:first-child > i {
-        font-size: 0.8vh;
+        font-size: max(0.8vh, 9px);
     }
 
     div#mod_toplist i {
         opacity: 0;
     }
     table#mod_toplist_table td {
-        font-size: 1.1vh;
+        font-size: max(1.1vh, 9px);
     }
     table#mod_toplist_table td:nth-child(2) {
         min-width: 4vw;
@@ -200,11 +209,11 @@
         opacity: 0;
     }
     div#mod_globe_innercontainer > h2 {
-        font-size: 0.9vh;
+        font-size: max(0.9vh, 9px);
         color: rgba(0, 0, 0, 0);
     }
     div#mod_globe_innercontainer > h2 > i {
-        font-size: 1.1vh;
+        font-size: max(1.1vh, 9px);
         color: rgb(var(--color_r), var(--color_g), var(--color_b));
         text-align: left;
     }
@@ -213,11 +222,11 @@
         opacity: 0;
     }
     div#mod_conninfo_innercontainer > h2 {
-        font-size: 0.9vh;
+        font-size: max(0.9vh, 9px);
         color: rgba(0, 0, 0, 0);
     }
     div#mod_conninfo_innercontainer > h2 > i {
-        font-size: 1.1vh;
+        font-size: max(1.1vh, 9px);
         color: rgb(var(--color_r), var(--color_g), var(--color_b));
         text-align: left;
     }

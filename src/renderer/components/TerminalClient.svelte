@@ -236,6 +236,9 @@
     }
     let socketQueue: string[] = [];
     let socketQueueBytes = 0;
+    // Overflow notice is once per disconnect: every keystroke
+    // past the cap must not add another line to the terminal.
+    let queueDropNotified = false;
     // onclose fires exactly once: the socket close event and
     // a failed connect attempt both lead here, and the tab
     // teardown behind onclose is not idempotent.
@@ -320,6 +323,7 @@
                 for (const queued of socketQueue) newSocket.send(queued);
                 socketQueue = [];
                 socketQueueBytes = 0;
+                queueDropNotified = false;
                 fit();
                 resolve();
             };
@@ -636,22 +640,28 @@
         // Frames are a byte stream to the PTY (bracketed-paste
         // markers may split across them); ack frames only flow
         // server->client, so nothing here needs ack framing.
-        for (const chunk of chunkTerminalInput(cmd)) {
-            if (socket && socket.readyState === WebSocket.OPEN) {
-                socket.send(chunk);
-            } else {
-                // Bounded queue: input typed while disconnected
-                // must not accumulate without limit.
-                // Oldest entries drop first; the main terminal
-                // flushes the queue on reconnect, a closed extra
-                // tab is recreated by the tab UI instead.
-                socketQueue.push(chunk);
-                socketQueueBytes += chunk.length;
-                while (socketQueue.length > 100 || socketQueueBytes > 1024 * 1024) {
-                    socketQueueBytes -= (socketQueue.shift() as string).length;
-                }
-            }
+        const chunks = chunkTerminalInput(cmd);
+        if (socket && socket.readyState === WebSocket.OPEN) {
+            for (const chunk of chunks) socket.send(chunk);
+            return;
         }
+        // Bounded queue: input typed while disconnected must not
+        // accumulate without limit. Overflow drops the whole new
+        // write (drop-newest at write granularity), never the
+        // queued head: drop-oldest cut a bracketed paste's
+        // ESC[200~ off and its tail executed on reconnect. The
+        // main terminal flushes the queue on reconnect; a closed
+        // extra tab is recreated by the tab UI instead.
+        const bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+        if (socketQueue.length + chunks.length > 100 || socketQueueBytes + bytes > 1024 * 1024) {
+            if (!queueDropNotified) {
+                queueDropNotified = true;
+                term.writeln("\x1b[1m[input dropped: terminal disconnected and queue full]\x1b[0m");
+            }
+            return;
+        }
+        socketQueue.push(...chunks);
+        socketQueueBytes += bytes;
     }
     handle.write = write;
 

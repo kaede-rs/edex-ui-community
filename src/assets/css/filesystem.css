@@ -103,7 +103,7 @@ div#fs_disp_container > * > svg:not([viewBox="0 0 24 24"]) {
 }
 
 div#fs_disp_container > * > h3 {
-    font-size: 1.3vh;
+    font-size: max(1.3vh, 9px);
     max-width: 100%;
     max-height: 30%;
     margin: 0px;
@@ -151,7 +151,7 @@ section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h3 {
 }
 
 section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h4 {
-    font-size: 1.3vh;
+    font-size: max(1.3vh, 9px);
     font-weight: normal;
     padding-top: 0.2vh;
     text-align: right;
@@ -224,7 +224,7 @@ div#fs_space_bar > h1 {
     border-radius: 2px;
     font-family: var(--font_main);
     font-weight: bold;
-    font-size: 1.5vh;
+    font-size: max(1.5vh, 9px);
     cursor: pointer;
 }
 
@@ -239,7 +239,7 @@ div#fs_space_bar > h3 {
     width: 30%;
     margin: 0;
     display: inline-block;
-    font-size: 1.4vh;
+    font-size: max(1.4vh, 9px);
     font-weight: normal;
     white-space: nowrap;
     position: relative;
@@ -298,7 +298,7 @@ div#fs_space_bar > progress::-webkit-progress-value {
     color: rgb(var(--color_r), var(--color_g), var(--color_b));
     border: 0.15vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
     padding: 0.4vh 0.2vh;
-    font-size: 1.4vh;
+    font-size: max(1.4vh, 9px);
     resize: none;
     overflow: auto;
     width: 50vw;
@@ -306,14 +306,15 @@ div#fs_space_bar > progress::-webkit-progress-value {
 }
 
 .pdf_options button {
-    width: 40px;
-    height: 40px;
-    padding: 5px;
+    /* vh like the rest of the UI; same size at 1080p. */
+    width: 3.7vh;
+    height: 3.7vh;
+    padding: 0.46vh;
 }
 
 .pdf_options span {
     margin-left: 1.5vh;
-    font-size: 24px;
+    font-size: 2.22vh;
 }
 
 div#fs_space_bar:focus-visible,
@@ -331,7 +332,7 @@ p#fs_disp_empty {
     width: 43vw;
     margin: 0;
     text-align: center;
-    font-size: 1.5vh;
+    font-size: max(1.5vh, 9px);
     opacity: 0.5;
     pointer-events: none;
 }

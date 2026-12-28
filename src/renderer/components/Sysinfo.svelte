@@ -14,6 +14,9 @@
         }
     })();
 
+    // aria-busy until the first uptime+battery attempts settle
+    // (placeholders "--" are not data yet).
+    let loaded = $state(false);
     let year = $state("--");
     let monthDay = $state("--");
     let uptimeHtml = $state("--");
@@ -111,8 +114,8 @@
             uptime.minutes;
     }
 
-    export function updateBattery(): void {
-        window.si
+    export function updateBattery(): Promise<void> {
+        return window.si
             .battery()
             .then((bat: { hasBattery: boolean; isCharging: boolean; acConnected: boolean; percent: number }) => {
                 if (bat.hasBattery) {
@@ -135,15 +138,16 @@
     updateDate();
 
     onMount(() => {
-        void updateUptime();
+        void Promise.allSettled([updateUptime(), updateBattery()]).then(() => {
+            loaded = true;
+        });
         uptimeUpdater = pollWhileVisible(() => {
             void updateUptime();
         }, 60000);
-        updateBattery();
         // Battery percent moves slowly; 15s matches the
         // main-side aggregated poll schedule.
         batteryUpdater = pollWhileVisible(() => {
-            updateBattery();
+            void updateBattery();
         }, 15000);
     });
     onDestroy(() => {
@@ -153,4 +157,4 @@
     });
 </script>
 
-<div id="mod_sysinfo" role="region" aria-label="System information"><div><h1 role="presentation">{year}</h1><h2 role="presentation" title={monthDay}>{monthDay}</h2></div><div><h1 role="presentation">UPTIME</h1><h2 role="presentation" title={uptimeHtml.replace(/<[^>]*>/g, "")}>{@html uptimeHtml}</h2></div><div><h1 role="presentation">TYPE</h1><h2 role="presentation" title={os}>{os}</h2></div><div><h1 role="presentation">POWER</h1><h2 role="presentation" title={power}>{power}</h2></div></div>
+<div id="mod_sysinfo" role="region" aria-label="System information" aria-busy={!loaded}><div><h1 role="presentation">{year}</h1><h2 role="presentation" title={monthDay}>{monthDay}</h2></div><div><h1 role="presentation">UPTIME</h1><h2 role="presentation" title={uptimeHtml.replace(/<[^>]*>/g, "")}>{@html uptimeHtml}</h2></div><div><h1 role="presentation">TYPE</h1><h2 role="presentation" title={os}>{os}</h2></div><div><h1 role="presentation">POWER</h1><h2 role="presentation" title={power}>{power}</h2></div></div>

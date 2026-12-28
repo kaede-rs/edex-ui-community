@@ -13,8 +13,10 @@ publish("keyboard", keyboardApi);
 publish("passwordMode", window.passwordMode ?? "false");
 
 let keyboardInstance: Record<string, unknown> | null = null;
-function mountKeyboard(layout: KeyboardLayout): void {
-    const placeholder = document.getElementById("keyboard") as HTMLElement;
+function mountKeyboard(
+    layout: KeyboardLayout,
+    placeholder: HTMLElement = document.getElementById("keyboard") as HTMLElement
+): void {
     // Mount before the placeholder, then drop it: same body
     // position, and the component section carries the same
     // id/initial style the placeholder had.
@@ -59,7 +61,19 @@ export async function initKeyboard(): Promise<void> {
     mountKeyboard(layout);
 }
 
-publish("remakeKeyboard", async (layout?: string): Promise<void> => {
+// Serialized: concurrent remakes both loaded, then unmounted
+// the same instance and mounted two keyboards (the slower
+// first call won). Queueing keeps call order, so the last
+// requested layout is the one left mounted; a failed remake
+// does not wedge the queue.
+let remakeQueue: Promise<void> = Promise.resolve();
+publish("remakeKeyboard", (layout?: string): Promise<void> => {
+    const run = remakeQueue.then(() => remakeKeyboardOnce(layout));
+    remakeQueue = run.catch(() => {});
+    return run;
+});
+
+async function remakeKeyboardOnce(layout?: string): Promise<void> {
     const loaded = await loadKeyboardLayout(layout || window.settings.keyboard, { fallback: false });
     // Reject before unmounting so a broken layout file cannot
     // take the working keyboard down with it.
@@ -67,13 +81,24 @@ publish("remakeKeyboard", async (layout?: string): Promise<void> => {
     if (keyboardInstance) {
         await unmount(keyboardInstance);
         keyboardInstance = null;
+        // Unmount empties the section but can leave the element
+        // itself connected (anchor mount into body): a leftover
+        // empty section#keyboard duplicates the id and wins
+        // getElementById over the live keyboard. Drop any
+        // remnants before the placeholder goes in.
+        document.querySelectorAll("section#keyboard").forEach((el) => el.remove());
     }
     // Placeholder keeps the mount position (body end, after
-    // filesystem) after unmount removes the section.
-    document.body.insertAdjacentHTML(
-        "beforeend",
-        `<section id="keyboard" aria-hidden="true" style="opacity:0; width: 0px; overflow: hidden;"></section>`
-    );
-    mountKeyboard(loaded);
+    // filesystem) after unmount removes the section. Passed by
+    // element, not looked up by id: the unmounted section can
+    // still be in the DOM here, and getElementById would return
+    // it — mountKeyboard would then remove the old section and
+    // leave this empty placeholder behind as a second #keyboard.
+    const placeholder = document.createElement("section");
+    placeholder.id = "keyboard";
+    placeholder.setAttribute("aria-hidden", "true");
+    placeholder.setAttribute("style", "opacity:0; width: 0px; overflow: hidden;");
+    document.body.appendChild(placeholder);
+    mountKeyboard(loaded, placeholder);
     await window.edex.settings.setKbOverride(layout);
-});
+}

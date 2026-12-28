@@ -106,10 +106,14 @@
             disp.close();
             return;
         }
+        // Fix the target tab at submit start: resolving is async,
+        // and a tab switch landing meanwhile must not receive a
+        // path meant for the tab the finder was opened from.
+        const target = w.term[w.currentTerm];
         try {
             const filePath = await w.edex.fs.resolvePath(w.fsDisp.dirpath, file);
             if (generation !== submitGeneration) return; // cancelled while resolving
-            w.term[w.currentTerm]?.write(
+            target?.write(
                 quoteShellArg(filePath, w.edexAppInfo.platform, w.edexAppInfo.resolvedShell ?? w.settings.shell)
             );
         } catch (err) {

@@ -2,7 +2,7 @@ div#mod_netstat {
     border-top: 0.092vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.3);
     font-family: var(--font_main_light);
     letter-spacing: 0.092vh;
-    font-size: 1.111vh;
+    font-size: max(1.111vh, 9px);
     padding: 0vh;
     padding-top: 0.645vh;
     display: flex;
@@ -28,7 +28,7 @@ div#mod_netstat::after {
 }
 
 div#mod_netstat_inner > h1:first-child {
-    font-size: 1.48vh;
+    font-size: max(1.48vh, 9px);
     margin: 0vh;
     width: 98%;
     padding-left: 2%;
@@ -36,7 +36,7 @@ div#mod_netstat_inner > h1:first-child {
 
 div#mod_netstat_inner > h1:first-child > i {
     font-style: normal;
-    font-size: 1.2vh;
+    font-size: max(1.2vh, 9px);
     opacity: 0.5;
     text-align: right;
     display: inline-block;

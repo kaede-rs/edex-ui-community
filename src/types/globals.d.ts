@@ -2,6 +2,7 @@
 // bundles (howler/smoothie/xterm addons/encom-globe), password-mode flag. Everything else is
 // declared by its producer (context.ts); UMD shapes are the minimal called surface.
 import type { XTermLike } from "../renderer/components/componentTypes.js";
+import type { SmoothieChartLike, SmoothieTimeSeriesLike } from "../renderer/smoothieScheduler.js";
 
 declare global {
     // window.si: every property access is a sysinfo call (siProxy). Called methods get the
@@ -68,20 +69,8 @@ declare global {
         // UMD bundles loaded via loadScriptOnce (lib/lazyAssetLoader).
         Howl: new (options: { src: string[]; volume?: number; preload?: boolean }) => HowlLike;
         Howler: { volume: (level?: number) => number; ctx?: AudioContext };
-        TimeSeries: new () => {
-            append: (time: number, value: number) => void;
-            maxValue: number;
-            minValue: number;
-        };
-        SmoothieChart: new (options: unknown) => {
-            addTimeSeries: (
-                series: { append: (time: number, value: number) => void },
-                options: { lineWidth: number; strokeStyle: string }
-            ) => void;
-            streamTo: (canvas: HTMLElement | null, delay: number) => void;
-            stop: () => void;
-            start: () => void;
-        };
+        TimeSeries: new (options?: { resetBounds?: boolean }) => SmoothieTimeSeriesLike;
+        SmoothieChart: new (options: unknown) => SmoothieChartLike;
         Terminal: new (options: Record<string, unknown>) => XTermLike;
         FitAddon: { FitAddon: new () => { proposeDimensions: () => { cols: number; rows: number } | undefined } };
         ENCOM: {

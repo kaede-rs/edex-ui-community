@@ -44,6 +44,19 @@
         "\u0002",
     ];
 
+    // Shortcut trigger names -> the cmd they match (see pressKey).
+    const TRIGGER_NAMES: Record<string, string> = {
+        plus: "+",
+        space: " ",
+        tab: "\t",
+        backspace: "\b",
+        delete: "\b",
+        esc: ctrlseq[1] as string,
+        escape: ctrlseq[1] as string,
+        return: "\r",
+        enter: "\r",
+    };
+
     let container: HTMLElement;
 
     export function detach(): void {
@@ -541,14 +554,12 @@
             _shortcuts[shortcutsCat]!.forEach((cut) => {
                 if (!cut.enabled) return;
 
-                const trig = cut.trigger
-                    .toLowerCase()
-                    .replace("plus", "+")
-                    .replace("space", " ")
-                    .replace("tab", "\t")
-                    .replace(/backspace|delete/, "\b")
-                    .replace(/esc|escape/, ctrlseq[1] as string)
-                    .replace(/return|enter/, "\r");
+                // Exact-name map, not chained replaces: "space"
+                // matched inside "backspace" first (leaving
+                // "back ") and "esc" inside "escape" (leaving
+                // ESC+"ape"), so Ctrl+Backspace/Escape shortcuts
+                // could never dispatch.
+                const trig = TRIGGER_NAMES[cut.trigger.toLowerCase()] ?? cut.trigger.toLowerCase();
 
                 if (cmd !== trig) return;
 

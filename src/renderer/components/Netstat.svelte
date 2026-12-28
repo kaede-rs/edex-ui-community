@@ -14,6 +14,9 @@
         mac: string;
     };
 
+    // aria-busy until the first update completes (UNKNOWN/--
+    // placeholders are not a state yet).
+    let loaded = $state(false);
     let iname = $state("");
     let stateText = $state("UNKNOWN");
     let ipv4Text = $state("--.--.--.--");
@@ -67,6 +70,7 @@
     // IPv4/PING. (A failed ping with a live interface keeps the
     // interface name instead, so it does not go through here.)
     function showOffline(): void {
+        loaded = true;
         iface = null;
         iname = "Interface: (offline)";
         offline = true;
@@ -118,6 +122,7 @@
                     } else {
                         // No detected interface has the custom iface name, fallback to automatic detection on next loop
                         window.settings.iface = false;
+                        loaded = true;
                         return false;
                     }
                 }
@@ -223,6 +228,7 @@
                 }
 
                 offline = offlineNow;
+                loaded = true;
                 if (offlineNow) {
                     stateText = "OFFLINE";
                     ipv4Text = "--.--.--.--";
@@ -237,6 +243,7 @@
                 // through left the previous ONLINE state, ping
                 // and ipinfo up forever.
                 offline = true;
+                loaded = true;
                 stateText = "OFFLINE";
                 ipv4Text = "--.--.--.--";
                 pingText = "--ms";
@@ -283,4 +290,4 @@
     });
 </script>
 
-<div id="mod_netstat" role="region" aria-label="Network status"><div id="mod_netstat_inner"><h1 role="presentation">NETWORK STATUS<i id="mod_netstat_iname" title={iname}>{iname}</i></h1><div id="mod_netstat_innercontainer"><div><h1 role="presentation">STATE</h1><h2 role="presentation">{stateText}</h2></div><div><h1 role="presentation">IPv4</h1><h2 role="presentation">{ipv4Text}</h2></div><div><h1 role="presentation">PING</h1><h2 role="presentation">{pingText}</h2></div></div></div></div>
+<div id="mod_netstat" role="region" aria-label="Network status" aria-busy={!loaded}><div id="mod_netstat_inner"><h1 role="presentation">NETWORK STATUS<i id="mod_netstat_iname" title={iname}>{iname}</i></h1><div id="mod_netstat_innercontainer"><div><h1 role="presentation">STATE</h1><h2 role="presentation">{stateText}</h2></div><div><h1 role="presentation">IPv4</h1><h2 role="presentation">{ipv4Text}</h2></div><div><h1 role="presentation">PING</h1><h2 role="presentation">{pingText}</h2></div></div></div></div>

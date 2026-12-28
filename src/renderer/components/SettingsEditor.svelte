@@ -1,5 +1,6 @@
 <script module lang="ts">
     import { MAXMIND_DISPLAY, MAXMIND_UNCHANGED } from "../../shared/settingsSecrets.js";
+    import { POSIX_SHELLS_WITH_FISH, POWERSHELL_SHELLS, shellBasename } from "../../lib/shellQuote.js";
     import type { EdexBridgeContract } from "../../shared/rpcSchema.js";
 
     // The editor builds a settings draft from form fields (shellArgs
@@ -65,17 +66,14 @@
     // cmd has no literal-double-quote form in that splitter:
     // the escaped form fails loudly on save instead of
     // silently dropping the quotes.
-    const POSIX_ARG_SHELLS = new Set([
-        "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "pdksh", "oksh", "yash", "fish",
-    ]);
+    // Basename + shell-name sets are shellQuote's (shared with
+    // main's splitter): fish splits args the POSIX way here even
+    // though its quoting escapes differ.
     const shellArgKind = (platform?: string, shell?: string): "posix" | "powershell" | "cmd" => {
-        const base = (typeof shell === "string" ? shell.split(/[\\/]/).pop() || "" : "")
-            .toLowerCase()
-            .replace(/^-/, "")
-            .replace(/\.exe$/, "");
+        const base = shellBasename(shell);
         if (base === "cmd") return "cmd";
-        if (base === "powershell" || base === "pwsh" || base === "powershell-preview") return "powershell";
-        if (POSIX_ARG_SHELLS.has(base)) return "posix";
+        if (POWERSHELL_SHELLS.has(base)) return "powershell";
+        if (POSIX_SHELLS_WITH_FISH.has(base)) return "posix";
         return platform === "win32" ? "powershell" : "posix";
     };
     export const joinShellArgs = (args: string[], platform?: string, shell?: string): string => {
@@ -103,33 +101,42 @@
     // stale draft could finish last and overwrite w.settings),
     // and closing the modal mid-save removed the status element,
     // so the completion handler threw on null — inside the catch
-    // too. A press during a save joins it; completion only
-    // touches the status element captured at save start, and
-    // only while that exact editor is still the open one.
+    // too. A press during a save joins it; a reopened editor's
+    // save queues behind it with the draft snapshot taken at
+    // that press (re-reading the fields when the queued save
+    // finally ran saved edits made after the press, or another
+    // reopened editor's values entirely). Completion only
+    // touches the status element captured in the snapshot, and
+    // only while it is still the latest save.
+    type SettingsSaveSnapshot = { draft: SettingsDraft; statusEl: HTMLElement | null };
     let settingsSaveInFlight: Promise<void> | null = null;
     let settingsSaveEditor: Element | null = null;
     let settingsSaveGeneration = 0;
     export const writeSettingsFile = (): Promise<void> => {
-        if (settingsSaveInFlight) {
-            // Same editor: join. A reopened editor (new element)
-            // has unsaved edits of its own: queue its save behind
-            // the in-flight one instead of silently dropping it.
-            if (document.getElementById("settingsEditor-shell") === settingsSaveEditor) return settingsSaveInFlight;
-            return settingsSaveInFlight.then(() => writeSettingsFile());
-        }
-        settingsSaveEditor = document.getElementById("settingsEditor-shell");
+        const editorEl = document.getElementById("settingsEditor-shell");
+        // Same editor: join the in-flight (or queued) save.
+        if (settingsSaveInFlight && editorEl === settingsSaveEditor) return settingsSaveInFlight;
+        const snapshot = captureSettingsSnapshot();
+        // No editor open (modal already closed): nothing to save,
+        // never throw on the missing fields.
+        if (!snapshot) return settingsSaveInFlight ?? Promise.resolve();
+        // A fresh press supersedes the previous failure marks.
+        editorEl
+            ?.closest("table")
+            ?.querySelectorAll("[aria-invalid]")
+            .forEach((field) => field.removeAttribute("aria-invalid"));
+        settingsSaveEditor = editorEl;
         const generation = ++settingsSaveGeneration;
-        const pending = writeSettingsFileOnce(generation).finally(() => {
+        const run = (): Promise<void> => writeSettingsFileOnce(generation, snapshot);
+        const pending = (settingsSaveInFlight ? settingsSaveInFlight.then(run, run) : run()).finally(() => {
             if (settingsSaveInFlight === pending) settingsSaveInFlight = null;
         });
         settingsSaveInFlight = pending;
         return pending;
     };
-    const writeSettingsFileOnce = async (generation: number): Promise<void> => {
+    const captureSettingsSnapshot = (): SettingsSaveSnapshot | null => {
         const w = window as EditorWindow;
-        // No editor open (modal already closed): nothing to save,
-        // never throw on the missing fields.
-        if (!document.getElementById("settingsEditor-shell")) return;
+        if (!document.getElementById("settingsEditor-shell")) return null;
         const statusEl = document.getElementById("settingsEditorStatus");
         const fieldValue = (id: string): string =>
             (document.getElementById(id) as HTMLInputElement | null)?.value ?? "";
@@ -155,8 +162,8 @@
             pingAddr: fieldValue("settingsEditor-pingAddr"),
             clockHours: Number(fieldValue("settingsEditor-clockHours")),
             port: Number(fieldValue("settingsEditor-port")),
-            // No monitor options (single display, unset): the
-            // select is empty and Number("") pinned monitor 0.
+            // Empty option = unset (defaults to primary):
+            // Number("") would pin monitor 0 on every save.
             monitor:
                 fieldValue("settingsEditor-monitor") === ""
                     ? undefined
@@ -197,6 +204,14 @@
                 delete draft[key];
             }
         });
+        return { draft, statusEl };
+    };
+    const writeSettingsFileOnce = async (
+        generation: number,
+        snapshot: SettingsSaveSnapshot
+    ): Promise<void> => {
+        const w = window as EditorWindow;
+        const { draft, statusEl } = snapshot;
         try {
             await w.edex.settings.saveSettings(draft);
             // Overrides stay in memory (still in force this session)
@@ -211,7 +226,21 @@
             }
         } catch (err) {
             if (generation === settingsSaveGeneration && statusEl?.isConnected) {
-                statusEl.innerText = `Save failed: ${err instanceof Error ? err.message : String(err)}`;
+                const message = err instanceof Error ? err.message : String(err);
+                statusEl.innerText = `Save failed: ${message}`;
+                // Validation errors name the field
+                // ("settings.termFontSize must be ..."): mark it
+                // and move focus there so keyboard/AT users land
+                // on the value to fix, not on a status line.
+                const key = /settings\.([A-Za-z]+)/.exec(message)?.[1];
+                const field = key ? document.getElementById(`settingsEditor-${key}`) : null;
+                if (field?.isConnected) {
+                    field.setAttribute("aria-invalid", "true");
+                    field.focus();
+                } else {
+                    statusEl.tabIndex = -1;
+                    statusEl.focus();
+                }
             }
         }
     };
@@ -252,7 +281,7 @@
               max?: number;
               step?: number;
           }
-        | { key: string; desc: string; kind: "select"; options: string[] };
+        | { key: string; desc: string; kind: "select"; options: string[]; value?: string };
 
     const bool = (v: unknown): string[] => [String(v), String(!v)];
 
@@ -332,10 +361,13 @@
             key: "monitor",
             desc: "Which monitor to spawn the UI in (defaults to primary display)",
             kind: "select",
-            options: [
-                ...(typeof s.monitor !== "undefined" ? [String(s.monitor)] : []),
-                ...monitors.map(String),
-            ],
+            // Empty option always present: unset must stay unset
+            // (the first display option used to become the select
+            // value and every save pinned monitor 0), and a set
+            // monitor can be unset again. value carries the
+            // current selection since empty now renders first.
+            options: ["", ...(typeof s.monitor !== "undefined" ? [String(s.monitor)] : []), ...monitors.map(String)],
+            value: typeof s.monitor !== "undefined" ? String(s.monitor) : "",
         },
         {
             key: "nointro",
@@ -439,4 +471,4 @@
 </script>
 
 <!-- svelte-ignore a11y_no_redundant_roles -- tbody is display:block; explicit roles restore table semantics -->
-<table id="settingsEditor" role="table" aria-label="Settings"><tbody role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Key</th><th scope="col" role="columnheader">Description</th><th scope="col" role="columnheader">Value</th></tr>{#each rows as row (row.key)}<tr role="row"><td role="cell"><label for="settingsEditor-{row.key}">{row.key}</label></td><td role="cell" id="settingsEditor-{row.key}-desc">{row.desc}</td><td role="cell">{#if row.kind === "select"}<select id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" disabled={row.options.length <= 1}>{#if row.options.length === 0}<option value="">--</option>{/if}{#each row.options as option}<option>{option}</option>{/each}</select>{:else}<input type={row.kind} id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" value={row.value} min={row.min} max={row.max} step={row.step} />{/if}</td></tr>{/each}</tbody></table><h6 id="settingsEditorStatus" aria-live="polite">Loaded values from memory</h6><br />
+<table id="settingsEditor" role="table" aria-label="Settings"><tbody role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Key</th><th scope="col" role="columnheader">Description</th><th scope="col" role="columnheader">Value</th></tr>{#each rows as row (row.key)}<tr role="row"><td role="cell"><label for="settingsEditor-{row.key}">{row.key}</label></td><td role="cell" id="settingsEditor-{row.key}-desc">{row.desc}</td><td role="cell">{#if row.kind === "select"}<select id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" disabled={row.options.length <= 1}>{#if row.options.length === 0}<option value="">--</option>{/if}{#each row.options as option}<option value={option} selected={row.value !== undefined && option === row.value}>{option === "" && row.key === "monitor" ? "--" : option}</option>{/each}</select>{:else}<input type={row.kind} id="settingsEditor-{row.key}" aria-describedby="settingsEditor-{row.key}-desc" value={row.value} min={row.min} max={row.max} step={row.step} />{/if}</td></tr>{/each}</tbody></table><h6 id="settingsEditorStatus" aria-live="polite">Loaded values from memory</h6><br />

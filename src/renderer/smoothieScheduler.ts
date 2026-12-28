@@ -3,9 +3,20 @@
 // limitFPS 15 inside render(): four charts = 240 wakeups/s for
 // 60 renders. One 15Hz interval renders every registered chart;
 // appearance and effective frame rate are unchanged.
-interface SmoothieChartLike {
+// Minimal shapes of the lazily loaded smoothie.js objects,
+// shared by the scheduler, the chart panels and the window
+// globals declaration so they cannot drift apart.
+export interface SmoothieTimeSeriesLike {
+    append: (time: number, value: number) => void;
+    maxValue: number;
+    minValue: number;
+}
+
+export interface SmoothieChartLike {
+    addTimeSeries: (series: SmoothieTimeSeriesLike, options: { lineWidth: number; strokeStyle: string }) => void;
     streamTo: (canvas: HTMLElement | null, delay: number) => void;
     stop: () => void;
+    start?: () => void;
     render?: () => void;
 }
 

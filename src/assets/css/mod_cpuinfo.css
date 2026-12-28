@@ -34,7 +34,7 @@ div#mod_cpuinfo > div#mod_cpuinfo_innercontainer {
 }
 
 div#mod_cpuinfo_innercontainer > h1:first-child {
-    font-size: 1.48vh;
+    font-size: max(1.48vh, 9px);
     margin: 0vh;
     width: 98%;
     padding-left: 2%;
@@ -43,7 +43,7 @@ div#mod_cpuinfo_innercontainer > h1:first-child {
 
 div#mod_cpuinfo_innercontainer > h1:first-child > i {
     font-style: normal;
-    font-size: 1.2vh;
+    font-size: max(1.2vh, 9px);
     opacity: 0.5;
     text-align: right;
     display: inline-block;
@@ -75,7 +75,7 @@ div#mod_cpuinfo > div > div:last-child > div {
 }
 
 div#mod_cpuinfo h1 {
-    font-size: 1.3vh;
+    font-size: max(1.3vh, 9px);
     line-height: 1.5vh;
     margin: 0vh;
 }
@@ -97,7 +97,7 @@ div#mod_cpuinfo span {
 
 div#mod_cpuinfo i {
     font-style: normal;
-    font-size: 1.3vh;
+    font-size: max(1.3vh, 9px);
     opacity: 0.5;
     margin-top: 0.5vh;
 }

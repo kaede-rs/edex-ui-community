@@ -291,10 +291,18 @@ function setShellTabLabel(tabIndex: number, text: string): void {
     tab.replaceChildren(label);
 }
 
+// Tab-move intent generation: an extra terminal spawning in
+// the background auto-focuses 500ms after mount, but only if
+// the user has not moved (or re-affirmed the current tab)
+// since asking for it — otherwise the late auto-focus yanks
+// them away from the tab they chose meanwhile. Re-clicking a
+// still-loading tab is the same intent, not a new one.
+let tabIntentGeneration = 0;
 publish("focusShellTab", async (tabIndex: number): Promise<void> => {
     window.audioManager.folder.play();
 
     const tabTerm = window.term[tabIndex];
+    const intentGeneration = tabTerm === null && tabIndex > 0 ? tabIntentGeneration : ++tabIntentGeneration;
     if (tabIndex !== window.currentTerm && tabTerm) {
         publish("currentTerm", tabIndex);
 
@@ -390,8 +398,10 @@ publish("focusShellTab", async (tabIndex: number): Promise<void> => {
 
             setShellTabLabel(tabIndex, `::${port}`);
             setTimeout(() => {
-                // Closed/replaced meanwhile: focusing would respawn it.
-                if (window.term[tabIndex] === extraTerm)
+                // Closed/replaced meanwhile: focusing would respawn
+                // it. Moved meanwhile: the user's later tab choice
+                // wins over this spawn's auto-focus.
+                if (window.term[tabIndex] === extraTerm && tabIntentGeneration === intentGeneration)
                     window.focusShellTab(tabIndex).catch((err: unknown) => console.warn(err));
             }, 500);
         }

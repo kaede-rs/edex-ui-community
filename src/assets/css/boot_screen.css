@@ -11,7 +11,7 @@ section#boot_screen {
     overflow: hidden;
 
     font-family: monospace;
-    font-size: 1.4vh;
+    font-size: max(1.4vh, 9px);
     text-align: left;
     display: flex;
     align-items: flex-end;

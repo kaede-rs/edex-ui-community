@@ -5,7 +5,7 @@ div#mod_sysinfo {
     justify-content: space-between;
     height: 5.556vh;
     border-top: 0.092vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.3);
-    font-size: 1.111vh;
+    font-size: max(1.111vh, 9px);
     font-family: var(--font_main_light);
     letter-spacing: 0.092vh;
 }

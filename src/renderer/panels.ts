@@ -242,7 +242,6 @@ async function openSettingsModal(claim: object): Promise<void> {
 
 export function initPanels(): void {
     publish("mods", {} as Mods);
-    window.edexState.mods = window.mods;
 
     // flushSync mounts: panel DOM must exist synchronously
     // for the fade query below. Mount returns are discarded:

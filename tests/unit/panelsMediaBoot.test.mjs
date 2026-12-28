@@ -548,7 +548,6 @@ test("renderer boot: bad theme falls back to tron; nointro publishes state and s
         assert.deepEqual(loadedThemes, ["missing-theme", "tron"]);
         assert.equal(w.settings.theme, "tron", "settings rewritten to fallback");
         assert.equal(w.settings.nointroOverride, false);
-        assert.equal(w.edexState.settings, w.settings, "edexState mirrors settings");
         assert.equal(shortcutsRegistered, 1);
         assert.equal(focused, 1);
         assert.equal(document.getElementById("boot_screen"), null, "nointro removes boot screen");

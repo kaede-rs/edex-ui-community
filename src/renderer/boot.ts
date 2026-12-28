@@ -28,7 +28,6 @@ export async function boot(): Promise<void> {
     publish("edexAppInfo", appInfo);
     publish("edexPaths", paths);
     publish("settings", settings);
-    window.edexState.settings = settings;
     publish("shortcuts", shortcuts);
     publish("lastWindowState", lastWindowState);
 
@@ -206,7 +205,6 @@ publish("_loadTheme", async (theme: ThemeInput): Promise<void> => {
     document.head.appendChild(style);
 
     publish("theme", theme as Theme);
-    window.edexState.theme = theme as Theme;
     window.theme.r = r;
     window.theme.g = g;
     window.theme.b = b;

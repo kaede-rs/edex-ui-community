@@ -4,7 +4,7 @@ input#fuzzyFinder {
     color: rgb(var(--color_r), var(--color_g), var(--color_b));
     border: 0.15vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
     padding: 0.4vh 0.2vh;
-    font-size: 1.4vh;
+    font-size: max(1.4vh, 9px);
     box-sizing: border-box;
     margin-bottom: 1.5vh;
 }
@@ -31,7 +31,7 @@ ul#fuzzyFinder-results li {
        one line, long paths ellipsize instead of wrapping
        out of a clipped fixed-height row. */
     line-height: 1.6vh;
-    font-size: 1.5vh;
+    font-size: max(1.5vh, 9px);
     padding: 0.2vh 0.4vh;
     padding-top: 0.4vh;
     white-space: nowrap;

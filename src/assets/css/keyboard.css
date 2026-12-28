@@ -66,7 +66,9 @@ div.keyboard_row:last-child {
 }
 
 div.keyboard_key {
-    height: 2.7vw;
+    /* 2.7vw is 4.8vh at 16:9; past that (ultrawide) the vw
+       height outgrows the row and pushes rows off-screen. */
+    height: min(2.7vw, 4.8vh);
     min-width: 2.7vw;
     overflow: hidden;
     border-radius: 0.46vh;

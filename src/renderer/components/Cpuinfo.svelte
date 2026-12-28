@@ -2,16 +2,12 @@
     import { onDestroy, onMount, tick } from "svelte";
     import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
     import { pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
-    import { scheduleSmoothieChart, type ScheduledChart } from "../smoothieScheduler.js";
-
-    // Minimal shapes of the lazily loaded smoothie.js objects.
-    type TimeSeriesLike = { append: (time: number, value: number) => void };
-    type SmoothieChartLike = {
-        addTimeSeries: (series: TimeSeriesLike, options: { lineWidth: number; strokeStyle: string }) => void;
-        streamTo: (canvas: HTMLElement | null, delay: number) => void;
-        stop: () => void;
-        render?: () => void;
-    };
+    import {
+        scheduleSmoothieChart,
+        type ScheduledChart,
+        type SmoothieChartLike,
+        type SmoothieTimeSeriesLike,
+    } from "../smoothieScheduler.js";
     const w = window;
 
     const isWin = w.edexAppInfo.platform === "win32";
@@ -27,7 +23,7 @@
     let speedMax = $state("--GHz");
     let tasks = $state("---");
 
-    let series: TimeSeriesLike[] = [];
+    let series: SmoothieTimeSeriesLike[] = [];
     let rawCharts: SmoothieChartLike[] = [];
     let charts: ScheduledChart[] = [];
     let stopChartsCleanup: (() => void) | undefined;
@@ -148,7 +144,7 @@
             building = true;
             Promise.all([cpuReady, loadScriptOnce("node_modules/smoothie/smoothie.js")]).then(async ([data]) => {
                 if (destroyed) return;
-                const TimeSeries = w.TimeSeries as new (options?: { resetBounds?: boolean }) => TimeSeriesLike;
+                const TimeSeries = w.TimeSeries;
                 const SmoothieChart = w.SmoothieChart;
                 divide = Math.max(1, Math.floor(data.cores / 2));
                 cores = data.cores;
@@ -191,7 +187,7 @@
                     // read: resetBounds:false drops one interval per core.
                     series.push(new TimeSeries({ resetBounds: false }));
 
-                    const serie = series[i] as TimeSeriesLike;
+                    const serie = series[i] as SmoothieTimeSeriesLike;
                     const options = {
                         lineWidth: 1.7,
                         strokeStyle: `rgb(${w.theme.r},${w.theme.g},${w.theme.b})`,

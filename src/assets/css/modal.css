@@ -235,7 +235,7 @@ div.modal_popup textarea {
     color: rgb(var(--color_r), var(--color_g), var(--color_b));
     border: 0.15vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
     padding: 0.4vh 0.2vh;
-    font-size: 1.4vh;
+    font-size: max(1.4vh, 9px);
     resize: none;
 }
 
@@ -258,7 +258,7 @@ div.modal_popup td input {
     color: rgb(var(--color_r), var(--color_g), var(--color_b));
     border: 0.15vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
     padding: 0.4vh 0.2vh;
-    font-size: 1.4vh;
+    font-size: max(1.4vh, 9px);
     box-sizing: border-box;
 }
 
@@ -286,7 +286,7 @@ div.modal_popup td select {
     color: rgb(var(--color_r), var(--color_g), var(--color_b));
     border: 0.15vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
     padding: 0.4vh;
-    font-size: 1.4vh;
+    font-size: max(1.4vh, 9px);
 }
 
 div.modal_popup summary {
@@ -305,7 +305,7 @@ div.modal_popup summary + table {
 h6#settingsEditorStatus {
     margin: 0;
     margin-top: 1vh;
-    font-size: 1.5vh;
+    font-size: max(1.5vh, 9px);
     font-style: italic;
 }
 

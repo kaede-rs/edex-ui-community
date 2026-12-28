@@ -1,7 +1,7 @@
 <script lang="ts">
     import { onDestroy, onMount } from "svelte";
 
-    type Icon = { width: number; height: number; svg: string };
+    import type { Icon } from "./componentTypes.js";
 
     let {
         type,

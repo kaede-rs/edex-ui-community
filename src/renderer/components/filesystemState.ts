@@ -12,12 +12,12 @@ import { cdShellCommand, quoteShellArg, relativeCdCommand } from "../../lib/shel
 import { ICON_CACHE_MAX, pruneIconCache } from "../../lib/fileIcons.js";
 import { isAbsoluteMountPath, longestMountMatch } from "../../lib/diskMount.js";
 import { Modal } from "./modalApi.js";
+import type { Icon } from "./componentTypes.js";
 import { currentTerm } from "../windowGlobals.js";
 import { FS_ENTRY_KIND, type Theme } from "../../shared/rpcSchema.js";
 // DocReader/MediaPlayer are dynamic-imported at open time
 // (modal-only surfaces; keeps pdf/media UI out of the boot bundle).
 
-type Icon = { width: number; height: number; svg: string };
 type FsEntry = {
     name: string;
     path?: string;
@@ -25,7 +25,7 @@ type FsEntry = {
     category?: string;
     hidden?: boolean;
     size?: number | string | undefined;
-    lastAccessed?: number | string | undefined;
+    mtimeMs?: number | string | undefined;
 };
 type FsBlock = { mount: string; use: number; size: number; used: number };
 type FsRow = {
@@ -41,7 +41,7 @@ type FsRow = {
     name: string;
     type: string;
     size: number | string | undefined;
-    lastAccessed: number | string | undefined;
+    mtimeMs: number | string | undefined;
     blockIndex: number;
 };
 
@@ -71,7 +71,7 @@ function buildRowInnerHTML(
                             <h3>${window._escapeHtml(row.name)}</h3>
                             <h4>${window._escapeHtml(row.type)}</h4>
                             <h4>${window._escapeHtml(typeof row.size === "number" ? formatBytes(row.size) : "--")}</h4>
-                            <h4>${window._escapeHtml(typeof row.lastAccessed === "number" ? DATE_FORMAT.format(row.lastAccessed) : "--")}</h4>`;
+                            <h4>${window._escapeHtml(typeof row.mtimeMs === "number" ? DATE_FORMAT.format(row.mtimeMs) : "--")}</h4>`;
 }
 
 // Frame yield for sliced DOM work (20000-row listings): rAF so
@@ -248,6 +248,12 @@ export class FilesystemState {
     private _destroyed = false;
     private _listenersBound = false;
     private _unsubscribeFsChanged: (() => void) | null = null;
+    // Per-path openFile claim: held from the click until the
+    // editor/viewer modal closes, so a double-click (or re-click
+    // while open) cannot stack a second editor for the same file
+    // whose save would clobber the first. Value is the opening
+    // promise joiners await; presence in the map is the lock.
+    private _openFileClaims = new Map<string, Promise<void>>();
 
     // refs: Filesystem.svelte elements. deferred=true mounts the skeleton early (buildShell) but
     // postpones watcher/1s tick/followTab/initial listing until start().
@@ -293,7 +299,14 @@ export class FilesystemState {
         this._runNextTick = false;
         this._reading = false;
         this._pendingReadDir = null;
-        this._diskUsageToken = 0;
+        // Tokens only ever increase, including across re-attach:
+        // resetting to 0 let a pre-reattach render/read/disk-usage
+        // completion collide with the first post-reattach token
+        // and paint over the new listing. Bumping invalidates
+        // everything still in flight from before the re-attach.
+        this._diskUsageToken++;
+        this._renderToken++;
+        this._readToken++;
         this._isDiskView = false;
         this._syncSpaceBarA11y();
         // The list render() last displayed (this.cwd, or the
@@ -304,8 +317,6 @@ export class FilesystemState {
         // of the last render, diffed via planRowDiff.
         this._rowEls = new Map();
         this._rowSigs = new Map();
-        this._renderToken = 0;
-        this._readToken = 0;
         this._pendingReveal = false;
         this._rovingIndex = 0;
         this._detachedRetryTimer = null;
@@ -841,7 +852,7 @@ export class FilesystemState {
                         e.type = "system";
                         e.hidden = true;
                     } else {
-                        e.lastAccessed = entry.mtimeMs;
+                        e.mtimeMs = entry.mtimeMs;
 
                         if (kind & FS_ENTRY_KIND.directory) {
                             e.category = "dir";
@@ -1058,12 +1069,12 @@ export class FilesystemState {
 
     private _adoptIdenticalListing(blockList: FsEntry[], isDiskView?: boolean): boolean {
         // Identical listing: field-compare against the last fully
-        // placed list and return before icon matching/fetching,
-        // title writes and rows/diff (the whole 20000-row cost) —
-        // unless a superseded render left the DOM incomplete or
+        // placed list and return before icon matching/fetching
+        // and rows/diff (the whole 20000-row cost) — unless a
+        // superseded render left the DOM incomplete or
         // mid-reveal (_pendingReveal), which must finish below.
-        // Chrome already matches: same view kind, and identical
-        // entry paths mean the same dirpath title. Media entries
+        // Title/placeholder chrome still syncs on adopt (empty
+        // dirs list identically across different dirpaths). Media entries
         // compare equal across file<->image/video/audio: render
         // stamps the media type onto cwd, a fresh listing carries
         // "file" again for the same row.
@@ -1088,7 +1099,7 @@ export class FilesystemState {
                     prev.category === next.category &&
                     prev.hidden === next.hidden &&
                     prev.size === next.size &&
-                    prev.lastAccessed === next.lastAccessed
+                    prev.mtimeMs === next.mtimeMs
                 );
             })
         ) {
@@ -1103,6 +1114,19 @@ export class FilesystemState {
                 }
             });
             this._renderedList = blockList;
+            // Identical entries do not imply the same directory:
+            // two empty dirs both list [showDisks, up] with no
+            // paths, so the title kept the previous dirpath.
+            // Sync the chrome the full render would have painted.
+            const titleDir = document.getElementById("fs_disp_title_dir");
+            if (titleDir) titleDir.innerText = isDiskView ? "Showing available block devices" : this.dirpath;
+            const title = document.querySelector("section#filesystem > h3.title > p:first-of-type");
+            if (title) {
+                (title as HTMLElement).innerText = this._noTracking
+                    ? "FILESYSTEM - TRACKING FAILED, RUNNING DETACHED FROM TTY"
+                    : "FILESYSTEM";
+            }
+            this._syncEmptyPlaceholder(blockList);
             return true;
         }
         return false;
@@ -1296,14 +1320,14 @@ export class FilesystemState {
                 // Identity across renders: action + path (name for path-less showDisks/up). Signature is the
                 // raw field tuple, not built HTML (which embeds the whole icon SVG).
                 key: dupCount === 0 ? baseKey : `${baseKey}#${dupCount}`,
-                html: `${className}\0${action}\0${e.name}\0${type}\0${e.size ?? ""}\0${e.lastAccessed ?? ""}\0${iconNames[blockIndex] || ""}\0${this.iconColor}`,
+                html: `${className}\0${action}\0${e.name}\0${type}\0${e.size ?? ""}\0${e.mtimeMs ?? ""}\0${iconNames[blockIndex] || ""}\0${this.iconColor}`,
                 className,
                 action,
                 icon,
                 name: e.name,
                 type,
                 size: e.size,
-                lastAccessed: e.lastAccessed,
+                mtimeMs: e.mtimeMs,
                 blockIndex,
             };
             if (++budget.sinceCheck >= 128) {
@@ -1545,15 +1569,39 @@ export class FilesystemState {
         const source = typeof target === "number" ? (this._renderedList[target] ?? this.cwd[target]) : target;
         if (!source?.path) return;
         const block: FsEntry = { ...source };
-        const name = block.name;
-
-        await this._ensureIcons();
-
         // Backslash is a valid POSIX filename character;
-        // only Windows paths need separator normalization.
+        // only Windows paths need separator normalization. The
+        // normalized path is also the claim key, so the same
+        // file spelled with either separator claims once.
         if (window.edexAppInfo.platform === "win32") {
             block.path = (block.path as string).replace(/\\/g, "/");
         }
+        const claimKey = block.path as string;
+        const existing = this._openFileClaims.get(claimKey);
+        if (existing) return existing;
+        const releaseClaim = (): void => {
+            if (this._openFileClaims.get(claimKey) === pending) this._openFileClaims.delete(claimKey);
+        };
+        const pending = (async (): Promise<void> => {
+            try {
+                // True: a modal took the claim and releases it on
+                // close. False: nothing opened, release here.
+                if (!(await this._openFileOnce(block, releaseClaim))) releaseClaim();
+            } catch (err) {
+                releaseClaim();
+                throw err;
+            }
+        })();
+        this._openFileClaims.set(claimKey, pending);
+        return pending;
+    }
+
+    // Returns true when a modal now holds the path claim
+    // (released by its onclose), false when nothing opened.
+    private async _openFileOnce(block: FsEntry, releaseClaim: () => void): Promise<boolean> {
+        const name = block.name;
+
+        await this._ensureIcons();
 
         const filetype = await window.edex.fs.lookupMime(
             (name as string).split(".")[(name as string).split(".").length - 1] as string
@@ -1587,9 +1635,10 @@ export class FilesystemState {
                 // this the component/worker leaked per PDF. close() reads onclose off the handle, so this
                 // post-construction assignment takes effect.
                 newModal.onclose = () => {
+                    releaseClaim();
                     void unmount(reader);
                 };
-                break;
+                return true;
             }
             default:
                 if (filetype && (await window.edex.fs.getMimeCharset(filetype)) === "UTF-8") {
@@ -1601,13 +1650,16 @@ export class FilesystemState {
                         // No editor on load failure: opening one
                         // with value=undefined let Save overwrite
                         // the file with that literal text.
-                        new Modal({
-                            type: "info",
-                            title: "Failed to load file: " + (block.path as string),
-                            message: String(err && (err as Error).message ? (err as Error).message : err),
-                        });
+                        new Modal(
+                            {
+                                type: "info",
+                                title: "Failed to load file: " + (block.path as string),
+                                message: String(err && (err as Error).message ? (err as Error).message : err),
+                            },
+                            releaseClaim
+                        );
                         console.log(err);
-                        break;
+                        return true;
                     }
                     window.keyboard.detach();
                     // Per-modal refs handed to writeFile: fixed ids made a second editor save the first editor's
@@ -1641,6 +1693,7 @@ export class FilesystemState {
                             ],
                         },
                         () => {
+                            releaseClaim();
                             window.keyboard.attach();
                             currentTerm()?.term.focus();
                         }
@@ -1658,14 +1711,17 @@ export class FilesystemState {
                         });
                     }
                     status?.setAttribute("aria-live", "polite");
-                    break;
+                    return true;
                 }
-                new Modal({
-                    type: "info",
-                    title: name,
-                    message: `Cannot open ${name}: unsupported file type${filetype ? ` (${filetype})` : ""}.`,
-                });
-                break;
+                new Modal(
+                    {
+                        type: "info",
+                        title: name,
+                        message: `Cannot open ${name}: unsupported file type${filetype ? ` (${filetype})` : ""}.`,
+                    },
+                    releaseClaim
+                );
+                return true;
         }
     }
 

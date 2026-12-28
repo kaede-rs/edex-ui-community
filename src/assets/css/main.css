@@ -44,7 +44,7 @@ section > h3.title:first-child {
     position: fixed;
     margin: 0vh;
     padding: 0vh 0.925vh;
-    font-size: 1.02vh;
+    font-size: max(1.02vh, 9px);
     border-bottom: 0.092vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.3);
 }
 section > h3.title:first-child > p {

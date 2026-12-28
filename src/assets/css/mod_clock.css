@@ -47,5 +47,5 @@ div#mod_clock em {
 }
 
 div#mod_clock.mod_clock_twelve h1 span:last-child {
-    font-size: 1.5vh;
+    font-size: max(1.5vh, 9px);
 }

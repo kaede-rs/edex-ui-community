@@ -75,6 +75,7 @@
         if (bootScreen === null) {
             bootScreen = document.createElement("section");
             bootScreen.setAttribute("id", "boot_screen");
+            bootScreen.setAttribute("aria-hidden", "true");
             bootScreen.setAttribute("style", "z-index: 9999999");
             document.body.appendChild(bootScreen);
         }
@@ -135,4 +136,4 @@
     }
 </script>
 
-<section id="boot_screen"></section>
+<section id="boot_screen" aria-hidden="true"></section>
