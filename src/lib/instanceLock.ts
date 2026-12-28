@@ -31,10 +31,14 @@ export interface AcquireInstanceLockOptions {
     // Test seam; production default 2000.
     heartbeatWaitMs?: number;
     // Test seam for the stale-clear race: swap a live lock between stale read and rename, make the
-    // restore link fail, without timing a real race. Production gets node:fs.
+    // restore link fail, without timing a real race. openSync
+    // exposes the heartbeat's open flags, whose Windows failure
+    // mode (below) no POSIX test can reproduce. Production gets
+    // node:fs.
     fileOps?: {
         renameSync?: (from: string, to: string) => void;
         linkSync?: (from: string, to: string) => void;
+        openSync?: (file: string, flags: number) => number;
     };
 }
 
@@ -222,6 +226,7 @@ export async function acquireInstanceLock(
     const waitDeadline = Date.now() + (options.waitMs ?? 0);
     const renameSync = options.fileOps?.renameSync ?? fs.renameSync;
     const linkSync = options.fileOps?.linkSync ?? fs.linkSync;
+    const openSync = options.fileOps?.openSync ?? fs.openSync;
     const requestFocus = (): void => {
         try {
             writeFileAtomicSync(focusFile, String(Date.now()));
@@ -287,9 +292,14 @@ export async function acquireInstanceLock(
                 // the old (unlinked) file, never the successor's.
                 // Rename-aside would open an empty-slot window a
                 // second starter could claim, so no rename here.
+                // O_RDWR, not O_RDONLY: on Windows futimes is
+                // SetFileTime, which requires FILE_WRITE_ATTRIBUTES
+                // on the handle (carried by GENERIC_WRITE); a
+                // read-only handle fails silently in the catch
+                // below and the heartbeat never refreshes.
                 let fd: number;
                 try {
-                    fd = fs.openSync(lockFile, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0));
+                    fd = openSync(lockFile, fs.constants.O_RDWR | (fs.constants.O_NONBLOCK ?? 0));
                 } catch {
                     return; // Lock gone; release() handles cleanup.
                 }

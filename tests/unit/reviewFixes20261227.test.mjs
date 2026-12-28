@@ -134,9 +134,10 @@ test("instanceLock: heartbeat does not touch a successor's lock", async () => {
 test("parseTerminalAck: exact frame within sent amount only", () => {
     assert.equal(parseTerminalAck("\0edex-ack:65536", 1024 * 1024), 65536);
     assert.equal(parseTerminalAck("\0edex-ack:1024", 1024), 1024);
-    // Oversized ack-shaped paste is input, not an ack.
-    assert.equal(parseTerminalAck("\0edex-ack:999999999", 1024), null);
-    assert.equal(parseTerminalAck("\0edex-ack:5", 0), null);
+    // Oversized ack-shaped frame: consumed with no credit (0),
+    // never typed into the shell as input.
+    assert.equal(parseTerminalAck("\0edex-ack:999999999", 1024), 0);
+    assert.equal(parseTerminalAck("\0edex-ack:5", 0), 0);
     // Trailing junk / leading zeros / zero are not renderer acks.
     assert.equal(parseTerminalAck("\0edex-ack:5\nrm -rf x", 1024), null);
     assert.equal(parseTerminalAck("\0edex-ack:007", 1024), null);
