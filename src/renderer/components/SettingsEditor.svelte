@@ -11,7 +11,25 @@
     // looking them up by fixed id read the first open editor's
     // text when two editors were open, saving it into the wrong
     // file.
-    export const writeFile = async (
+    // Single-flight per editor: Save連打 raced two writes of the
+    // same file and the older snapshot could land last. A press
+    // during a save joins it; text typed meanwhile reports
+    // "Unsaved changes." and the next press saves it.
+    const writeFileInFlight = new WeakMap<HTMLTextAreaElement, Promise<void>>();
+    export const writeFile = (
+        path: string,
+        editor: HTMLTextAreaElement,
+        status: HTMLElement
+    ): Promise<void> => {
+        const inFlight = writeFileInFlight.get(editor);
+        if (inFlight) return inFlight;
+        const pending = writeFileOnce(path, editor, status).finally(() => {
+            if (writeFileInFlight.get(editor) === pending) writeFileInFlight.delete(editor);
+        });
+        writeFileInFlight.set(editor, pending);
+        return pending;
+    };
+    const writeFileOnce = async (
         path: string,
         editor: HTMLTextAreaElement,
         status: HTMLElement
@@ -81,9 +99,40 @@
             .join(" ");
     };
 
-    export const writeSettingsFile = async (): Promise<void> => {
+    // Single-flight + generation: Save連打 raced two saves (the
+    // stale draft could finish last and overwrite w.settings),
+    // and closing the modal mid-save removed the status element,
+    // so the completion handler threw on null — inside the catch
+    // too. A press during a save joins it; completion only
+    // touches the status element captured at save start, and
+    // only while that exact editor is still the open one.
+    let settingsSaveInFlight: Promise<void> | null = null;
+    let settingsSaveEditor: Element | null = null;
+    let settingsSaveGeneration = 0;
+    export const writeSettingsFile = (): Promise<void> => {
+        if (settingsSaveInFlight) {
+            // Same editor: join. A reopened editor (new element)
+            // has unsaved edits of its own: queue its save behind
+            // the in-flight one instead of silently dropping it.
+            if (document.getElementById("settingsEditor-shell") === settingsSaveEditor) return settingsSaveInFlight;
+            return settingsSaveInFlight.then(() => writeSettingsFile());
+        }
+        settingsSaveEditor = document.getElementById("settingsEditor-shell");
+        const generation = ++settingsSaveGeneration;
+        const pending = writeSettingsFileOnce(generation).finally(() => {
+            if (settingsSaveInFlight === pending) settingsSaveInFlight = null;
+        });
+        settingsSaveInFlight = pending;
+        return pending;
+    };
+    const writeSettingsFileOnce = async (generation: number): Promise<void> => {
         const w = window as EditorWindow;
-        const fieldValue = (id: string): string => (document.getElementById(id) as HTMLInputElement).value;
+        // No editor open (modal already closed): nothing to save,
+        // never throw on the missing fields.
+        if (!document.getElementById("settingsEditor-shell")) return;
+        const statusEl = document.getElementById("settingsEditorStatus");
+        const fieldValue = (id: string): string =>
+            (document.getElementById(id) as HTMLInputElement | null)?.value ?? "";
         // Draft from the fields only, no spread of current settings:
         // main's strict schema rejects unknown keys (load already
         // drops them), and nointroOverride/nocursorOverride are
@@ -157,11 +206,13 @@
                 nointroOverride: w.settings.nointroOverride,
                 nocursorOverride: w.settings.nocursorOverride,
             };
-            (document.getElementById("settingsEditorStatus") as HTMLElement).innerText =
-                "New values written to settings.json file at " + new Date().toTimeString();
+            if (generation === settingsSaveGeneration && statusEl?.isConnected) {
+                statusEl.innerText = "New values written to settings.json file at " + new Date().toTimeString();
+            }
         } catch (err) {
-            (document.getElementById("settingsEditorStatus") as HTMLElement).innerText =
-                `Save failed: ${err instanceof Error ? err.message : String(err)}`;
+            if (generation === settingsSaveGeneration && statusEl?.isConnected) {
+                statusEl.innerText = `Save failed: ${err instanceof Error ? err.message : String(err)}`;
+            }
         }
     };
 </script>

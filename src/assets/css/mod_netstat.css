@@ -44,6 +44,9 @@ div#mod_netstat_inner > h1:first-child > i {
     bottom: 1.6vh;
     right: 0.3vw;
     width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 div#mod_netstat_innercontainer {

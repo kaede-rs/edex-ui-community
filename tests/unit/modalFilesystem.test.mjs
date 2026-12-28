@@ -573,6 +573,9 @@ test("globe: encom load failure retries; offline during lookup/list revives no p
     const previousSi = w.si;
     w.theme = { ...previousTheme, colors: { light_black: "#000" }, globe: {}, cssvars: { font_main: "monospace" } };
     w.audioManager.scan = { play() {} };
+    // Pin lookups are GeoIP opt-in only; this test exercises them.
+    const previousGeoIpLookup = w.settings.geoIpLookup;
+    w.settings.geoIpLookup = true;
     delete w.ENCOM;
     globalThis.fetch = async () => ({ json: async () => ({ tiles: [] }) });
     let pinCount = 0;
@@ -692,6 +695,7 @@ test("globe: encom load failure retries; offline during lookup/list revives no p
         target.remove();
         w.mods = previousMods;
         w.theme = previousTheme;
+        w.settings.geoIpLookup = previousGeoIpLookup;
         w.si = previousSi;
         globalThis.fetch = previousFetch;
         if (previousEncom === undefined) delete w.ENCOM;

@@ -56,6 +56,29 @@
     // geo lookup resolving afterwards cannot revive a stale pin.
     let pinEpoch = 0;
     const pendingConns = new Map<string, number>();
+    // IPs with no geo record (private/reserved/unlisted) get no
+    // pin, so the 5s connection poll re-looked them up forever.
+    // Cache the null for 5 minutes (bounded, oldest evicted);
+    // a record appearing later still lands after expiry.
+    const nullGeoUntil = new Map<string, number>();
+    const NULL_GEO_TTL_MS = 300000;
+    function geoEnabled(): boolean {
+        return w.settings?.geoIpLookup === true;
+    }
+    function nullGeoCached(ip: string): boolean {
+        const until = nullGeoUntil.get(ip);
+        if (until === undefined) return false;
+        if (until > Date.now()) return true;
+        nullGeoUntil.delete(ip);
+        return false;
+    }
+    function cacheNullGeo(ip: string): void {
+        nullGeoUntil.delete(ip);
+        nullGeoUntil.set(ip, Date.now() + NULL_GEO_TTL_MS);
+        while (nullGeoUntil.size > 512) {
+            nullGeoUntil.delete(nullGeoUntil.keys().next().value as string);
+        }
+    }
 
     // Via loadScriptOnce: a failed/hung load is evicted, so the
     // build retry below re-fetches instead of re-awaiting a
@@ -67,6 +90,13 @@
         if (!ENCOM) throw new Error("encom-globe.js loaded without publishing ENCOM");
     }
 
+    // Adaptive frame rate: tick-cost EMA degrades 30 -> 15 ->
+    // 10fps on hardware where a tick eats the frame budget, and
+    // recovers when ticks get cheap again (hysteresis bands so
+    // it does not flap). Rotation is time-based in encom-globe
+    // (renderTime), so spin speed is unchanged at any rate.
+    let tickEmaMs = 0;
+    let frameIntervalMs = 33;
     function animate(): void {
         tickTimer = undefined;
         // Hidden/off-screen: stop outright, no timer. The
@@ -78,10 +108,16 @@
         // scheduled against lastTickAt, so tick cost does not
         // slow the spin); reduced motion drops to 1fps (pins
         // still land, the globe barely rotates).
-        const intervalMs = reducedMotion?.matches ? 1000 : 33;
         const now = performance.now();
         lastTickAt = now;
         globe?.tick();
+        const tickMs = performance.now() - now;
+        tickEmaMs = tickEmaMs === 0 ? tickMs : tickEmaMs * 0.9 + tickMs * 0.1;
+        if (tickEmaMs > 50) frameIntervalMs = 100;
+        else if (tickEmaMs > 26) frameIntervalMs = Math.max(frameIntervalMs, 66);
+        else if (tickEmaMs < 12) frameIntervalMs = 33;
+        else if (tickEmaMs < 20 && frameIntervalMs > 66) frameIntervalMs = 66;
+        const intervalMs = reducedMotion?.matches ? 1000 : frameIntervalMs;
         tickTimer = setTimeout(animate, Math.max(0, lastTickAt + intervalMs - performance.now()));
     }
     function startAnimate(): void {
@@ -97,6 +133,7 @@
     }
 
     async function addConn(ip: string, count = 1): Promise<void> {
+        if (!geoEnabled() || nullGeoCached(ip)) return;
         const epoch = pinEpoch;
         const forGlobe = globe;
         pendingConns.set(ip, (pendingConns.get(ip) ?? 0) + count);
@@ -112,7 +149,11 @@
         // Offline/destroy/pin-clear may have landed during the
         // lookup; do not revive a pin they already removed.
         if (destroyed || offlineShown || w.mods.netstat.offline || epoch !== pinEpoch || globe !== forGlobe) return;
-        if (geo && geo.latitude != null && geo.longitude != null && globe) {
+        if (!geo || geo.latitude == null || geo.longitude == null) {
+            cacheNullGeo(ip);
+            return;
+        }
+        if (globe) {
             // One lookup per IP per update, however many
             // connections share it; pin count is unchanged.
             for (let i = 0; i < count; i++) {
@@ -129,6 +170,7 @@
     }
 
     export async function addTemporaryConnectedMarker(ip: string): Promise<void> {
+        if (!geoEnabled() || nullGeoCached(ip)) return;
         const epoch = pinEpoch;
         let geo: { latitude?: number | string; longitude?: number | string } = {};
         try {
@@ -137,7 +179,11 @@
             return;
         }
         if (destroyed || offlineShown || w.mods.netstat.offline || epoch !== pinEpoch) return;
-        if (geo.latitude != null && geo.longitude != null && globe) {
+        if (geo.latitude == null || geo.longitude == null) {
+            cacheNullGeo(ip);
+            return;
+        }
+        if (globe) {
             const lat = Number(geo.latitude);
             const lon = Number(geo.longitude);
             conns.push({ ip, pin: globe.addPin(lat, lon, "", 1.2) });
@@ -171,6 +217,22 @@
                 conns = [];
                 lastgeo = { latitude: 0, longitude: 0 };
             }
+        } else if (!geoEnabled()) {
+            // GeoIP off: no location pin/header either; clear
+            // what an earlier opt-in left behind.
+            offlineShown = false;
+            offlineEl?.setAttribute("aria-hidden", "true");
+            if (rootEl.getAttribute("class") !== "") rootEl.setAttribute("class", "");
+            if (locPin || locMarker || conns.length) {
+                pinEpoch++;
+                removePins();
+                removeMarkers();
+                conns = [];
+                locPin = undefined;
+                locMarker = undefined;
+                lastgeo = {};
+            }
+            headerInfo.innerText = "UNKNOWN";
         } else {
             offlineShown = false;
             offlineEl?.setAttribute("aria-hidden", "true");
@@ -212,6 +274,16 @@
     }
 
     export function updateConns(): boolean | undefined {
+        if (!geoEnabled()) {
+            // Opted out (or never in): no connection list, no
+            // pin lookups, and pins from an earlier opt-in go.
+            if (conns.length) {
+                pinEpoch++;
+                for (const conn of conns) conn.pin.remove();
+                conns = [];
+            }
+            return false;
+        }
         if (!globe || w.mods.netstat.offline) return false;
         w.si
             .networkConnections()

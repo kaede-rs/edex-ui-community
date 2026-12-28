@@ -81,7 +81,23 @@
         rows = next;
     }
 
-    async function submit(): Promise<void> {
+    // Single-flight + generation: Enter and the Select button
+    // both submit, and a cancel (modal close) during the async
+    // resolve must not type into the terminal afterwards. The
+    // generation is bumped by onclose; submit only writes while
+    // its generation is still current.
+    let submitInFlight: Promise<void> | null = null;
+    let submitGeneration = 0;
+    function submit(): Promise<void> {
+        if (submitInFlight) return submitInFlight;
+        const generation = submitGeneration;
+        const pending = submitOnce(generation).finally(() => {
+            if (submitInFlight === pending) submitInFlight = null;
+        });
+        submitInFlight = pending;
+        return pending;
+    }
+    async function submitOnce(generation: number): Promise<void> {
         // Selected row from state, not DOM text: the placeholder
         // "No results" row has no id and cannot be picked, while
         // a file with that exact name can.
@@ -92,6 +108,7 @@
         }
         try {
             const filePath = await w.edex.fs.resolvePath(w.fsDisp.dirpath, file);
+            if (generation !== submitGeneration) return; // cancelled while resolving
             w.term[w.currentTerm]?.write(
                 quoteShellArg(filePath, w.edexAppInfo.platform, w.edexAppInfo.resolvedShell ?? w.settings.shell)
             );
@@ -100,7 +117,7 @@
             // type it, but never leave the modal wedged open.
             console.warn(err);
         }
-        disp.close();
+        if (generation === submitGeneration) disp.close();
     }
 
     function selectRow(id: string): void {
@@ -182,9 +199,10 @@
             buttons: [{ label: "Select", action: () => w.activeFuzzyFinder.submit() }],
         }}
         onclose={() => {
+            submitGeneration++;
             delete (w as Partial<typeof w>).activeFuzzyFinder;
             w.keyboard.attach();
-            w.term[w.currentTerm]!.term.focus();
+            w.term[w.currentTerm]?.term.focus();
         }}
         handle={disp}
     ><input type="search" id="fuzzyFinder" role="combobox" aria-expanded="true" aria-controls="fuzzyFinder-results" aria-activedescendant={activeDescendant} aria-autocomplete="list" aria-label="Search file in cwd" placeholder="Search file in cwd..." use:setupInput oninput={onInput} onchange={onChange} onkeydown={onKeydown} /><ul id="fuzzyFinder-results" role="listbox" aria-label="Matching files" use:setupResults>{#each rows as row}{#if row.id}<li id={row.id} role="option" aria-selected={row.selected} title={row.label} class={row.selected ? "fuzzyFinderMatchSelected" : undefined}>{row.label}</li>{:else}<li role="presentation" aria-hidden={row.label === "" ? "true" : undefined}>{row.label}</li>{/if}{/each}</ul><span class="fuzzyFinderStatus" role="status" aria-live="polite">{statusText}</span></Modal>{/if}

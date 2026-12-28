@@ -29,6 +29,7 @@ div#mod_sysinfo::after {
 }
 
 div#mod_sysinfo div {
+    min-width: 0;
     height: 100%;
     box-sizing: border-box;
     padding: 0.925vh 0.25vh;
@@ -47,6 +48,9 @@ div#mod_sysinfo h1 {
 div#mod_sysinfo h2 {
     margin: 0vh;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    max-width: 100%;
 }
 
 /* Readout values stay copyable. */

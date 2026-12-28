@@ -76,7 +76,7 @@
         }
     }
 
-    function handleFullscreenControls(): void {
+    function handleFullscreenControls(focusLeaving = false): void {
         // Every move extends the window; arming only on the
         // hidden->visible edge hid controls mid-activity.
         if (!fsControlsVisible) {
@@ -84,10 +84,24 @@
             fullscreenVisible();
         }
         if (fullscreenTimeout) clearTimeout(fullscreenTimeout);
+        fullscreenTimeout = null;
+        // Keyboard focus inside the controls: auto-hide would
+        // hide the focused control. Stay visible until focus
+        // leaves (focusout re-arms via onControlsFocusOut).
+        if (!focusLeaving && mediaControls?.contains(document.activeElement)) return;
         fullscreenTimeout = setTimeout(() => {
+            fullscreenTimeout = null;
+            if (mediaControls?.contains(document.activeElement)) return;
             fsControlsVisible = false;
             fullscreenHidden();
         }, 2000);
+    }
+    function onControlsFocusOut(e: FocusEvent): void {
+        if (!document.fullscreenElement) return;
+        const next = e.relatedTarget as Node | null;
+        if (next && mediaControls?.contains(next)) return;
+        // activeElement is still the leaving control here.
+        handleFullscreenControls(true);
     }
 
     function fullscreenHidden(): void {
@@ -195,12 +209,14 @@
             mediaContainer.addEventListener("mousemove", handleFullscreenControlsBound);
             mediaContainer.addEventListener("focusin", handleFullscreenControlsBound);
             mediaContainer.addEventListener("keydown", handleFullscreenControlsBound);
+            mediaContainer.addEventListener("focusout", onControlsFocusOut);
         } else {
             if (handleFullscreenControlsBound) {
                 mediaContainer.removeEventListener("mousemove", handleFullscreenControlsBound);
                 mediaContainer.removeEventListener("focusin", handleFullscreenControlsBound);
                 mediaContainer.removeEventListener("keydown", handleFullscreenControlsBound);
             }
+            mediaContainer.removeEventListener("focusout", onControlsFocusOut);
             if (fullscreenTimeout) clearTimeout(fullscreenTimeout);
             fullscreenTimeout = null;
             fsControlsVisible = true;
@@ -215,6 +231,15 @@
     };
     const onDocMouseMove = (e: MouseEvent): void => {
         if (volumeDrag) updateVolume(e.clientX);
+    };
+    // Mouseup outside the window never reaches the document:
+    // without these the drag stayed armed and the next pointer
+    // move (button up) kept scrubbing the volume.
+    const endVolumeDrag = (): void => {
+        volumeDrag = false;
+    };
+    const onDocMouseOut = (e: MouseEvent): void => {
+        if (!e.relatedTarget) endVolumeDrag();
     };
 
     onMount(() => {
@@ -256,6 +281,9 @@
         document.addEventListener("fullscreenchange", onFullscreenChange);
         document.addEventListener("mouseup", onDocMouseUp);
         document.addEventListener("mousemove", onDocMouseMove);
+        document.addEventListener("mouseleave", endVolumeDrag);
+        document.addEventListener("mouseout", onDocMouseOut);
+        window.addEventListener("blur", endVolumeDrag);
     });
 
     onDestroy(() => {
@@ -263,6 +291,10 @@
         document.removeEventListener("fullscreenchange", onFullscreenChange);
         document.removeEventListener("mouseup", onDocMouseUp);
         document.removeEventListener("mousemove", onDocMouseMove);
+        document.removeEventListener("mouseleave", endVolumeDrag);
+        document.removeEventListener("mouseout", onDocMouseOut);
+        window.removeEventListener("blur", endVolumeDrag);
+        mediaContainer?.removeEventListener("focusout", onControlsFocusOut);
         if (handleFullscreenControlsBound) {
             mediaContainer?.removeEventListener("mousemove", handleFullscreenControlsBound);
             mediaContainer?.removeEventListener("focusin", handleFullscreenControlsBound);

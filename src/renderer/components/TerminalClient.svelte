@@ -265,6 +265,29 @@
             }),
         ]).finally(() => clearTimeout(timer));
     }
+    // Reconnect budget for post-open drops, same 40 as the
+    // connect attempts below: a server that accepts then drops
+    // immediately must not loop forever. A connection that lived
+    // 10s was stable, so its drop starts a fresh budget.
+    let openedAt = 0;
+    let reconnectAttempts = 0;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    function scheduleReconnect(): boolean {
+        if (Date.now() - openedAt >= 10000) reconnectAttempts = 0;
+        if (reconnectAttempts >= 40) return false;
+        reconnectAttempts++;
+        // Acks belong to the dead socket; queued input survives
+        // and flushes on the next open.
+        flushAck();
+        socket = null;
+        handle.socket = null;
+        console.warn(`Terminal socket dropped; reconnecting (attempt ${reconnectAttempts})`);
+        reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            if (!destroyed) startConnect();
+        }, 250);
+        return true;
+    }
     async function connectOnce(): Promise<void> {
         const connection = await withConnectTimeout(w.edex.terminal.getConnection(port), "terminal connection");
         if (destroyed) throw new Error("terminal destroyed");
@@ -292,6 +315,7 @@
             newSocket.onopen = () => {
                 clearTimeout(openTimer);
                 opened = true;
+                openedAt = Date.now();
                 wireTerminalIo();
                 for (const queued of socketQueue) newSocket.send(queued);
                 socketQueue = [];
@@ -305,6 +329,14 @@
             newSocket.onclose = (e) => {
                 clearTimeout(openTimer);
                 if (opened) {
+                    // Main terminal: a socket drop is not a shell
+                    // exit (main quits the app on shell exit and
+                    // waits for the frontend on disconnect), so
+                    // re-enter the connect loop instead of tearing
+                    // the tab down. Extra tabs have no server left
+                    // to reconnect to (bridge tears it down on
+                    // disconnect), so their drop stays terminal.
+                    if (opts.retryConnect && !destroyed && scheduleReconnect()) return;
                     notifyClose(e);
                 } else {
                     reject(new Error(`could not connect on port ${connection.port}`));
@@ -435,11 +467,15 @@
             }
         }
     }
-    connectSocket().catch((e) => {
-        console.warn("Terminal socket connect failed", e);
-        term.writeln(`\x1b[1m[terminal disconnected: ${e.message}]\x1b[0m`);
-        notifyClose(e);
-    });
+    function startConnect(): void {
+        connectSocket().catch((e) => {
+            if (destroyed) return;
+            console.warn("Terminal socket connect failed", e);
+            term.writeln(`\x1b[1m[terminal disconnected: ${e.message}]\x1b[0m`);
+            notifyClose(e);
+        });
+    }
+    startConnect();
 
     // Named handlers so destroy() can remove them: anonymous
     // listeners on the reused tab container accumulated per
@@ -530,6 +566,8 @@
     function destroy(): void {
         if (destroyed) return;
         destroyed = true;
+        if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+        reconnectTimer = null;
         if (unsubscribeMessages) unsubscribeMessages();
         unsubscribeMessages = null;
         parent.removeEventListener("wheel", onWheel);
@@ -604,9 +642,9 @@
             } else {
                 // Bounded queue: input typed while disconnected
                 // must not accumulate without limit.
-                // Oldest entries drop first; there is no
-                // auto-reconnect — a closed tab is recreated by
-                // the tab UI, which re-reads the connection.
+                // Oldest entries drop first; the main terminal
+                // flushes the queue on reconnect, a closed extra
+                // tab is recreated by the tab UI instead.
                 socketQueue.push(chunk);
                 socketQueueBytes += chunk.length;
                 while (socketQueue.length > 100 || socketQueueBytes > 1024 * 1024) {

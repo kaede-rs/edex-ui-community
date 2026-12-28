@@ -35,6 +35,13 @@ div.modal_popup {
     --aug-inlay-bg: var(--color_light_black);
 }
 
+/* The root takes programmatic focus (tabindex=-1); keyboard
+   users must be able to see where focus landed. */
+div.modal_popup:focus-visible {
+    outline: 0.2vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
+    outline-offset: -0.2vh;
+}
+
 div.modal_popup.error {
     --aug-bl-height: 3vh;
     --aug-bl-width: 30%;
@@ -60,7 +67,8 @@ div.modal_popup.focus {
 div.modal_popup.blink {
     border: none;
     animation-name: blink;
-    animation-duration: 0.1s;
+    /* >=0.34s period: under 3 flashes/s. */
+    animation-duration: 0.34s;
     animation-iteration-count: infinite;
     animation-timing-function: linear;
 }

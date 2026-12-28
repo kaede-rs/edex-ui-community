@@ -59,7 +59,8 @@ div#fs_disp_container > *.animationWait {
 div#fs_disp_container > *:active {
     animation-name: blink;
     animation-iteration-count: infinite;
-    animation-duration: 0.1s;
+    /* >=0.34s period: under 3 flashes/s while held. */
+    animation-duration: 0.34s;
 }
 
 /* Shared with modal.css (this sheet loads later, so this
@@ -155,6 +156,8 @@ section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h4 {
     padding-top: 0.2vh;
     text-align: right;
     overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h4:nth-of-type(1) {
@@ -314,6 +317,7 @@ div#fs_space_bar > progress::-webkit-progress-value {
 }
 
 div#fs_space_bar:focus-visible,
+div.doc_reader:focus-visible,
 div#fs_disp_container > *:focus-visible {
     outline: 0.2vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
     outline-offset: -0.2vh;

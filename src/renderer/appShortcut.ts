@@ -106,7 +106,14 @@ export function createUseAppShortcut(deps: { openFuzzyFinder: () => Promise<void
         // Shortcuts register before the intro finishes: drop actions whose pieces do not exist yet, never throw.
         const termReady = Boolean(w.term?.[w.currentTerm]);
         const fsReady = Boolean(w.fsDisp);
-        const tabReady = termReady && fsReady && Boolean(w.audioManager);
+        // Tab movement must survive the current tab dying: initUI
+        // deletes the slot, then asks for PREVIOUS_TAB — gating on
+        // the current slot made that recovery a no-op and stranded
+        // the user on a dead tab. Any surviving tab (or a spawnable
+        // slot next to one) is enough; no terminal at all (intro)
+        // still drops the shortcut.
+        const anyTerm = Boolean(w.term && Object.values(w.term).some(Boolean));
+        const tabReady = anyTerm && fsReady && Boolean(w.audioManager);
         const ready: Record<string, boolean> = {
             COPY: termReady,
             PASTE: termReady,

@@ -36,9 +36,43 @@ const PANEL_CSS = [
     "assets/css/mod_processlist.css",
 ] as const;
 let panelClassesPromise: Promise<boolean[]> | null = null;
+// Cascade contract: index.html links extra_ratios.css last and
+// _loadTheme appends the theme <style> (injectCSS) after it, but
+// loadCssOnce appends panel sheets at the end of <head> — after
+// both. Equal-specificity panel rules then overrode extra_ratios
+// and theme injectCSS (notype themes lost keyboard{display:none}
+// and the full-width filesystem). Move the panel links back
+// before extra_ratios, in PANEL_CSS order, and keep the theme
+// style last. Runs synchronously after the links are created,
+// before any sheet can apply.
+function orderPanelCss(): void {
+    const head = document.head;
+    if (!head) return;
+    const links = new Map<string, HTMLLinkElement>();
+    for (const link of head.querySelectorAll<HTMLLinkElement>("link[rel='stylesheet']")) {
+        const href = link.getAttribute("href") ?? "";
+        if ((PANEL_CSS as readonly string[]).includes(href)) links.set(href, link);
+    }
+    if (links.size === 0) return;
+    const extra = [...head.querySelectorAll<HTMLLinkElement>("link[rel='stylesheet']")].find((link) =>
+        (link.getAttribute("href") ?? "").endsWith("extra_ratios.css")
+    );
+    const theming = head.querySelector("style.theming");
+    const anchor = extra ?? theming;
+    if (anchor) {
+        for (const href of PANEL_CSS) {
+            const link = links.get(href);
+            if (link) head.insertBefore(link, anchor);
+        }
+    }
+    // Theme injectCSS is the final word, even if a retried panel
+    // sheet was appended after it.
+    if (theming && head.lastElementChild !== theming) head.appendChild(theming);
+}
 export function loadPanelClasses(): Promise<boolean[]> {
     if (!panelClassesPromise) {
         panelClassesPromise = Promise.all(PANEL_CSS.map((href) => loadCssOnce(href)));
+        orderPanelCss();
         // boot() starts this long before initUI awaits it; keep an
         // early failure from surfacing as an unhandled rejection.
         // Awaiting the original promise still throws into initUI.

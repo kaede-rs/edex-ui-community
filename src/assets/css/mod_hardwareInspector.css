@@ -36,6 +36,8 @@ div#mod_hardwareInspector_inner {
 
 div#mod_hardwareInspector_inner > div {
     text-align: left;
+    min-width: 0;
+    max-width: 100%;
 }
 
 div#mod_hardwareInspector_inner > div > * {
@@ -46,6 +48,9 @@ div#mod_hardwareInspector_inner > div > * {
 
 div#mod_hardwareInspector_inner > div > h2 {
     opacity: 0.5;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 /* Readout values stay copyable. */

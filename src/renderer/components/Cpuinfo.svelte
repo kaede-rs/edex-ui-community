@@ -123,7 +123,29 @@
         // must not stack another cpu() poller per attempt. The
         // loader evicts failed scripts, so retry re-fetches.
         const cpuReady = loadCpu();
+        // ready only renders the canvases the charts attach to;
+        // built is the retry latch. Setting the latch at ready
+        // meant a chart-construction failure after it never
+        // retried and left a half-built panel for the session.
+        let built = false;
+        let building = false;
+        const rollback = (): void => {
+            loadUpdater?.clear();
+            tempUpdater?.clear();
+            speedUpdater?.clear();
+            tasksUpdater?.clear();
+            loadUpdater = tempUpdater = speedUpdater = tasksUpdater = undefined;
+            stopChartsCleanup?.();
+            stopChartsCleanup = undefined;
+            charts.forEach((chart) => chart.dispose());
+            charts = [];
+            rawCharts = [];
+            series = [];
+            ready = false;
+        };
         const start = (): void => {
+            if (building || built) return;
+            building = true;
             Promise.all([cpuReady, loadScriptOnce("node_modules/smoothie/smoothie.js")]).then(async ([data]) => {
                 if (destroyed) return;
                 const TimeSeries = w.TimeSeries as new (options?: { resetBounds?: boolean }) => TimeSeriesLike;
@@ -218,12 +240,16 @@
                 tasksUpdater = pollWhileVisible(() => {
                     updateCPUtasks();
                 }, 5000);
+                // Construction complete: only now latch built.
+                built = true;
             }).catch((err: unknown) => {
-                // No unhandled rejection, no dead panel: retry the
-                // load until it lands (only pre-ready failures;
-                // after ready the polls above own recovery).
+                // No unhandled rejection, no dead panel: roll the
+                // partial build back and retry until it lands.
                 console.warn("Cpuinfo: init failed, retrying", err);
-                if (!destroyed && !ready) initRetryTimer = setTimeout(start, 2000);
+                if (!built) rollback();
+                if (!destroyed && !built) initRetryTimer = setTimeout(start, 2000);
+            }).finally(() => {
+                building = false;
             });
         };
         start();
@@ -242,4 +268,4 @@
 </script>
 
 <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
-<div id="mod_cpuinfo" role="region" aria-label="CPU usage" aria-busy={!ready}>{#if ready}<div id="mod_cpuinfo_innercontainer"><h1 role="presentation">CPU USAGE<i>{cpuName}</i></h1><div><h1 role="presentation">{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h1><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div>{#if cores > divide}<div><h1 role="presentation">{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h1><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div>{/if}<div><div><h1 role="presentation">{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h1></div><div><h1 role="presentation">SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h1></div><div><h1 role="presentation">MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h1></div><div><h1 role="presentation">TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h1></div></div></div>{:else}<div id="mod_cpuinfo_innercontainer"><h1 role="presentation">CPU USAGE<i>--</i></h1><div role="status">--</div></div>{/if}</div>
+<div id="mod_cpuinfo" role="region" aria-label="CPU usage" aria-busy={!ready}>{#if ready}<div id="mod_cpuinfo_innercontainer"><h1 role="presentation">CPU USAGE<i title={cpuName}>{cpuName}</i></h1><div><h1 role="presentation">{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h1><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div>{#if cores > divide}<div><h1 role="presentation">{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h1><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div>{/if}<div><div><h1 role="presentation">{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h1></div><div><h1 role="presentation">SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h1></div><div><h1 role="presentation">MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h1></div><div><h1 role="presentation">TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h1></div></div></div>{:else}<div id="mod_cpuinfo_innercontainer"><h1 role="presentation">CPU USAGE<i>--</i></h1><div role="status">--</div></div>{/if}</div>

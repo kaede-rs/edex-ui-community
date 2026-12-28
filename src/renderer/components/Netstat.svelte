@@ -51,6 +51,11 @@
     // location object or null; lastconn.finished means the
     // MaxMind reader is loaded.
     export async function geoLookup(ip: string): Promise<unknown> {
+        // GeoIP is opt-in (default off): without it the bridge
+        // lookup can only return null, so pin/marker callers
+        // polling every few seconds must not reach the bridge
+        // at all.
+        if (window.settings.geoIpLookup !== true) return null;
         try {
             return await window.edex.geo.lookup(ip);
         } catch {
@@ -68,6 +73,12 @@
         stateText = "OFFLINE";
         ipv4Text = "--.--.--.--";
         pingText = "--ms";
+        // No stale external IP / ping may survive into the
+        // offline display or the globe's ipinfo.
+        ipinfo = undefined;
+        internalIPv4 = undefined;
+        lastPing = undefined;
+        runsBeforeGeoIPUpdate = 0;
     }
 
     export async function updateInfo(): Promise<void> {
@@ -133,11 +144,16 @@
             iname = "Interface: " + net.iface;
 
             if (net.ip4 !== "127.0.0.1") {
-                if (
-                    window.settings.externalIpLookup !== false &&
-                    runsBeforeGeoIPUpdate === 0 &&
-                    lastconn.finished
-                ) {
+                if (window.settings.externalIpLookup === false) {
+                    // Opted out after a lookup already landed:
+                    // clear the display and ipinfo instead of
+                    // leaving the external IP up indefinitely.
+                    // runsBeforeGeoIPUpdate=0 so re-enabling
+                    // fetches on the next poll.
+                    ipinfo = undefined;
+                    ipv4Text = "--.--.--.--";
+                    runsBeforeGeoIPUpdate = 0;
+                } else if (runsBeforeGeoIPUpdate === 0 && lastconn.finished) {
                     try {
                         const ip = await window.edex.net.getExternalIp(net.ip4);
                         if (!isCurrent()) return;
@@ -215,6 +231,18 @@
                     stateText = "ONLINE";
                     pingText = Math.round(p as number) + "ms";
                 }
+            } else {
+                // Loopback-only (pinned iface): no external IP
+                // or ping to report. Clear explicitly — falling
+                // through left the previous ONLINE state, ping
+                // and ipinfo up forever.
+                offline = true;
+                stateText = "OFFLINE";
+                ipv4Text = "--.--.--.--";
+                pingText = "--ms";
+                ipinfo = undefined;
+                lastPing = undefined;
+                runsBeforeGeoIPUpdate = 0;
             }
         })
         .catch(() => {
@@ -255,4 +283,4 @@
     });
 </script>
 
-<div id="mod_netstat" role="region" aria-label="Network status"><div id="mod_netstat_inner"><h1 role="presentation">NETWORK STATUS<i id="mod_netstat_iname">{iname}</i></h1><div id="mod_netstat_innercontainer"><div><h1 role="presentation">STATE</h1><h2 role="presentation">{stateText}</h2></div><div><h1 role="presentation">IPv4</h1><h2 role="presentation">{ipv4Text}</h2></div><div><h1 role="presentation">PING</h1><h2 role="presentation">{pingText}</h2></div></div></div></div>
+<div id="mod_netstat" role="region" aria-label="Network status"><div id="mod_netstat_inner"><h1 role="presentation">NETWORK STATUS<i id="mod_netstat_iname" title={iname}>{iname}</i></h1><div id="mod_netstat_innercontainer"><div><h1 role="presentation">STATE</h1><h2 role="presentation">{stateText}</h2></div><div><h1 role="presentation">IPv4</h1><h2 role="presentation">{ipv4Text}</h2></div><div><h1 role="presentation">PING</h1><h2 role="presentation">{pingText}</h2></div></div></div></div>
