@@ -131,10 +131,15 @@ test("readShellEnv: non-POSIX shells get process.env up front with a warning, ne
 });
 
 test("terminal spawn failure reports onclosed instead of throwing", async () => {
+    // Every attempt fails (configured shell missing, cwd and
+    // fallback home both dead): only then is it a terminal exit.
+    // A merely-bad configured shell falls back to stock instead
+    // (round6MainBridge).
     const server = new TerminalServer({
         shell: "/nonexistent/edex-shell",
         params: [],
-        cwd: os.tmpdir(),
+        cwd: "/nonexistent/edex-cwd",
+        home: "/nonexistent/edex-home",
         env: { ...process.env },
         port: 0,
         onPush: () => {},

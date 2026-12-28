@@ -19,6 +19,7 @@ import { registerFileBytes, registerMediaFile } from "../main/fileBytesServer.js
 import { FS_ENTRY_KIND } from "../shared/rpcSchema.js";
 import { readFileCappedSync } from "../lib/jsonFile.js";
 import { fsyncParentDir, renameWithRetry, writeTempFile } from "../lib/atomicWrite.js";
+import { MAX_LIST_ENTRIES } from "../lib/limits.js";
 
 // O_NONBLOCK on every open of a renderer-named path: a FIFO swapped
 // in after listing must not hang main waiting for a writer; the
@@ -93,26 +94,36 @@ export function parseLinuxMountRoots(mountsText: string): string[] {
 // hanging probe). A hung win32 stat/darwin /Volumes entry otherwise wedges every fs call, since
 // callers await refresh before grant/list/exists. On timeout previous roots stay, late results
 // are discarded, TTL runs from completion (start-based re-probed 0.5s later, stacking hangs),
-// and no new probe starts while a timed-out one is still pending.
+// and no new probe starts while a timed-out one is still pending — up to the latch cap, so a
+// probe that never settles cannot stop refresh for the rest of the session.
 export interface MountRootRefresherOptions {
     probe: () => Promise<string[]>;
     apply: (roots: string[]) => void;
     onError: (err: unknown) => void;
     timeoutMs?: number;
     ttlMs?: number;
+    // Cap on how long a never-settling probe may block refresh.
+    latchMs?: number;
 }
 
 export function createMountRootRefresher(options: MountRootRefresherOptions): () => Promise<void> {
     const timeoutMs = options.timeoutMs ?? 2500;
     const ttlMs = options.ttlMs ?? 3000;
+    const latchMs = options.latchMs ?? 5 * 60 * 1000;
     let refreshedAt = 0;
     let inFlight: Promise<void> | null = null;
     // The underlying probe outlives its timeout race; this
-    // tracks it so hung stats cannot pile up one per TTL.
-    let probePending = false;
+    // tracks it so hung stats cannot pile up one per TTL. The
+    // latch is capped, though: a probe that never settles (dead
+    // drive stat) must not stop mount refresh for the rest of
+    // the session, so past latchMs a fresh probe may start.
+    // Generation-tagged so the abandoned probe settling late
+    // cannot clear the new probe's latch.
+    let probePendingSince = 0;
+    let probeGeneration = 0;
     return function refreshMountRoots(): Promise<void> {
         if (inFlight) return inFlight;
-        if (probePending) return Promise.resolve();
+        if (probePendingSince && Date.now() - probePendingSince < latchMs) return Promise.resolve();
         if (Date.now() - refreshedAt < ttlMs) return Promise.resolve();
         const timedOut = Symbol("mount-probe-timeout");
         let timer: ReturnType<typeof setTimeout> | undefined;
@@ -120,9 +131,10 @@ export function createMountRootRefresher(options: MountRootRefresherOptions): ()
             timer = setTimeout(() => resolve(timedOut), timeoutMs);
             timer.unref?.();
         });
-        probePending = true;
+        const generation = ++probeGeneration;
+        probePendingSince = Date.now();
         // A synchronous throw must take the rejection path below, not escape with
-        // probePending latched (every later refresh would silently no-op).
+        // the latch held (every later refresh would silently no-op until the cap).
         let probe: Promise<string[]>;
         try {
             probe = options.probe();
@@ -130,7 +142,7 @@ export function createMountRootRefresher(options: MountRootRefresherOptions): ()
             probe = Promise.reject(err);
         }
         const settleProbe = (): void => {
-            probePending = false;
+            if (probeGeneration === generation) probePendingSince = 0;
         };
         probe.then(settleProbe, settleProbe);
         inFlight = Promise.race([probe, timeout])
@@ -223,7 +235,6 @@ async function probeMountRoots(): Promise<string[]> {
     }
 }
 
-const MAX_LIST_ENTRIES = 20000;
 // Bounded lstat fan-out: unbounded Promise.all queues 20000 syscalls at once. 256 measured
 // same as unbounded on 20000 files (~90-110ms); 64 was 2-3x slower.
 const LIST_LSTAT_CONCURRENCY = 256;

@@ -237,16 +237,35 @@ export class FsCapabilities {
         return this.path.resolve(p);
     }
 
+    // Case fold for path comparison, with Unicode NFC
+    // normalization: APFS/NTFS treat an NFD spelling (e + combining
+    // accent, the form macOS listings produce) as the same file
+    // as the NFC spelling, so folding case alone let an NFD
+    // request slip past protected/sensitive verdicts keyed on
+    // the NFC form. ASCII fast path: most paths, and NFC is the
+    // identity there. Sensitive-name matching folds on every
+    // platform (".SSH" is not safe either way); key folding
+    // (_foldKey) stays case-insensitive-filesystems only, since
+    // on Linux NFC/NFD are genuinely different files.
+    private _fold(p: string): string {
+        // eslint-disable-next-line no-control-regex -- ASCII range check is the point
+        return (/^[\u0000-\u007f]*$/.test(p) ? p : p.normalize("NFC")).toLowerCase();
+    }
+
+    private _foldKey(p: string): string {
+        return this.caseInsensitivePaths ? this._fold(p) : p;
+    }
+
     private _key(p: string): string {
         const normalized = this._normalize(p);
-        return this.caseInsensitivePaths ? normalized.toLowerCase() : normalized;
+        return this._foldKey(normalized);
     }
 
     // Real-form equality: on case-insensitive filesystems a hint
     // may carry typed case while _real re-derives on-disk case;
     // both name the same file, so compare folded there.
     private _sameReal(a: string, b: string): boolean {
-        return this.caseInsensitivePaths ? a.toLowerCase() === b.toLowerCase() : a === b;
+        return this.caseInsensitivePaths ? this._fold(a) === this._fold(b) : a === b;
     }
 
     // Ungranted UNC in any spelling (\\server\share, \\?\UNC\...,
@@ -291,8 +310,8 @@ export class FsCapabilities {
     }
 
     private _isWithin(child: string, parent: string): boolean {
-        const c = this.caseInsensitivePaths ? child.toLowerCase() : child;
-        const p = this.caseInsensitivePaths ? parent.toLowerCase() : parent;
+        const c = this._foldKey(child);
+        const p = this._foldKey(parent);
         const rel = this.path.relative(p, c);
         return rel === "" || (rel !== ".." && !rel.startsWith(`..${this.path.sep}`) && !this.path.isAbsolute(rel));
     }
@@ -315,10 +334,10 @@ export class FsCapabilities {
     // realpaths always are): path.relative per root plus a fresh
     // _roots() spread per loop was canList's tax at 256 browsed dirs.
     private _isWithinAny(child: string, parents: readonly string[]): boolean {
-        const c = this.caseInsensitivePaths ? child.toLowerCase() : child;
+        const c = this._foldKey(child);
         const sep = this.path.sep;
         for (const parent of parents) {
-            const p = this.caseInsensitivePaths ? parent.toLowerCase() : parent;
+            const p = this._foldKey(parent);
             if (c === p || c.startsWith(p.endsWith(sep) ? p : p + sep)) return true;
         }
         return false;
@@ -423,7 +442,7 @@ export class FsCapabilities {
         const segments = candidate
             .split(this.path.sep)
             .filter(Boolean)
-            .map((segment) => segment.toLowerCase());
+            .map((segment) => this._fold(segment));
         if (this.path.sep === "/" && candidate.startsWith("/") && PSEUDO_ROOT_SEGMENTS.has(segments[0] || "")) {
             return true;
         }
@@ -627,10 +646,10 @@ export class FsCapabilities {
         const canonical = this._uncCanonical(dir);
         if (canonical !== null && /^\\\\[^\\]+$/.test(canonical)) return { ok: false, grant: false };
         // Ancestor of a root: display-only.
-        const realKey = this.caseInsensitivePaths ? real.toLowerCase() : real;
+        const realKey = this._foldKey(real);
         const realPrefix = realKey.endsWith(this.path.sep) ? realKey : realKey + this.path.sep;
         for (const root of roots) {
-            const rootKey = this.caseInsensitivePaths ? root.toLowerCase() : root;
+            const rootKey = this._foldKey(root);
             if (rootKey === realKey || rootKey.startsWith(realPrefix)) return { ok: true, grant: false };
         }
         return { ok: false, grant: false };
@@ -779,7 +798,7 @@ export class FsCapabilities {
             p
                 .split(sep)
                 .filter(Boolean)
-                .map((segment) => segment.toLowerCase());
+                .map((segment) => this._fold(segment));
         const lastSegmentLower = (p: string): string => segmentsLower(p).at(-1) ?? "";
         const lastPairLower = (p: string): string => segmentsLower(p).slice(-2).join("/");
         // /run/user/<uid> is listable, but its gnupg/keyring
@@ -794,18 +813,18 @@ export class FsCapabilities {
             dirNormalized,
             dirPrefix,
             dirRealPrefix,
-            dirnameKey: this.caseInsensitivePaths ? dirNormalized.toLowerCase() : dirNormalized,
-            dirRealKey: this.caseInsensitivePaths ? dirReal.toLowerCase() : dirReal,
-            keyPrefix: this.caseInsensitivePaths ? dirPrefix.toLowerCase() : dirPrefix,
-            realKeyPrefix: this.caseInsensitivePaths ? dirRealPrefix.toLowerCase() : dirRealPrefix,
+            dirnameKey: this._foldKey(dirNormalized),
+            dirRealKey: this._foldKey(dirReal),
+            keyPrefix: this._foldKey(dirPrefix),
+            realKeyPrefix: this._foldKey(dirRealPrefix),
             // Roots built once (browsedDirs can hold 256): direct
             // children pass on the dir itself, escapes scan rest.
             roots,
             rootPrefixes: roots.map((root) => {
                 const prefix = root.endsWith(sep) ? root : root + sep;
-                return this.caseInsensitivePaths ? prefix.toLowerCase() : prefix;
+                return this._foldKey(prefix);
             }),
-            rootExact: new Set(roots.map((root) => (this.caseInsensitivePaths ? root.toLowerCase() : root))),
+            rootExact: new Set(roots.map((root) => this._foldKey(root))),
             // Dir sensitivity is inherited by every child; decided
             // once so the fast path checks only the basename (a
             // 20000-entry listing otherwise re-splits per entry).
@@ -857,7 +876,7 @@ export class FsCapabilities {
             return false;
         }
         if (ctx.dirSensitive) return true;
-        const baseLower = entry.name.toLowerCase();
+        const baseLower = this._fold(entry.name);
         if (this._childNameSensitive(ctx, baseLower)) return true;
         const realPath = ctx.dirRealPrefix + entry.name;
         const key = this.caseInsensitivePaths ? ctx.keyPrefix + baseLower : ctx.dirPrefix + entry.name;
@@ -902,12 +921,12 @@ export class FsCapabilities {
               : entry.isSymbolicLink === false && !this.caseInsensitivePaths && isDirectChild
                 ? this.path.join(ctx.dirReal, this.path.basename(normalized))
                 : this._real(entryPath);
-        const key = this.caseInsensitivePaths ? normalized.toLowerCase() : normalized;
+        const key = this._foldKey(normalized);
         // Spelled-side sensitivity: a direct child inherits the
         // dir verdict + name checks (no per-entry split/scan);
         // anything else gets the full scan.
         const spelledSensitive = isDirectChild
-            ? ctx.dirSensitive || this._childNameSensitive(ctx, this.path.basename(normalized).toLowerCase())
+            ? ctx.dirSensitive || this._childNameSensitive(ctx, this._fold(this.path.basename(normalized)))
             : this._isSensitivePath(normalized);
         if (spelledSensitive) return;
         // Verdicts run on the hint as spelled first; an escape
@@ -916,7 +935,7 @@ export class FsCapabilities {
         // verdict re-run there, so canonicalization can only
         // reveal the true target, never launder it.
         for (let attempt = 0; ; attempt++) {
-            const realKey = this.caseInsensitivePaths ? realPath.toLowerCase() : realPath;
+            const realKey = this._foldKey(realPath);
             if (this._isProtectedKeys(key, realKey)) return;
             // Real-side sensitivity, memoized per target: symlink
             // farms point thousands of names at one target.
@@ -946,7 +965,7 @@ export class FsCapabilities {
             if (!withinDir && !ctx.rootExact.has(realKey)) {
                 // Child of a root iff its dir is the root or under it,
                 // so the verdict memoizes per target dir.
-                const realDirKey = this.caseInsensitivePaths ? realDir.toLowerCase() : realDir;
+                const realDirKey = this._foldKey(realDir);
                 let dirWithin = ctx.escapeDirMemo.get(realDirKey);
                 if (dirWithin === undefined) {
                     const dirPrefix = realDirKey.endsWith(this.path.sep) ? realDirKey : realDirKey + this.path.sep;
@@ -1148,7 +1167,7 @@ export class FsCapabilities {
             const segments = candidate
                 .split(this.path.sep)
                 .filter(Boolean)
-                .map((segment) => segment.toLowerCase());
+                .map((segment) => this._fold(segment));
             const base = segments[segments.length - 1] || "";
             if (
                 // Any dot segment, not just a dotfile basename:

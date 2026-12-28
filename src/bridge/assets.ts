@@ -8,6 +8,7 @@ import type { BootContext } from "../main/bootContext.js";
 import { MAX_JSON_FILE_BYTES, readFileCappedSync } from "../lib/jsonFile.js";
 import { loadMatchIconFrom } from "../lib/fileIconsLoader.js";
 import { canonicalRealpathSync } from "../lib/fsCapabilities.js";
+import { MAX_LIST_ENTRIES } from "../lib/limits.js";
 
 export function registerAssetsBridge(ctx: BootContext): void {
     const { mirrorReady, requireName, reject, loadFileIcons } = ctx;
@@ -158,9 +159,10 @@ export function registerAssetsBridge(ctx: BootContext): void {
         return icon;
     };
     registerInvoke("assets", "matchIcons", async (names) => {
-        // Cap matches listDir MAX_LIST_ENTRIES and ipcGuard MAX_ARRAY_LENGTH: a lower cap here rejected
-        // 10001-20000-entry directories listDir had just accepted.
-        if (!Array.isArray(names) || names.length > 20000) reject("names must be an array of at most 20000 entries");
+        // Shared listDir cap (lib/limits): a lower cap here
+        // rejected directories listDir had just accepted.
+        if (!Array.isArray(names) || names.length > MAX_LIST_ENTRIES)
+            reject(`names must be an array of at most ${MAX_LIST_ENTRIES} entries`);
         const matcher = loadMatchIcon();
         const list = names as unknown[];
         const out = new Array<unknown>(list.length);

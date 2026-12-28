@@ -12,9 +12,11 @@ import { readFileCappedSync } from "./jsonFile.js";
 import { writeFileAtomicSync } from "./atomicWrite.js";
 
 const MIGRATION_ITEMS: string[] = ["settings.json", "shortcuts.json", "themes", "keyboards", "fonts"];
-const MAX_FILES = 10000;
+// Exported so tests pin the real cap while injecting a small
+// one (copying 10000 real files was the suite's slowest test).
+export const MAX_MIGRATION_FILES = 10000;
 // Listing cap is higher than the per-boot copy cap so a tree just
-// over MAX_FILES still enumerates fully and the deferred tail
+// over MAX_MIGRATION_FILES still enumerates fully and the deferred tail
 // (counted as failures, marker held) lands on the next boot
 // instead of the listing truncating at the same subset forever.
 const MAX_LISTED_ENTRIES = 100000;
@@ -229,8 +231,10 @@ function copyFileExclusiveAtomic(src: string, dest: string): void {
 export function migrateUserData(
     newUserDataDir: string,
     oldUserDataDir: string,
-    log: (message: string) => void
+    log: (message: string) => void,
+    maxFiles: number = MAX_MIGRATION_FILES
 ): string[] {
+    const cap = Math.max(1, maxFiles);
     try {
         if (path.resolve(newUserDataDir) === path.resolve(oldUserDataDir)) return [];
         const newSettings = path.join(newUserDataDir, "settings.json");
@@ -310,7 +314,7 @@ export function migrateUserData(
         // settings.json last: an interruption before it simply retries
         // whole next boot; failures after it are tracked by the marker.
         const ordered = [...copies].sort((a, b) => (a === "settings.json" ? 1 : b === "settings.json" ? -1 : 0));
-        const deferred = Math.max(0, ordered.length - MAX_FILES);
+        const deferred = Math.max(0, ordered.length - cap);
         let failures = deferred + (oldTree.incomplete ? 1 : 0);
         let permanentFailures = 0;
         if (deferred > 0) {
@@ -319,7 +323,7 @@ export function migrateUserData(
         if (oldTree.incomplete) {
             log("userData migration: source tree could not be fully listed; remaining items deferred");
         }
-        const selected = ordered.slice(0, MAX_FILES);
+        const selected = ordered.slice(0, cap);
         if (deferred > 0 && ordered.includes("settings.json") && !selected.includes("settings.json")) {
             // Settings copies this boot (still last) instead of
             // being deferred past the cap: boot seeds defaults when

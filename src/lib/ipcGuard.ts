@@ -1,12 +1,13 @@
+import { MAX_LIST_ENTRIES } from "./limits.js";
+
 // Payload caps for every bridge handler. (Electrobun RPC is
 // bound to the one BrowserView, and navigationRules pin it to
 // views://mainview/*.)
 const MAX_PAYLOAD_BYTES = 12 * 1024 * 1024;
 const MAX_STRING_LENGTH = 10 * 1024 * 1024;
-// 20000, not 10000: listDir returns up to 20000 entries and the renderer sends that many names
-// to matchIcons in one call; a lower cap rejected those dirs before the handler's cap ran.
-// The byte cap above is the real payload bound.
-const MAX_ARRAY_LENGTH = 20000;
+// Derived from the listDir cap (lib/limits): a lower array cap
+// rejected full listings before the handler's cap ran.
+const MAX_ARRAY_LENGTH = MAX_LIST_ENTRIES;
 const MAX_OBJECT_KEYS = 1000;
 const MAX_DEPTH = 8;
 const MAX_ARGS = 8;

@@ -69,6 +69,8 @@ export interface TerminalServerOptions {
     platform?: string;
     params: string[];
     cwd?: string;
+    // Injectable for tests; spawn-fallback home rescue target.
+    home?: string;
     env: Record<string, string | undefined>;
     onCwdChange?: (cwd: string) => void;
     // Injectable flush clock/timer for tests: the 8ms coalesce
@@ -400,9 +402,45 @@ export function terminalSpawnCwd(
     home: string = homedir()
 ): string | undefined {
     if (platform === "win32") {
-        return cwd && /^([A-Za-z]:[\\/]|\\\\)/.test(cwd) ? cwd : home;
+        if (!cwd) return home;
+        if (/^[A-Za-z]:[\\/]/.test(cwd)) return cwd;
+        // A real UNC share (\\server\share\...) is a directory
+        // ConPTY can start in; device spellings (\\.\pipe\...,
+        // \\?\C:\..., \\?\UNC\...) and a server-only \\server
+        // are not, and handing one to ConPTY kills the spawn.
+        // The server segment may not start with "." or "?",
+        // which is what makes those spellings devices.
+        if (/^\\\\[^\\.?][^\\]*\\[^\\]+/.test(cwd)) return cwd;
+        return home;
     }
     return cwd || pwd;
+}
+
+// Spawn attempts for one terminal: the configured shell first,
+// then — only if that spawn throws (bad shebang, wrong arch,
+// .ps1/extensionless on win32, deleted cwd: resolution passed
+// but exec fails) — the stock shell once, params dropped (they
+// belong to the configured shell), and finally stock+home when
+// the cwd itself is what died (dead UNC share). Deduped: a
+// stock shell already in home gets exactly one attempt, so a
+// genuinely broken environment still ends in terminal exit.
+export function terminalSpawnAttempts(
+    shell: string,
+    params: string[],
+    platform: string,
+    cwd: string | undefined,
+    home: string = homedir()
+): { cmd: string[]; cwd: string | undefined }[] {
+    const stock = terminalFallbackShell(platform);
+    const stockFlag = loginFlagForShell(stock);
+    const stockCmd = [stock, ...(stockFlag ? [stockFlag] : [])];
+    const shellFlag = loginFlagForShell(shell);
+    const attempts: { cmd: string[]; cwd: string | undefined }[] = [
+        { cmd: [shell, ...(params.length > 0 ? params : shellFlag ? [shellFlag] : [])], cwd },
+    ];
+    if (shell !== stock) attempts.push({ cmd: stockCmd, cwd });
+    if (cwd && cwd !== home) attempts.push({ cmd: stockCmd, cwd: home });
+    return attempts;
 }
 
 export function loginFlagForShell(shell: string): "--login" | "-l" | null {
@@ -504,7 +542,7 @@ export class TerminalServer {
         const env = sanitizeTerminalEnv(rawEnv);
         env.TERM = env.TERM || "xterm-256color";
         this._spawnEnv = env;
-        this._spawnCwd = terminalSpawnCwd(opts.cwd, this._platform);
+        this._spawnCwd = terminalSpawnCwd(opts.cwd, this._platform, process.env.PWD, opts.home ?? homedir());
 
         this._unregisterTick = _registerTerminalTicker(() => this._tick());
 
@@ -604,25 +642,49 @@ export class TerminalServer {
         this._spawnTimer = null;
         const opts = this._opts;
         const shell = opts.shell || terminalFallbackShell(this._platform);
-        // Shell kind decides, not platform: a POSIX shell on win32 (Git-Bash/MSYS) still takes
-        // its login flag; PowerShell/cmd map to null in loginFlagForShell on every platform.
-        const loginFlag = loginFlagForShell(shell);
-        let proc: BunSubprocess;
-        try {
-            proc = Bun.spawn([shell, ...(opts.params.length > 0 ? opts.params : loginFlag ? [loginFlag] : [])], {
-                ...(this._spawnCwd ? { cwd: this._spawnCwd } : {}),
-                env: this._spawnEnv,
-                terminal: {
-                    cols,
-                    rows,
-                    name: this._spawnEnv.TERM as string,
-                    data: (_terminal, data) => this._onData(data),
-                },
-            });
-        } catch (err) {
-            // Bad shell/deleted cwd: Bun.spawn throws from a timer/Resize handler, and uncaught it killed
-            // the app. Report as terminal exit: extra tabs tear down, main goes through onMainTerminalExit.
-            console.error(`Terminal spawn failed on port ${this.port}:`, (err as Error).message);
+        // Shell kind decides the login flag, not platform: a POSIX shell on win32 (Git-Bash/MSYS)
+        // still takes its login flag; PowerShell/cmd map to null in loginFlagForShell everywhere.
+        // A spawn throw (bad shebang/arch, deleted/dead-share cwd) falls back per
+        // terminalSpawnAttempts instead of ending the terminal; only when every attempt
+        // throws is it a terminal exit (extra tabs tear down, main goes through
+        // onMainTerminalExit). Bun.spawn throws from a timer/Resize handler, and uncaught
+        // it killed the app, so no attempt may escape this loop.
+        let proc: BunSubprocess | null = null;
+        let lastErr: unknown = null;
+        for (const attempt of terminalSpawnAttempts(
+            shell,
+            opts.params,
+            this._platform,
+            this._spawnCwd,
+            opts.home ?? homedir()
+        )) {
+            try {
+                proc = Bun.spawn(attempt.cmd, {
+                    ...(attempt.cwd ? { cwd: attempt.cwd } : {}),
+                    env: this._spawnEnv,
+                    terminal: {
+                        cols,
+                        rows,
+                        name: this._spawnEnv.TERM as string,
+                        data: (_terminal, data) => this._onData(data),
+                    },
+                });
+                if (attempt.cmd[0] !== shell || attempt.cwd !== this._spawnCwd) {
+                    console.error(
+                        `Terminal spawn fell back to ${attempt.cmd[0]} in ${attempt.cwd ?? "(inherited cwd)"} on port ${this.port}`
+                    );
+                }
+                break;
+            } catch (err) {
+                lastErr = err;
+                console.error(
+                    `Terminal spawn failed (${attempt.cmd[0]}) on port ${this.port}:`,
+                    (err as Error).message
+                );
+            }
+        }
+        if (!proc) {
+            console.error(`Terminal spawn failed on port ${this.port}:`, (lastErr as Error)?.message);
             this._ttyExited = true;
             this.onclosed(1);
             return;

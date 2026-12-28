@@ -237,7 +237,10 @@ const ENV_DENYLIST = new Set([
     // attacker-chosen index/repository (hooks then apply).
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
+    // Ref namespace redirect: writes land under another ref tree.
+    "GIT_NAMESPACE",
     // Tool config homes whose rc files carry commands or output
     // redirection: curl (.curlrc), wget, less (LESSKEY bindings
     // can run shell commands; LESSOPEN/LESSCLOSE already above),
@@ -454,10 +457,18 @@ export function isDeniedSettingsEnvKey(key: string): boolean {
         upper.startsWith("LD_") ||
         upper.startsWith("DYLD_") ||
         upper.startsWith("_DYLD_") ||
-        // GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs inject
-        // arbitrary git config (incl. core.sshCommand).
-        upper.startsWith("GIT_CONFIG_KEY_") ||
-        upper.startsWith("GIT_CONFIG_VALUE_") ||
+        // GIT_CONFIG_* is git's internal config channel:
+        // GIT_CONFIG_PARAMETERS carries -c pairs (incl.
+        // core.sshCommand) between git processes, KEY/VALUE/COUNT
+        // are the same injection spelled out, GLOBAL/SYSTEM/
+        // NOSYSTEM pick which config files apply. Prefix, not
+        // individual keys, so a future internal spelling is
+        // denied by default.
+        upper.startsWith("GIT_CONFIG_") ||
+        // GIT_TRACE*/GIT_TRACE2_* write trace output (packet
+        // traces carry credentials) to a chosen file/fd in every
+        // git child.
+        upper.startsWith("GIT_TRACE") ||
         // CORECLR_* configures the .NET runtime (profiler, startup hooks) for every .NET child;
         // COR_*/COMPLUS_* are the .NET Framework spellings of the same hooks.
         upper.startsWith("CORECLR_") ||

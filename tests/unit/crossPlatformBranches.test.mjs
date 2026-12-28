@@ -349,10 +349,13 @@ test(
 );
 
 test("terminalServer: Resize after spawn failure does not re-spawn or re-fire onclosed", async () => {
+    // All spawn attempts fail (dead cwd + dead fallback home),
+    // so the terminal exits; Resize must not retry the attempts.
     const server = new TerminalServer({
         shell: "/nonexistent/edex-shell",
         params: [],
-        cwd: os.tmpdir(),
+        cwd: "/nonexistent/edex-cwd",
+        home: "/nonexistent/edex-home",
         env: { ...process.env },
         port: 0,
         onPush: () => {},

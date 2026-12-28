@@ -24,7 +24,7 @@ export function createCachedUpdateCheck<T extends { status: string }>(
 }
 
 export function registerUpdateBridge(ctx: BootContext): void {
-    const { version, log } = ctx;
+    const { version, log, readSettingsSync, reject } = ctx;
     // The fetch is pinned to api.github.com/repos/<repo>, with
     // status, timeout and size validation (httpsJson), and the
     // release URL must stay on github.com/<repo>.
@@ -79,5 +79,15 @@ export function registerUpdateBridge(ctx: BootContext): void {
             return { status: "failed", error: String(message ? message : err) };
         }
     };
-    registerInvoke("update", "checkForUpdate", createCachedUpdateCheck(fetchUpdate));
+    const cachedCheck = createCachedUpdateCheck(fetchUpdate);
+    registerInvoke("update", "checkForUpdate", async () => {
+        // Opt-out re-checked in main (net/geo precedent): the
+        // renderer gate alone lets a scripted invoke fetch (or
+        // serve the cached result) after the user opted out.
+        // Before the cache, so disabling takes effect at once.
+        if (readSettingsSync().updateCheck === false) {
+            reject("update check disabled in settings (updateCheck)");
+        }
+        return cachedCheck();
+    });
 }

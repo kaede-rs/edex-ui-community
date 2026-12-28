@@ -680,6 +680,19 @@ export async function boot(options: BootOptions): Promise<BootContext> {
     stripProxyEnv(process.env);
 
     migrateAndSeedUserData(paths);
+    // An existing settings.json (migrated, hand-copied, written
+    // by an older build) may carry a loose mode; it can hold a
+    // MaxMind secret, so tighten to owner-only like every write
+    // path does. Best-effort, POSIX only (Windows chmod toggles
+    // read-only), and never through a symlink: the target is
+    // not ours to re-mode.
+    if (process.platform !== "win32") {
+        try {
+            if (fs.lstatSync(paths.settingsFile).isFile()) fs.chmodSync(paths.settingsFile, 0o600);
+        } catch {
+            // Missing/unreadable: loadSettings falls back to defaults.
+        }
+    }
     const fsCaps = createFsCaps(paths);
     const { mirrorReady, startAssetMirror } = createAssetMirror(paths);
     const icons = createFileIconsLoader(paths.assetsDir);

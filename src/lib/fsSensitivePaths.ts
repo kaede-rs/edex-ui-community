@@ -223,6 +223,12 @@ export const SENSITIVE_PAIRS = new Set([
     // under ~/.config/opencode or ~/.local/share/opencode).
     ".config/opencode",
     "opencode/auth.json",
+    // Claude Desktop profile (session/local storage): the
+    // ~/.claude CLI home is a sensitive segment above, the
+    // desktop app keeps its profile under these spellings.
+    ".config/claude",
+    "application support/claude",
+    "roaming/claude",
     // VS Code forks keep the same state.vscdb session store as
     // .config/code above, under their own profile dirs.
     ".config/cursor",
@@ -505,6 +511,15 @@ export const WRITE_CONFIRM_FILES = new Set([
     "rust-toolchain",
     // Devcontainer definitions run post-create commands on open.
     "devcontainer.json",
+    // Shell rc files run at every shell start. They stay
+    // readable (the editor's ordinary target; the dot-segment
+    // rule already confirms the dot spellings) — named here so
+    // fish_variables, which carries no dot, confirms wherever
+    // it is written, and the rc set survives dot-rule changes.
+    ".zshrc",
+    ".bashrc",
+    ".zshenv",
+    "fish_variables",
 ]);
 // MSBuild project/props/targets and gemspec/ebuild recipes
 // execute code by design; matched by suffix.
