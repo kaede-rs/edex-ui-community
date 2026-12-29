@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { shellBasename } from "./shellQuote.js";
 
-export interface DefaultSettings {
+interface DefaultSettings {
     shell: string;
     shellArgs: string;
     cwd: string;

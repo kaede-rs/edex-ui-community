@@ -9,7 +9,7 @@ import * as path from "node:path";
 
 // Injection points: only the fs surface used here, so tests can
 // pass a counting/failing subset instead of the whole module.
-export interface AtomicWriteOptions {
+interface AtomicWriteOptions {
     // Permission bits for the written file (0o600 for settings.json, which can hold a MaxMind key),
     // applied to the temp before rename so the target never exists looser. POSIX only.
     mode?: number;
@@ -18,7 +18,7 @@ export interface AtomicWriteOptions {
     renameRetryDelaysMs?: number[];
 }
 
-export interface AtomicWriteFsSync {
+interface AtomicWriteFsSync {
     openSync: typeof fs.openSync;
     fchmodSync: typeof fs.fchmodSync;
     writeFileSync: typeof fs.writeFileSync;
@@ -29,7 +29,7 @@ export interface AtomicWriteFsSync {
     unlinkSync: typeof fs.unlinkSync;
 }
 
-export interface AtomicWriteFs {
+interface AtomicWriteFs {
     promises: Pick<typeof fs.promises, "open" | "rename" | "unlink" | "copyFile">;
 }
 

@@ -6,7 +6,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export interface ResolveExecutableDeps {
+interface ResolveExecutableDeps {
     // PATH lookup for bare names (Bun.which in boot).
     which?: (name: string) => string | null;
     accessSync?: typeof fs.accessSync;

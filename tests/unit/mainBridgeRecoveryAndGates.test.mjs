@@ -161,7 +161,7 @@ test("networkConnections polls only when GeoIP lookup is enabled", async () => {
         const svc = new SysinfoService(() => {}, {
             execute: async (type) => {
                 executed.push(type);
-                if (type === "processes") return { all: 0, list: [] };
+                if (type === "processesViews") return { all: 0, list: [] };
                 if (type === "networkConnections") return [];
                 return {};
             },

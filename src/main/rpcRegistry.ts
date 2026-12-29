@@ -6,9 +6,9 @@ import { assertPayload } from "../lib/ipcGuard.js";
 import { safeLog } from "../lib/safeLog.js";
 import type { AppRPC, EdexEnvelope } from "../shared/rpcSchema.js";
 
-export type InvokeHandler = (...args: unknown[]) => unknown;
-export type SendHandler = (...args: unknown[]) => void;
-export type PushHandler = (channel: string, args: unknown[]) => void;
+type InvokeHandler = (...args: unknown[]) => unknown;
+type SendHandler = (...args: unknown[]) => void;
+type PushHandler = (channel: string, args: unknown[]) => void;
 
 const invokeHandlers = new Map<string, InvokeHandler>();
 const sendHandlers = new Map<string, SendHandler>();

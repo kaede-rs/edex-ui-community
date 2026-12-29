@@ -3,6 +3,7 @@
 // {id,ok,result|error} out.
 import * as si from "systeminformation";
 import { safeParseSysinfoCall } from "../lib/sysinfoSchema.js";
+import { isProcessViewType, processViewsBundle, transformSysinfoResult } from "../lib/sysinfoViews.js";
 
 interface SiRequest {
     id?: unknown;
@@ -17,6 +18,12 @@ interface SiRequest {
 const powerShell = si as unknown as { powerShellStart?: () => void; powerShellRelease?: () => void };
 if (process.platform === "win32") powerShell.powerShellStart?.();
 
+const siCall = (type: string, args: unknown[]): Promise<unknown> => {
+    const method = (si as unknown as Record<string, unknown>)[type];
+    if (typeof method !== "function") throw new Error(`sysinfo method not dispatchable: ${type}`);
+    return (method as (...args: unknown[]) => Promise<unknown>)(...args);
+};
+
 self.onmessage = async (event: MessageEvent<SiRequest>) => {
     const msg = event.data;
     if (msg?.type === "__edexReleasePowerShell") {
@@ -24,18 +31,29 @@ self.onmessage = async (event: MessageEvent<SiRequest>) => {
         return;
     }
     try {
+        // Internal bundle request from main only (the renderer
+        // reaches sysinfo through main's schema, which does not
+        // allowlist this name): one processes() execution, the
+        // three trimmed views computed here so the full list
+        // never crosses the clone boundary to main.
+        if (msg?.type === "processesViews") {
+            const result = processViewsBundle(await siCall("processes", []));
+            self.postMessage({ id: msg?.id, ok: true, result });
+            return;
+        }
         // Defense in depth: re-validate in the worker so a compromised primary message cannot call
         // arbitrary si properties. Schema throws the same messages as main (unit-tested parity).
         const parsed = safeParseSysinfoCall(msg?.type, msg?.args === undefined ? [] : msg.args);
         if (!parsed.success) throw new Error(parsed.issues[0].message);
-        const method = (si as unknown as Record<string, unknown>)[parsed.output.type];
-        if (typeof method !== "function") {
-            // The internal processes* views are allowlisted by the
-            // schema but transformed main-side; they are never
-            // dispatched under those names.
-            throw new Error(`sysinfo method not dispatchable: ${parsed.output.type}`);
-        }
-        const result = await (method as (...args: unknown[]) => Promise<unknown>)(...parsed.output.args);
+        const { type, args } = parsed.output;
+        // Process views and the trimmed full-list/connection
+        // shapes are computed worker-side for the same clone
+        // reason; main re-transforms idempotently, fail-closed.
+        const result = isProcessViewType(type)
+            ? transformSysinfoResult(type, await siCall("processes", []))
+            : type === "processes" || type === "networkConnections"
+              ? transformSysinfoResult(type, await siCall(type, args))
+              : await siCall(type, args);
         self.postMessage({ id: msg?.id, ok: true, result });
     } catch (err) {
         if (msg && msg.id !== undefined) {

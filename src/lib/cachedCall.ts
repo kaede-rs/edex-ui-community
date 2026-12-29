@@ -6,7 +6,7 @@
 // failureCooldownMs before retrying, so a renderer loop cannot
 // burn a third-party rate limit.
 
-export interface CachedCallOptions<T> {
+interface CachedCallOptions<T> {
     successTtlMs: number;
     failureCooldownMs: number;
     isFailure?: (value: T) => boolean;

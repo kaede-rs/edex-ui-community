@@ -3,7 +3,7 @@
 // "lighten(0.2)" steps parse to {func, arg}, "mix" takes the theme color first, invalid/no
 // filter falls back to grayscale + 0.3 mix. Invalid themeColor throws (caller falls back to
 // base colors); palette entries are never NaN. ColorInstance = the called `color` subset.
-export interface ColorInstance {
+interface ColorInstance {
     negate(amount?: number): ColorInstance;
     grayscale(amount?: number): ColorInstance;
     lighten(amount?: number): ColorInstance;

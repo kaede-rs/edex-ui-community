@@ -3,7 +3,7 @@
 // any other value was deliberately set and is never touched.
 import * as path from "node:path";
 
-export interface CwdSettings {
+interface CwdSettings {
     cwd?: unknown;
 }
 

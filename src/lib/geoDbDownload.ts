@@ -86,6 +86,8 @@ function tarEntryName(header: Buffer): string {
     return prefix ? `${prefix}/${name}` : name;
 }
 
+// Test seam: production hashes chunked (below); tests build
+// checksum fixtures with the one-shot form.
 export function sha256Hex(buffer: Buffer): string {
     return crypto.createHash("sha256").update(buffer).digest("hex");
 }
@@ -332,7 +334,7 @@ async function fetchWithAuthRedirect(
 // Ensure a fresh-enough GeoLite2-City DB in cacheDir, downloading with the user's credentials
 // when missing/due (at most daily). Throws when none usable: no credentials, download failure
 // with no copy, or >30-day copy whose refresh failed (deleted first, EULA lifecycle).
-export interface EnsureGeoDbOptions {
+interface EnsureGeoDbOptions {
     accountId?: string | undefined;
     licenseKey?: string | undefined;
     fetchImpl?: typeof fetch;

@@ -533,7 +533,7 @@ export function isDeniedSettingsEnvKey(key: string): boolean {
 
 // onDroppedKey reports each dropped denylisted key; injectable for tests/loggers, the
 // sanitized logger by default (lib code without a BootContext logger).
-export type EnvKeyDroppedWarning = (key: string) => void;
+type EnvKeyDroppedWarning = (key: string) => void;
 
 function warnDroppedEnvKey(key: string): void {
     safeLog.warn(`settings.env key is not allowed (loader/interpreter injection), dropping it: ${key}`);

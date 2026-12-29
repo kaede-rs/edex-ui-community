@@ -33,7 +33,7 @@ export function parseFileIcons(rawText: string): Record<string, unknown> {
     return JSON.parse(rawText) as Record<string, unknown>;
 }
 
-export interface SanitizedIcon {
+interface SanitizedIcon {
     width: number;
     height: number;
     svg: string;

@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { ensureGeoDb } from "./geoDbDownload.js";
 import { safeLog } from "./safeLog.js";
 
-export interface GeoLookupSettings {
+interface GeoLookupSettings {
     maxmindAccountId?: string;
     maxmindLicenseKey?: string;
     // Caller-supplied (bridge/geo passes ctx.paths.userDataDir);
@@ -20,7 +20,7 @@ export interface GeoReader {
     get(ip: string): unknown;
 }
 
-export interface GeoLookup {
+interface GeoLookup {
     lookup(ip: string, settings?: GeoLookupSettings): Promise<unknown>;
     isReady(settings?: GeoLookupSettings): boolean;
 }

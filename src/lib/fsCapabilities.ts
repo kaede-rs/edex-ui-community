@@ -25,7 +25,7 @@ import { FS_ENTRY_KIND } from "../shared/rpcSchema.js";
 
 // Injection points: only the fs/path surface used here, so tests
 // can drive mac/win-shaped paths with a fake fs on any platform.
-export interface FsCapabilitiesFs {
+interface FsCapabilitiesFs {
     // Plain realpathSync is a JS walk that preserves the spelled
     // components (Windows 8.3 short names like RUNNER~1, typed
     // case); the native form (and async fs.realpath, which the
@@ -53,7 +53,7 @@ export function canonicalRealpathSync(p: string): string {
     return real.replace(/^\\\\[?.]\\UNC\\/i, "\\\\").replace(/^\\\\[?.]\\(?=[a-zA-Z]:\\)/, "");
 }
 
-export interface FsCapabilitiesPath {
+interface FsCapabilitiesPath {
     sep: string;
     resolve(...paths: string[]): string;
     relative(from: string, to: string): string;
@@ -64,7 +64,7 @@ export interface FsCapabilitiesPath {
     join(...paths: string[]): string;
 }
 
-export interface FsCapabilitiesOptions {
+interface FsCapabilitiesOptions {
     fsImpl?: FsCapabilitiesFs;
     pathImpl?: FsCapabilitiesPath;
     // Injectable for tests; defaults to the running platform.
@@ -80,7 +80,7 @@ export interface FsCapabilitiesOptions {
     listingSliceBudgetMs?: number;
 }
 
-export interface ListedEntryInput {
+interface ListedEntryInput {
     path?: unknown;
     // Basename as displayed (listDir's Dirent name). With
     // isSymbolicLink === false it enables recordListing's direct
@@ -1305,7 +1305,7 @@ export class FsCapabilities {
 // not the renderer's business. Browser renders "--", exactly as for lstat failures. No path:
 // every listDir entry is a direct child, so the renderer rebuilds dirpath + name (the payload
 // path duplicated the dir prefix 20000 times, ~0.9MiB of JSON on a full listing).
-export interface DisplayEntryInput {
+interface DisplayEntryInput {
     name: string;
     isDirectory?: unknown;
     isFile?: unknown;
@@ -1313,7 +1313,7 @@ export interface DisplayEntryInput {
     lstatFailed?: unknown;
 }
 
-export interface DisplayEntry {
+interface DisplayEntry {
     name: string;
     kind: number;
 }

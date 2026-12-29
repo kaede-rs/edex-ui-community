@@ -2,7 +2,7 @@
 // on the window's own size, not screen: multi-monitor/windowed screen != terminal size.
 // Fullscreen unchanged (inner == display there).
 
-export interface TerminalFitCorrection {
+interface TerminalFitCorrection {
     x: number;
     y: number;
 }

@@ -1,5 +1,5 @@
 // Pure update-check version comparison (latest/dev/available).
-export type UpdateStatus = "latest" | "dev" | "available";
+type UpdateStatus = "latest" | "dev" | "available";
 
 // Tags and running version may or may not carry "v": normalise both sides instead of slicing
 // the tag's first character, which turned bare "2.2.8" into ".2.8".

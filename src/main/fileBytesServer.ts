@@ -8,12 +8,12 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-export interface FileBytesMarker {
+interface FileBytesMarker {
     __edexBytesUrl: string;
     byteLength: number;
 }
 
-export interface FileIdentity {
+interface FileIdentity {
     dev: number;
     ino: number;
     // Name count the read confirmation approved: a hardlink name
@@ -30,6 +30,28 @@ interface PendingFile {
 }
 
 const pending = new Map<string, PendingFile>();
+// Same cap rationale as media below: the 60s TTL at invoke rate
+// would otherwise hold thousands of entries; a PDF open uses one
+// at a time, so 256 is far above legitimate use.
+const MAX_PENDING_FILES = 256;
+
+// Evict soonest-expiring (least recently registered/fetched)
+// entries until the map is below cap; expired entries are the
+// caller's sweep before this runs.
+function evictSoonestExpiring<T extends { expiresAt: number }>(map: Map<string, T>, cap: number): void {
+    while (map.size >= cap) {
+        let oldestId: string | null = null;
+        let oldestExpiry = Infinity;
+        for (const [id, entry] of map) {
+            if (entry.expiresAt < oldestExpiry) {
+                oldestExpiry = entry.expiresAt;
+                oldestId = id;
+            }
+        }
+        if (oldestId === null) break;
+        map.delete(oldestId);
+    }
+}
 
 // Media preview: views:// cannot use the absolute fs path as src (resolves inside the bundle).
 // Multi-fetch (probe/seek/re-request), so entries live longer and support Range. Same
@@ -317,6 +339,7 @@ export function registerFileBytes(
     for (const [id, entry] of pending) {
         if (entry.expiresAt < now) pending.delete(id);
     }
+    evictSoonestExpiring(pending, MAX_PENDING_FILES);
     const id = crypto.randomBytes(32).toString("hex");
     pending.set(id, { path, maxBytes, expiresAt: now + 60_000, identity });
     return {
@@ -333,18 +356,7 @@ export function registerMediaFile(path: string, contentType: string, identity: F
     for (const [id, entry] of media) {
         if (entry.expiresAt < now) media.delete(id);
     }
-    while (media.size >= MAX_MEDIA_FILES) {
-        let oldestId: string | null = null;
-        let oldestExpiry = Infinity;
-        for (const [id, entry] of media) {
-            if (entry.expiresAt < oldestExpiry) {
-                oldestExpiry = entry.expiresAt;
-                oldestId = id;
-            }
-        }
-        if (oldestId === null) break;
-        media.delete(oldestId);
-    }
+    evictSoonestExpiring(media, MAX_MEDIA_FILES);
     const id = crypto.randomBytes(32).toString("hex");
     media.set(id, { path, contentType, expiresAt: now + MEDIA_TTL_MS, identity });
     return `http://127.0.0.1:${port}/media/${id}?t=${token}`;

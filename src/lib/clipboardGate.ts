@@ -7,7 +7,7 @@
 // clipboard read safe; it bounds the residual risk recorded in
 // SECURITY.md.
 
-export interface ClipboardReadGate {
+interface ClipboardReadGate {
     tryAcquire: () => boolean;
 }
 

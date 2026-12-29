@@ -9,7 +9,7 @@ import { DEFAULT_SHORTCUTS, darwinCmdTrigger } from "./shortcutsPolicy.js";
 
 // Settings arrive from the renderer/disk boundary: fields stay
 // unknown and are compared/displayed defensively below.
-export interface ConfirmSettings {
+interface ConfirmSettings {
     shell?: unknown;
     cwd?: unknown;
     pingAddr?: unknown;
@@ -26,7 +26,7 @@ export interface ConfirmSettings {
     [key: string]: unknown;
 }
 
-export interface ShortcutLike {
+interface ShortcutLike {
     type?: unknown;
     enabled?: unknown;
     trigger?: unknown;

@@ -3,7 +3,7 @@
 // dispatch falling back to direct si calls in main. Surviving rapidMs resets the counter
 // (crash, not loop); intentional idle-stops never count.
 
-export interface WorkerBackoffOptions {
+interface WorkerBackoffOptions {
     baseMs?: number;
     maxMs?: number;
     rapidMs?: number;
@@ -11,13 +11,13 @@ export interface WorkerBackoffOptions {
     fallbackCooldownMs?: number;
 }
 
-export interface WorkerExit {
+interface WorkerExit {
     now: number;
     uptimeMs: number;
     intentional?: boolean;
 }
 
-export interface WorkerBackoffDecision {
+interface WorkerBackoffDecision {
     // "respawn" after delayMs, "fallback" (stop forking, run in
     // main), or "none" (intentional stop).
     action: "respawn" | "fallback" | "none";
@@ -25,7 +25,7 @@ export interface WorkerBackoffDecision {
     rapidExits: number;
 }
 
-export interface WorkerBackoff {
+interface WorkerBackoff {
     noteExit(exit: WorkerExit): WorkerBackoffDecision;
     canFork(now: number): boolean;
     // Run si in main now.

@@ -14,11 +14,11 @@ export interface DisplayGeometry {
     workArea: WindowBounds;
 }
 
-export interface GeometrySettings {
+interface GeometrySettings {
     forceFullscreen?: boolean;
 }
 
-export type WindowGeometryPlan =
+type WindowGeometryPlan =
     { fullscreen: true; bounds: { x: number; y: number } | null } | { fullscreen: false; bounds: WindowBounds };
 
 export function planWindowGeometry(settings: GeometrySettings, display: DisplayGeometry): WindowGeometryPlan {

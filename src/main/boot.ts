@@ -10,6 +10,7 @@ import type { SettingKey } from "../lib/settingsSchema.js";
 import { canonicalRealpathSync, FsCapabilities } from "../lib/fsCapabilities.js";
 import { ConfirmQueue } from "../lib/confirmQueue.js";
 import { sanitizeConfirmDetail, sanitizeConfirmText } from "../lib/confirmText.js";
+import { safeLog } from "../lib/safeLog.js";
 import { mirrorAssetsAsync } from "../lib/assetMirror.js";
 import { needsGeometryFallback, planWindowGeometry } from "../lib/windowGeometry.js";
 import { migrateSettingsCwd } from "../lib/migrateCwd.js";
@@ -45,25 +46,15 @@ import type {
 } from "./bootContext.js";
 
 // A prefixed console logger is the whole surface boot/bridge
-// use; no logging dependency in the bundled main process.
+// use; no logging dependency in the bundled main process. The
+// sink itself is lib/safeLog (sanitize + cap, shared with the
+// modules that have no BootContext logger); boot only names
+// the extra levels.
 function makeLogger(): BootLogger {
     const write =
         (level: string) =>
-        (...args: unknown[]): void => {
-            // Sink-side sanitize, once for every caller: reject
-            // messages, unknown settings keys, shell/cwd values and
-            // unknown terminal commands all carry untrusted text, and
-            // a raw newline/ESC in any of them forges log lines or
-            // drives the terminal reading the log. Newlines become
-            // ␊ alone, so no continuation can impersonate a [level]
-            // line; length is capped so one
-            // value cannot flood the log.
-            const raw = args.map((a) => (a instanceof Error ? a.stack || a.message : String(a))).join(" ");
-            const line = sanitizeConfirmText(raw.length > 8192 ? `${raw.slice(0, 8192)}…` : raw);
-            if (level === "fatal" || level === "error") console.error(`[${level}] ${line}`);
-            else if (level === "warn") console.warn(`[${level}] ${line}`);
-            else console.log(`[${level}] ${line}`);
-        };
+        (...args: unknown[]): void =>
+            safeLog.level(level, ...args);
     return {
         fatal: write("fatal"),
         error: write("error"),
@@ -285,7 +276,7 @@ async function validateSettingsSemantics(settings: unknown): Promise<void> {
     }
 }
 
-export interface BootOptions {
+interface BootOptions {
     hooks: BootHooks;
     // Register bridge/RPC handlers against the context. Called
     // after paths/settings/files exist, before the window is

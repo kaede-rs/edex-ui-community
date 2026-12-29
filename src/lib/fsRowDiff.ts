@@ -8,7 +8,7 @@ export interface FsRow {
     html: string;
 }
 
-export interface RowDiffPlan {
+interface RowDiffPlan {
     create: string[];
     changed: string[];
     remove: string[];

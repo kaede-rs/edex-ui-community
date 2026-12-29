@@ -97,8 +97,8 @@ test("terminalServer: upgrade aborted before open does not wedge pending", async
     }
 });
 
-test("editor save: hardlink alias spellings serialize on one mutex", async (t) => {
-    if (process.platform === "win32") return t.skip("POSIX hardlink semantics");
+test("editor save: hardlink alias spellings serialize on one mutex", async () => {
+    // Runs on win32 too: NTFS hardlinks need no privilege.
     const home = tmpDir("edex-save-alias-");
     const target = path.join(home, "note.txt");
     const alias = path.join(home, "alias.txt");

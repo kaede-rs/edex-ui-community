@@ -28,7 +28,7 @@ const MAX_LISTED_ENTRIES = 100000;
 const MAX_PERMANENT_ATTEMPTS = 3;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 
-export interface MigrationSourceOptions {
+interface MigrationSourceOptions {
     platform: string;
     homeDir: string;
     // Electrobun Utils.paths.appData of the running build.
@@ -86,7 +86,7 @@ export function migrationSourceCandidates(options: MigrationSourceOptions): stri
 
 // Pure planning: from old-tree entries + paths already in the new tree, decide copies. Only
 // allowlisted top-level items, regular files, never onto an existing path or under a dest symlink.
-export interface TreeEntry {
+interface TreeEntry {
     rel: string;
     type: "file" | "dir" | "symlink" | "other";
 }

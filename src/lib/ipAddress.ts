@@ -47,15 +47,29 @@ export function isPublicIp(ip: unknown): boolean {
         const [first = 0] = groups;
         if (groups.every((group) => group === 0)) return false; // ::
         if (groups.slice(0, 7).every((group) => group === 0) && groups[7] === 1) return false; // ::1
-        // fe80::/10 link-local, fc00::/7 unique-local, ff00::/8 multicast
+        // fe80::/10 link-local, fec0::/10 site-local (deprecated,
+        // still routed as private where it appears), fc00::/7
+        // unique-local, ff00::/8 multicast
         if ((first & 0xffc0) === 0xfe80) return false;
+        if ((first & 0xffc0) === 0xfec0) return false;
         if ((first & 0xfe00) === 0xfc00) return false;
         if ((first & 0xff00) === 0xff00) return false;
-        // IPv4-mapped ::ffff:0:0/96 in any spelling (dotted,
-        // hex ::ffff:7f00:1, fully expanded): classify by the
-        // embedded IPv4, never as a public IPv6.
-        if (groups.slice(0, 5).every((group) => group === 0) && groups[5] === 0xffff) {
+        // Embedded-IPv4 forms classify by the embedded address,
+        // never as a public IPv6: IPv4-mapped ::ffff:0:0/96 and
+        // IPv4-compatible ::0:0/96 (:: and ::1 handled above), in
+        // any spelling (dotted, hex, fully expanded).
+        if (groups.slice(0, 5).every((group) => group === 0) && (groups[5] === 0xffff || groups[5] === 0)) {
             return isPublicIpv4((groups[6] as number) >> 8, (groups[6] as number) & 0xff);
+        }
+        // NAT64 well-known prefix 64:ff9b::/96 embeds the IPv4 in
+        // the low 32 bits; the local-use 64:ff9b:1::/48 embeds it
+        // split across the suffix, so the whole prefix is
+        // non-public rather than decoding a private target.
+        if (groups[0] === 0x64 && groups[1] === 0xff9b) {
+            if (groups[2] === 1) return false;
+            if (groups.slice(2, 6).every((group) => group === 0)) {
+                return isPublicIpv4((groups[6] as number) >> 8, (groups[6] as number) & 0xff);
+            }
         }
         return true;
     }

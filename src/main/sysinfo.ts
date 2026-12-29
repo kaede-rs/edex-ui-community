@@ -8,14 +8,18 @@ import * as os from "node:os";
 import { safeParseSysinfoCall } from "../lib/sysinfoSchema.js";
 import { createWorkerBackoff } from "../lib/workerBackoff.js";
 import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue, hasCpuTemperature } from "../lib/siPollSchedule.js";
+import { isProcessViewType, processViewsBundle, transformSysinfoResult } from "../lib/sysinfoViews.js";
 
-export type SysinfoPush = (channel: string, payload: unknown) => void;
+type SysinfoPush = (channel: string, payload: unknown) => void;
 
-export type SysinfoLogger = Record<"info" | "warn" | "error", (...args: unknown[]) => void>;
+type SysinfoLogger = Record<"info" | "warn" | "error", (...args: unknown[]) => void>;
 
-export interface SysinfoServiceOptions {
+interface SysinfoServiceOptions {
     // Test seam: replaces worker dispatch entirely (cache, dedupe,
-    // views and poller still run). Production leaves it unset.
+    // views and poller still run). Receives the dispatch type,
+    // including the internal "processesViews" bundle request; may
+    // return the raw si shape, main transforms it fail-closed.
+    // Production leaves it unset.
     execute?: (type: string, args: readonly unknown[]) => Promise<unknown>;
     // Injectable for tests; defaults to the running platform.
     // Drives poll-schedule platform exclusions (win32 cpuTemperature).
@@ -56,17 +60,6 @@ interface QueuedRequest {
     reject: (err: Error) => void;
     timer: NodeJS.Timeout;
     workerId: number;
-}
-
-interface ProcessRow {
-    pid: number;
-    name: string;
-    cpu: number;
-    mem: number;
-    // Full-list (process modal) fields; absent in top views.
-    user?: string;
-    state?: string;
-    started?: string;
 }
 
 type SiModule = Record<string, (...args: unknown[]) => Promise<unknown>>;
@@ -120,7 +113,6 @@ export class SysinfoService {
     // back-to-back, saturating the worker. 100ms bounds overload to 10/s with at most 100ms
     // staleness; normal grid delay unaffected. Event-driven refreshes still tick immediately.
     private static readonly POLL_MIN_DELAY_MS = 100;
-    private static readonly PROCESS_VIEWS = new Set(["processesTop", "processesAggTop", "processesCount"]);
 
     private readonly workers = new Map<number, WorkerEntry>();
     private readonly queue = new Map<number, QueuedRequest>();
@@ -615,7 +607,11 @@ export class SysinfoService {
                 powerShell.powerShellStart?.();
                 this.fallbackPowerShellStarted = true;
             }
-            const method = si[type] as (...args: unknown[]) => Promise<unknown>;
+            // Fallback mirrors the worker: bundle/view requests
+            // run processes() and trim here, so the cache holds
+            // views, never the full list.
+            const siType = type === "processesViews" || isProcessViewType(type) ? "processes" : type;
+            const method = si[siType] as (...args: unknown[]) => Promise<unknown>;
             this.fallbackInFlight++;
             // Same bound as the worker path: a hung si call must
             // reject its caller (clearing the dedupe entry) instead
@@ -634,7 +630,7 @@ export class SysinfoService {
             let timer: NodeJS.Timeout | undefined;
             let rejectPending: ((err: Error) => void) | undefined;
             try {
-                return await Promise.race([
+                const raw = await Promise.race([
                     call,
                     new Promise<never>((_resolve, reject) => {
                         rejectPending = reject;
@@ -651,6 +647,11 @@ export class SysinfoService {
                         timer.unref();
                     }),
                 ]);
+                if (type === "processesViews") return processViewsBundle(raw);
+                if (isProcessViewType(type) || type === "processes" || type === "networkConnections") {
+                    return transformSysinfoResult(type, raw);
+                }
+                return raw;
             } finally {
                 clearTimeout(timer);
                 if (rejectPending) this.fallbackPending.delete(rejectPending);
@@ -696,16 +697,14 @@ export class SysinfoService {
         });
     }
 
-    // Trimmed processes() views: full list stays in main cache; renderer gets top rows/count only
-    // (largest recurring RPC payload). processesAggTop (same-name cpu/mem merged) computed here
-    // instead of shipping the full list every 2s for the renderer to merge.
+    // Trimmed views are computed worker-side (lib/sysinfoViews)
+    // so the full list never clones into main; this re-transform
+    // is the fail-closed check on what arrived (idempotent on
+    // trimmed views, and the path raw execute-seam results take).
+    // A bundle value unwraps to the requested view first.
     private transformResult(type: string, value: unknown): unknown {
         if (
-            (type === "processes" ||
-                type === "processesTop" ||
-                type === "processesAggTop" ||
-                type === "processesCount" ||
-                type === "networkConnections") &&
+            (type === "processes" || isProcessViewType(type) || type === "networkConnections") &&
             value !== null &&
             typeof value === "object"
         ) {
@@ -714,76 +713,12 @@ export class SysinfoService {
                 views = new Map();
                 this.transformMemo.set(value, views);
             }
-            if (!views.has(type)) views.set(type, this.computeProcessView(type, value));
-            return views.get(type);
-        }
-        return value;
-    }
-
-    private computeProcessView(type: string, value: unknown): unknown {
-        if (type === "networkConnections") {
-            // Sole consumer (LocationGlobe) reads peeraddress+state
-            // of ESTABLISHED rows; si rows also carry local
-            // address/port, protocol and pid per connection, shipped
-            // untrimmed every 5s. Keep the two fields, same names.
-            // Fail closed like the processes views below: a
-            // malformed result ships the empty shape, never the
-            // raw si payload (pid/local address per connection).
-            if (!Array.isArray(value)) return [];
-            return value
-                .filter((conn) => conn !== null && typeof conn === "object")
-                .map((conn) => {
-                    const { peeraddress, state } = conn as { peeraddress: unknown; state: unknown };
-                    return { peeraddress, state };
-                });
-        }
-        if (type === "processesCount") {
-            const all = (value as { all?: unknown }).all;
-            return { all: typeof all === "number" && Number.isFinite(all) ? all : 0 };
-        }
-        // Fail closed: a non-array list means the si result is
-        // malformed, and passing it through would ship whatever
-        // fields it carries (command/params can embed secrets).
-        // The empty shape matches the renderer's fallback.
-        const rawList = (value as { list?: unknown }).list;
-        if (!Array.isArray(rawList)) return { all: 0, list: [] };
-        if (type === "processes") {
-            // Modal renders pid/name/user/cpu/mem/state/started only; si rows also carry command/params/path
-            // (full argv, can embed secrets) per process. Drop unused fields; counts ride unchanged.
-            return {
-                ...(value as Record<string, unknown>),
-                list: (rawList as ProcessRow[]).map(({ pid, name, user, cpu, mem, state, started }) => ({
-                    pid,
-                    name,
-                    user,
-                    cpu,
-                    mem,
-                    state,
-                    started,
-                })),
-            };
-        }
-        if (type === "processesTop" || type === "processesAggTop") {
-            let list = [...(rawList as ProcessRow[])];
-            if (type === "processesAggTop") {
-                list.sort((a, b) => a.pid - b.pid);
-                const byName = new Map<string, ProcessRow>();
-                for (const proc of list) {
-                    const first = byName.get(proc.name);
-                    if (first) {
-                        first.cpu += proc.cpu;
-                        first.mem += proc.mem;
-                    } else {
-                        byName.set(proc.name, { pid: proc.pid, name: proc.name, cpu: proc.cpu, mem: proc.mem });
-                    }
-                }
-                list = [...byName.values()];
+            if (!views.has(type)) {
+                const record = value as Record<string, unknown>;
+                const inner = isProcessViewType(type) && type in record && !("list" in record) ? record[type] : value;
+                views.set(type, transformSysinfoResult(type, inner));
             }
-            list = list
-                .sort((a, b) => (b.cpu - a.cpu) * 100 + b.mem - a.mem)
-                .slice(0, 25)
-                .map(({ pid, name, cpu, mem }) => ({ pid, name, cpu, mem }));
-            return { ...(value as Record<string, unknown>), list };
+            return views.get(type);
         }
         return value;
     }
@@ -799,7 +734,10 @@ export class SysinfoService {
         if (type === "cpuTemperature" && this.poller.excludedTypes.has(type)) {
             return Promise.resolve({ main: null, cores: [], max: null });
         }
-        const siType = SysinfoService.PROCESS_VIEWS.has(type) ? "processes" : type;
+        // Views share one bundle dispatch (one worker execution,
+        // three trimmed views back), as they shared one
+        // processes() execution before the transform moved.
+        const siType = isProcessViewType(type) ? "processesViews" : type;
         const key = `${siType}:${JSON.stringify(normalizedArgs)}`;
         const ttl = SysinfoService.CACHE_TTL_MS[type];
         if (ttl !== undefined) {
@@ -822,8 +760,10 @@ export class SysinfoService {
                     }
                     // Shared entries (processes views) expire at the shortest view TTL: longest let processesCount's
                     // 4.9s TTL serve stale data to processesTop (1.9s).
+                    const sharedCap =
+                        siType === "processesViews" ? (SysinfoService.CACHE_TTL_MS.processes as number) : ttl;
                     this.cache.set(key, {
-                        expires: Date.now() + Math.min(ttl, SysinfoService.CACHE_TTL_MS[siType] ?? ttl),
+                        expires: Date.now() + Math.min(ttl, sharedCap),
                         value,
                     });
                 }

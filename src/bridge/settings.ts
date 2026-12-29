@@ -6,6 +6,7 @@ import { isDeniedSettingsEnvKey } from "../lib/settingsNormalize.js";
 import { deleteGeoDb } from "../lib/geoDbDownload.js";
 import { createShortcutsCapper } from "../lib/shortcutsPolicy.js";
 import { MAXMIND_UNCHANGED } from "../shared/settingsSecrets.js";
+import { sanitizeConfirmText } from "../lib/confirmText.js";
 import { registerInvoke } from "../main/rpcRegistry.js";
 import type { BootContext } from "../main/bootContext.js";
 
@@ -31,7 +32,14 @@ export function registerSettingsBridge(ctx: BootContext): void {
         }
         return settings;
     });
-    registerInvoke("settings", "saveSettings", async (settings) => {
+    // Saves serialize on a mutex: the confirm dialog is a long
+    // await, and a second save landing inside it would be
+    // overwritten by the first save's stale payload (lost
+    // update) once its dialog allows. Queued saves re-read the
+    // baseline when their turn comes.
+    let saveQueue: Promise<unknown> = Promise.resolve();
+    let savesPending = 0;
+    const saveSettings = async (settings: unknown): Promise<boolean> => {
         let baselineUnreadable = false;
         const readOnDisk = (): unknown => {
             try {
@@ -196,6 +204,18 @@ export function registerSettingsBridge(ctx: BootContext): void {
             );
         }
         return true;
+    };
+    registerInvoke("settings", "saveSettings", (settings) => {
+        // The queue sits before the confirm queue's own pending
+        // bound, so cap it here too: the editor awaits one save
+        // at a time, and an invoke-rate flood must not pile up
+        // payloads (and dialogs) behind a single open confirm.
+        if (savesPending >= 8) reject("saveSettings denied: too many saves already queued");
+        savesPending++;
+        const run = saveQueue.then(() => saveSettings(settings));
+        // A refused save must not poison the queue for the next.
+        saveQueue = run.catch(() => undefined).finally(() => savesPending--);
+        return run;
     });
     // Truncate here too (warn once): the renderer keeps this
     // list and re-sends it to registerAll on every focus, so it
@@ -274,7 +294,10 @@ export function registerSettingsOverrides(ctx: BootContext): void {
                     title: `Allow ${kind} switch?`,
                     detail:
                         `The UI requested switching the ${kind} for this session:\n\n` +
-                        `${kind}: ${effective ?? "(unknown)"} -> ${next}`,
+                        // effective can be a stored-file value: sanitize
+                        // like every dialog value, or its newlines forge
+                        // structural dialog lines.
+                        `${kind}: ${effective === undefined ? "(unknown)" : sanitizeConfirmText(effective)} -> ${next}`,
                     refusalAction: `${kind} override`,
                     key: JSON.stringify([kind, effective ?? null, storedKnown, next]),
                 };

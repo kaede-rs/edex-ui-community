@@ -6,7 +6,7 @@
 // launch); anything else aborts and stays running rather than
 // guessing an argv layout that could lose the loader environment
 // or double-launch beside this instance.
-export type RelaunchShape = "bun-entry" | "bun-without-entry" | "launcher" | "launcher-with-entry" | "unknown";
+type RelaunchShape = "bun-entry" | "bun-without-entry" | "launcher" | "launcher-with-entry" | "unknown";
 
 // argv is process.argv.slice(1): the entry candidate is argv[0].
 // entryIsFile is injected so classification stays pure in tests.

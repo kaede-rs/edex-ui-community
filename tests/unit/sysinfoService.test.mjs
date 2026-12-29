@@ -54,7 +54,7 @@ test("processes views derive from one processes() execution, top-25 trimmed", as
     }));
     const svc = fakeService(async (type) => {
         executions++;
-        assert.equal(type, "processes");
+        assert.equal(type, "processesViews");
         return { all: 40, running: 1, list };
     });
     const [top, agg, count] = await Promise.all([
@@ -86,7 +86,7 @@ test("poller pushes changed values once, diff-gated, exact payload shape", async
             loadExecutions++;
             return { currentLoad: load };
         }
-        if (type === "processes") return { all: 0, list: [] };
+        if (type === "processesViews") return { all: 0, list: [] };
         if (type === "networkStats") return [{ iface: "eth0" }];
         return {};
     }, pushes);
@@ -133,7 +133,7 @@ test("poller timer wakes at next due entry, not on a 250ms interval", async () =
     const loadRunsAt = [];
     const svc = fakeService(async (type) => {
         if (type === "currentLoad") loadRunsAt.push(Date.now());
-        if (type === "processes") return { all: 0, list: [] };
+        if (type === "processesViews") return { all: 0, list: [] };
         return {};
     });
     try {
@@ -167,7 +167,7 @@ test("poller timer has a minimum delay when entries are overdue", async () => {
     let loadExecutions = 0;
     const svc = fakeService(async (type) => {
         if (type === "currentLoad") loadExecutions++;
-        if (type === "processes") return { all: 0, list: [] };
+        if (type === "processesViews") return { all: 0, list: [] };
         return {};
     });
     try {

@@ -8,7 +8,17 @@ import { normalizeEnv } from "../../src/lib/settingsNormalize.ts";
 import { sanitizeConfirmText } from "../../src/lib/confirmText.ts";
 import { registerFsBridge } from "../../src/bridge/fs.ts";
 import { resetRPCRegistry } from "../../src/main/rpcRegistry.ts";
-import { tmpDir } from "./fsHelpers.mjs";
+import { tmpDir, trySymlink } from "./fsHelpers.mjs";
+
+// Removing a directory symlink: unlink on POSIX, rmdir on
+// Windows (where unlink refuses directory links).
+function removeDirLink(link) {
+    try {
+        fs.unlinkSync(link);
+    } catch {
+        fs.rmdirSync(link);
+    }
+}
 
 function fsBridge(caps, confirmInMain = async () => ({ allowed: true })) {
     resetRPCRegistry();
@@ -27,7 +37,6 @@ function fsBridge(caps, confirmInMain = async () => ({ allowed: true })) {
 }
 
 test("save-after-delete: parent swapped for a ~/.ssh symlink is denied", (t) => {
-    if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
     const home = tmpDir("edex-parent-swap-");
     fs.mkdirSync(path.join(home, ".ssh"));
     fs.mkdirSync(path.join(home, "sub"));
@@ -41,27 +50,27 @@ test("save-after-delete: parent swapped for a ~/.ssh symlink is denied", (t) => 
     // path is unchanged and the file is missing there, so a
     // spelled-path-only sensitive check used to pass.
     fs.rmSync(path.join(home, "sub"), { recursive: true });
-    fs.symlinkSync(path.join(home, ".ssh"), path.join(home, "sub"), "dir");
+    if (!trySymlink(path.join(home, ".ssh"), path.join(home, "sub"), "dir"))
+        return t.skip("symlink creation needs privilege");
     assert.equal(caps.isSensitive(note), true);
     assert.equal(caps.canWrite(note), false);
     assert.equal(caps.resolveWriteTarget(note), path.join(fs.realpathSync(home), ".ssh", "authorized_keys"));
     // A swap to an innocent in-root dir is denied too: recreation is
     // only at the exact target that was read.
-    fs.unlinkSync(path.join(home, "sub"));
+    removeDirLink(path.join(home, "sub"));
     fs.symlinkSync(path.join(home, "other"), path.join(home, "sub"), "dir");
     assert.equal(caps.canWrite(note), false);
     // Restoring the real parent makes save-after-delete work again.
-    fs.unlinkSync(path.join(home, "sub"));
+    removeDirLink(path.join(home, "sub"));
     fs.mkdirSync(path.join(home, "sub"));
     assert.equal(caps.canWrite(note), true);
 });
 
-test("hardlink alias: write and read confirm explicitly, refusal blocks both", async (t) => {
-    // win32: NTFS hardlink creation needs no privilege, so this
-    // could run there; it skips because nlink/dev/ino identity
-    // and the .ssh sensitivity verdict under case-folded path
-    // matching are not yet verified on the Windows leg.
-    if (process.platform === "win32") return t.skip("win32: hardlink/POSIX path semantics");
+test("hardlink alias: write and read confirm explicitly, refusal blocks both", async () => {
+    // Runs on win32 too: NTFS hardlinks need no privilege, and
+    // the Windows leg is where nlink/dev/ino identity and the
+    // .ssh sensitivity verdict under case-folded matching get
+    // verified (same shape as uncConfirm's hardlink tests).
     const home = tmpDir("edex-hardlink-");
     fs.mkdirSync(path.join(home, ".ssh"));
     const secret = path.join(home, ".ssh", "id_rsa");
@@ -96,12 +105,11 @@ test("hardlink alias: write and read confirm explicitly, refusal blocks both", a
 });
 
 test("write confirmation: real target, old -> new size, preview + hash shown", async (t) => {
-    if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
     const home = tmpDir("edex-write-size-");
     const rc = path.join(home, ".bashrc");
     fs.writeFileSync(rc, "12345");
     const link = path.join(home, "note.txt");
-    fs.symlinkSync(rc, link, "file");
+    if (!trySymlink(rc, link, "file")) return t.skip("symlink creation needs privilege");
     const caps = new FsCapabilities({ seedRoots: [home] });
     caps.recordRead(link);
     const confirms = [];
@@ -118,7 +126,11 @@ test("write confirmation: real target, old -> new size, preview + hash shown", a
 
 test("log sink: boot logger sanitizes every line (newline/ESC forgery)", () => {
     const boot = fs.readFileSync(new URL("../../src/main/boot.ts", import.meta.url), "utf-8");
-    assert.match(boot, /const line = sanitizeConfirmText\(raw\.length > 8192/);
+    // Boot's logger is lib/safeLog at extra levels, not a second
+    // sink: the sanitize+cap line lives there, boot delegates.
+    assert.match(boot, /safeLog\.level\(level, \.\.\.args\)/);
+    const safeLog = fs.readFileSync(new URL("../../src/lib/safeLog.ts", import.meta.url), "utf-8");
+    assert.match(safeLog, /const line = sanitizeConfirmText\(raw\.length > 8192/);
     // The sink transform itself: forged lines collapse to one line, ESC dies.
     const forged = sanitizeConfirmText("evil\n[info] forged\x1b[31mred");
     assert.ok(forged.includes("\u240a[info] forged"));
@@ -163,11 +175,10 @@ test("listDir: cap enforced while reading, oversized dir rejected", { timeout: 6
     await assert.rejects(call("listDir", home), /more than 20000 entries/);
 });
 
-test("readFile: growth past the cap during the read is rejected", async (t) => {
-    // win32: same unverified nlink/identity reporting as the
-    // hardlink-alias test above; the confirm window this fixture
-    // relies on is the hardlink dialog.
-    if (process.platform === "win32") return t.skip("win32: hardlink/POSIX path semantics");
+test("readFile: growth past the cap during the read is rejected", async () => {
+    // Runs on win32 too (NTFS hardlinks need no privilege);
+    // the confirm window this fixture relies on is the
+    // hardlink dialog.
     const home = tmpDir("edex-readgrow-");
     const file = path.join(home, "big.txt");
     const alias = path.join(home, "big-alias.txt");
@@ -185,20 +196,19 @@ test("readFile: growth past the cap during the read is rejected", async (t) => {
 });
 
 test("grantMount: symlink swapped to another mount during the dialog grants nothing", async (t) => {
-    if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
     const base = tmpDir("edex-grant-swap-");
     const mountA = path.join(base, "a");
     const mountB = path.join(base, "b");
     fs.mkdirSync(mountA);
     fs.mkdirSync(mountB);
     const link = path.join(base, "link");
-    fs.symlinkSync(mountA, link, "dir");
+    if (!trySymlink(mountA, link, "dir")) return t.skip("symlink creation needs privilege");
     const caps = new FsCapabilities({ mountRoots: [mountA, mountB] });
     // The bridge refresher would replace these with the host's real
     // mounts; pin the fixture set for this instance only.
     caps.setMountRoots = () => {};
     const call = fsBridge(caps, async () => {
-        fs.unlinkSync(link);
+        removeDirLink(link);
         fs.symlinkSync(mountB, link, "dir");
         return { allowed: true };
     });
@@ -251,7 +261,6 @@ test("grantMount: mount known by alias spelling matches its real form (darwin /v
 });
 
 test("listDir: directory swapped mid-listing returns and records nothing", async (t) => {
-    if (process.platform === "win32") return t.skip("win32: symlink creation needs privilege");
     const home = tmpDir("edex-list-swap-");
     const dirA = path.join(home, "a");
     const dirB = path.join(home, "b");
@@ -260,7 +269,7 @@ test("listDir: directory swapped mid-listing returns and records nothing", async
     fs.writeFileSync(path.join(dirA, "a.txt"), "a");
     fs.writeFileSync(path.join(dirB, "b.txt"), "b");
     const link = path.join(home, "link");
-    fs.symlinkSync(dirA, link, "dir");
+    if (!trySymlink(dirA, link, "dir")) return t.skip("symlink creation needs privilege");
     const caps = new FsCapabilities({ seedRoots: [home] });
     const call = fsBridge(caps);
     const originalLstat = fs.promises.lstat;
@@ -268,7 +277,7 @@ test("listDir: directory swapped mid-listing returns and records nothing", async
     fs.promises.lstat = async (...args) => {
         if (!swapped) {
             swapped = true;
-            fs.unlinkSync(link);
+            removeDirLink(link);
             fs.symlinkSync(dirB, link, "dir");
         }
         return originalLstat(...args);

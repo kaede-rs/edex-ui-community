@@ -6,12 +6,12 @@
 // A live Terminal is told apart from the {} reservation placeholder
 // by its close method; shutdown also clears onclosed so teardown
 // does not re-enter the exit path.
-export interface TerminalSlotHolder {
+interface TerminalSlotHolder {
     close?: () => void;
     onclosed?: (code: number, signal?: number) => void;
 }
 
-export type TerminalSlot = TerminalSlotHolder | null;
+type TerminalSlot = TerminalSlotHolder | null;
 
 export type ExtraTerminals = Record<string, TerminalSlot>;
 

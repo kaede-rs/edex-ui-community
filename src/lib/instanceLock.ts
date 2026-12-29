@@ -20,7 +20,7 @@ export interface InstanceLock {
     onFocusRequest: (callback: () => void) => void;
 }
 
-export interface AcquireInstanceLockOptions {
+interface AcquireInstanceLockOptions {
     // Relaunch handoff: parent spawns child while holding the lock, then releases; child waits up
     // to waitMs for the holder to go away instead of focusing it and exiting. Normal launches: 0.
     waitMs?: number;
@@ -195,13 +195,17 @@ function createLockFile(lockFile: string, record: LockRecord): void {
 function restoreDisplacedLock(
     lockFile: string,
     movedName: string,
-    movedRaw: string,
+    // Null = the moved record could not be read back, so its
+    // bytes are unknown: only the link restore (which moves the
+    // file itself) is safe; a copy would write an empty record.
+    movedRaw: string | null,
     linkSync: (from: string, to: string) => void
 ): boolean {
     try {
         linkSync(movedName, lockFile);
         return true;
     } catch {
+        if (movedRaw === null) return false;
         try {
             const fd = fs.openSync(lockFile, "wx");
             try {
@@ -344,20 +348,25 @@ export async function acquireInstanceLock(
                     } catch {
                         return; // Already gone; nothing to release.
                     }
-                    let movedRaw = "";
+                    let movedRaw: string | null = null;
                     let moved: LockRecord | null = null;
                     let movedGone = false;
                     try {
                         movedRaw = readLockRaw(releaseName);
                         moved = parseLockRecord(movedRaw);
-                    } catch {
-                        movedGone = true;
+                    } catch (err) {
+                        // ENOENT: the moved file vanished, nothing
+                        // to restore. Any other failure (oversized,
+                        // unreadable, non-regular) leaves ownership
+                        // unproven: it may be a successor's lock, so
+                        // it goes back instead of being deleted.
+                        movedGone = (err as NodeJS.ErrnoException).code === "ENOENT";
                     }
                     if (!movedGone && moved?.token !== token) {
                         // Displaced a successor (or its half-written
-                        // record): restore it; if a third lock
-                        // retook the slot, leave the moved file as
-                        // that holder's only record.
+                        // or unreadable record): restore it; if a
+                        // third lock retook the slot, leave the
+                        // moved file as that holder's only record.
                         if (!restoreDisplacedLock(lockFile, releaseName, movedRaw, linkSync)) return;
                     }
                     try {
@@ -462,15 +471,25 @@ export async function acquireInstanceLock(
                 continue;
             }
             let moved: LockRecord | null = null;
-            let movedRaw = "";
+            let movedRaw: string | null = null;
             let movedGone = false;
             let movedMtimeMs = 0;
             try {
                 movedRaw = readLockRaw(staleName);
                 moved = parseLockRecord(movedRaw);
                 movedMtimeMs = fs.statSync(staleName).mtimeMs;
-            } catch {
-                movedGone = true;
+            } catch (err) {
+                // As in release(): only ENOENT proves the moved
+                // file is gone; an unreadable one may be a live
+                // successor and is restored below, not deleted.
+                movedGone = (err as NodeJS.ErrnoException).code === "ENOENT";
+                if (!movedGone) {
+                    try {
+                        movedMtimeMs = fs.statSync(staleName).mtimeMs;
+                    } catch {
+                        movedGone = true;
+                    }
+                }
             }
             const isStaleRecord =
                 !movedGone &&
@@ -483,6 +502,13 @@ export async function acquireInstanceLock(
                       moved.createdAt === record.createdAt);
             if (!isStaleRecord) {
                 const restored = !movedGone && restoreDisplacedLock(lockFile, staleName, movedRaw, linkSync);
+                if (!restored && !movedGone && movedRaw === null) {
+                    // Unreadable displaced lock that could not be
+                    // put back: leave it as its holder's record
+                    // and bow out, like the live-holder case below.
+                    requestFocus();
+                    return null;
+                }
                 if (!restored && !movedGone && moved !== null && lockHolderAlive(moved, staleName)) {
                     // A live holder's lock was displaced and cannot be put back (third lock took the slot, or both
                     // restore paths refused). Deleting + retrying could leave two holders, so bow out: leave the

@@ -29,17 +29,21 @@ function requireHttpUrl(urlString: unknown, reject: BootContext["reject"]): stri
 }
 
 // The only legitimate openExternal caller is the update checker
-// linking to this project's GitHub release (bridge/update.ts pins
-// the same shape). That opens directly; any other http(s) URL a
-// renderer asks for confirms in main showing the destination, so
-// script cannot silently send the user to a phishing/download page.
+// linking to this project's GitHub release page. That page shape
+// (list, latest, or one tag; no query/fragment) opens directly;
+// any other http(s) URL a renderer asks for confirms in main
+// showing the destination, so script cannot silently send the
+// user to a phishing page or start a download — the update
+// checker's direct installer asset URL confirms like the rest.
 function isTrustedExternalUrl(urlString: string): boolean {
     try {
         const parsed = new URL(urlString);
         return (
             parsed.protocol === "https:" &&
             parsed.host === "github.com" &&
-            parsed.pathname.startsWith("/kaede-rs/edex-ui-community/releases/")
+            !parsed.search &&
+            !parsed.hash &&
+            /^\/kaede-rs\/edex-ui-community\/releases\/(latest|tag\/[^/]+)?\/?$/.test(parsed.pathname)
         );
     } catch {
         return false;
@@ -96,6 +100,14 @@ export function registerShellBridge(ctx: BootContext): void {
             }
             const stat = await fs.promises.stat(resolved).catch(() => null);
             if (!stat) reject("openPath denied: path does not exist");
+            // Only directories and regular files have an OS
+            // association worth opening; a FIFO/socket/device
+            // handed to the opener can block or drive a handler
+            // that reads it. Re-inspected before opening, so a
+            // swap to one during the dialog is caught too.
+            if (!stat!.isDirectory() && !stat!.isFile()) {
+                reject("openPath denied: path is not a regular file or directory");
+            }
             const realResolved = await fs.promises.realpath(resolved).catch(() => resolved);
             const isDirectory = stat!.isDirectory();
             // A bundle can hide behind a plain folder name; the

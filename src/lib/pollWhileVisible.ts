@@ -1,7 +1,7 @@
 // Shared polling: run fn on an interval, never while the document is hidden (panels/charts/
 // globe stop when minimized/other workspace). One guard copy instead of one per panel.
 
-export interface StoppableChart {
+interface StoppableChart {
     stop: () => void;
     start: () => void;
 }

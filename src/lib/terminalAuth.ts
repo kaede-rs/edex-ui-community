@@ -29,7 +29,7 @@ function tokenFromProtocols(headerValue: unknown): string | null {
 // The request fields this policy reads.
 // Fields stay unknown: they arrive from the network boundary and
 // are validated here, not trusted from the caller.
-export interface TerminalClientInfo {
+interface TerminalClientInfo {
     remoteAddress?: unknown;
     protocols?: unknown;
 }

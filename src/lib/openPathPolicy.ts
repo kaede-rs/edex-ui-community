@@ -405,7 +405,7 @@ export function hasWriteConfirmExtension(name: string): boolean {
     return allExtensionsOf(name).some((ext) => WRITE_CONFIRM_EXTENSIONS.has(ext));
 }
 
-export interface OpenPathTarget {
+interface OpenPathTarget {
     // Basename of the target as spelled by the caller.
     name: string;
     // Realpath basename judged alongside the spelled name: a symlink "notes.txt" -> "evil.app" must
@@ -419,7 +419,7 @@ export interface OpenPathTarget {
     platform?: string;
 }
 
-export interface OpenPathVerdict {
+interface OpenPathVerdict {
     action: "allow" | "deny" | "confirm";
     extension: string;
     reason: string;

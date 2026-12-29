@@ -96,7 +96,7 @@ export function parseLinuxMountRoots(mountsText: string): string[] {
 // are discarded, TTL runs from completion (start-based re-probed 0.5s later, stacking hangs),
 // and no new probe starts while a timed-out one is still pending — up to the latch cap, so a
 // probe that never settles cannot stop refresh for the rest of the session.
-export interface MountRootRefresherOptions {
+interface MountRootRefresherOptions {
     probe: () => Promise<string[]>;
     apply: (roots: string[]) => void;
     onError: (err: unknown) => void;

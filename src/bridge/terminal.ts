@@ -7,7 +7,7 @@ import { formatTerminalDimension } from "../lib/terminalSize.js";
 import { registerInvoke, registerSend } from "../main/rpcRegistry.js";
 import type { BootContext } from "../main/bootContext.js";
 
-export interface TerminalLike {
+interface TerminalLike {
     port: number;
     token: string;
     whenListening: Promise<void>;
@@ -26,7 +26,7 @@ export interface TerminalLike {
     ondisconnected: (code: number, reason: unknown) => void;
 }
 
-export interface TerminalSpawnOptions {
+interface TerminalSpawnOptions {
     shell: string;
     params: string[];
     cwd: string;
@@ -36,7 +36,7 @@ export interface TerminalSpawnOptions {
     onPush: (channel: string, ...args: unknown[]) => void;
 }
 
-export interface TerminalSpawnDeps {
+interface TerminalSpawnDeps {
     Terminal: new (options: TerminalSpawnOptions) => TerminalLike;
     settings: { shell: string; shellArgs: string[]; cwd: string };
     cleanEnv: Record<string, string | undefined>;

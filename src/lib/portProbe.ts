@@ -4,7 +4,7 @@
 import * as net from "node:net";
 
 // Injection point: only the server surface the probe touches.
-export interface PortProbeNet {
+interface PortProbeNet {
     createServer(): {
         once(event: "error", listener: () => void): unknown;
         listen(port: number, host: string, callback: () => void): unknown;

@@ -2,7 +2,7 @@
 import { registerInvoke, registerSend } from "../main/rpcRegistry.js";
 import type { BootContext } from "../main/bootContext.js";
 
-export interface SysinfoLike {
+interface SysinfoLike {
     call(type: unknown, ...args: unknown[]): Promise<unknown>;
     subscribe(): void;
     setActive(active: boolean): void;

@@ -6,7 +6,7 @@
 // chart-fed 1s); processesViews is one processes() fanned out to top/agg/count. networkStats
 // needs the iface from the renderer, skipped until known.
 
-export interface SiPollEntry {
+interface SiPollEntry {
     type: string;
     intervalMs: number;
     needsIface?: boolean;

@@ -6,7 +6,7 @@
 // caller's wording via label/statusLabel.
 import * as https from "node:https";
 
-export interface HttpsJsonOptions {
+interface HttpsJsonOptions {
     host: string;
     path: string;
     headers?: Record<string, string>;

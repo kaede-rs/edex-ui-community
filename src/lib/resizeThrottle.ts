@@ -22,7 +22,7 @@ export function sameWindowSize(a: WindowSize | null, b: WindowSize | null): bool
     return a !== null && b !== null && a.width === b.width && a.height === b.height && a.dpr === b.dpr;
 }
 
-export interface FrameThrottlerDeps {
+interface FrameThrottlerDeps {
     requestFrame: (callback: () => void) => number;
     cancelFrame: (id: number) => void;
     setTimer: (callback: () => void, ms: number) => ReturnType<typeof setTimeout>;

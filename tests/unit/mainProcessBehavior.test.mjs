@@ -108,7 +108,7 @@ test("sysinfo: a poll tick resolving after dispose does not push", async () => {
     const svc = new SysinfoService((channel, payload) => pushes.push({ channel, payload }), {
         execute: async (type) => {
             await gate;
-            return type === "processes" ? { all: 0, list: [] } : { type };
+            return type === "processesViews" ? { all: 0, list: [] } : { type };
         },
     });
     svc.subscribe();
@@ -126,7 +126,7 @@ test("sysinfo: win32 poller never executes cpuTemperature (renderer discards it 
         platform: "win32",
         execute: async (type) => {
             executed.push(type);
-            return type === "processes" ? { all: 0, list: [] } : { type };
+            return type === "processesViews" ? { all: 0, list: [] } : { type };
         },
     });
     try {

@@ -8,7 +8,7 @@
 // detail is not the approved content) and no dialog timeout (the native dialog cannot be
 // withdrawn, so a late Allow could land on a stale request).
 
-export interface ConfirmQueueOptions {
+interface ConfirmQueueOptions {
     now?: () => number;
     cancelCooldownMs?: number;
     maxPending?: number;
@@ -24,7 +24,7 @@ export interface ConfirmQueueOptions {
 // ~32KiB dialog no one can actually review.
 export const MAX_CONFIRM_DETAIL_CHARS = 16384 + 512;
 
-export type ConfirmRefusalReason =
+type ConfirmRefusalReason =
     "cancelled" | "rate-limited" | "queue-full" | "cancel-cooldown" | "dialog-error" | "detail-too-large";
 
 export interface ConfirmResult {
@@ -56,7 +56,7 @@ export function confirmRefusalMessage(action: string, result: ConfirmResult): st
 // One judged confirmation: dialog text plus a key identifying
 // the exact diff shown, so a baseline that moved during the
 // dialog (fresh key) re-confirms instead of riding the approval.
-export interface BaselineConfirmation {
+interface BaselineConfirmation {
     title: string;
     detail: string;
     // Action named in the refusal message ("settings save", ...).
@@ -64,7 +64,7 @@ export interface BaselineConfirmation {
     key: string;
 }
 
-export interface ConfirmBaselineChangeOptions {
+interface ConfirmBaselineChangeOptions {
     // Read the current baseline and judge it: null = nothing to
     // confirm. May throw via reject (detail too large, ...).
     // Called again after every dialog; side effects that must
