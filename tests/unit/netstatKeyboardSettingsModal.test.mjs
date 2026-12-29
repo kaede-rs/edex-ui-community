@@ -11,6 +11,9 @@ let unmountInto;
 
 const harness = createComponentHarness({
     name: "netstat-keyboard-settings",
+    // Panel CSS must report loaded or openSettings now refuses
+    // with its error modal (happy-dom cannot fetch the sheets).
+    stubLazyScripts: true,
     entry: ({ component, src }) => [
         'export { mount, unmount, flushSync } from "svelte";',
         `export { default as Netstat } from ${component("Netstat.svelte")};`,

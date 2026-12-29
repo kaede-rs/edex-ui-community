@@ -1,6 +1,9 @@
 <script lang="ts">
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import { ConsecutiveFailures } from "../failureCounter.js";
+
+    const BYTES_PER_GIBIBYTE = 1073741824;
 
     // Points are assigned active/available/free by shuffled
     // rank; the shuffle is applied to indices, class is state.
@@ -27,6 +30,19 @@
 
     let currentlyUpdating = false;
     let infoUpdater: PollHandle | undefined;
+    const failures = new ConsecutiveFailures();
+
+    // First failure before any frame, or the third in a row
+    // after one: show UNAVAILABLE instead of placeholders or
+    // stale values. Earlier misses keep the last frame.
+    function noteFailure(): void {
+        failed = true;
+        if (!loaded || failures.fail()) {
+            loaded = false;
+            infoText = "UNAVAILABLE";
+            swapText = "-- GiB";
+        }
+    }
 
     function shuffleArray(array: number[]): void {
         for (let i = array.length - 1; i > 0; i--) {
@@ -56,15 +72,21 @@
                         // Proxy fallback shape = a failed read:
                         // clear aria-busy and show it, next poll
                         // retries (a later success restores values).
-                        failed = true;
-                        if (!loaded) infoText = "UNAVAILABLE";
+                        noteFailure();
                         currentlyUpdating = false;
                         return;
                     }
-                    if (data.free + data.used !== data.total) throw new Error("RAM Watcher Error: Bad memory values");
-
-                    const active = Math.round((440 * data.active) / data.total);
-                    const available = Math.round((440 * (data.available - data.free)) / data.total);
+                    // free+used need not equal total (kernel
+                    // accounting differs per platform): render
+                    // from active/available/total and clamp the
+                    // point counts instead of discarding the
+                    // frame on the invariant.
+                    failures.succeed();
+                    const active = Math.min(440, Math.max(0, Math.round((440 * data.active) / data.total)));
+                    const available = Math.min(
+                        440 - active,
+                        Math.max(0, Math.round((440 * (data.available - data.free)) / data.total))
+                    );
 
                     // Update grid (thresholds; template derives
                     // each point's class from its shuffled rank)
@@ -73,25 +95,24 @@
                     activeCount = active;
                     availableCount = available;
 
-                    const totalGiB = Math.round((data.total / 1073742000) * 10) / 10; // 1073742000 bytes = 1 Gibibyte (GiB), the *10 is to round to .1 decimal
-                    const usedGiB = Math.round((data.active / 1073742000) * 10) / 10;
+                    const totalGiB = Math.round((data.total / BYTES_PER_GIBIBYTE) * 10) / 10; // *10 rounds to .1 decimal
+                    const usedGiB = Math.round((data.active / BYTES_PER_GIBIBYTE) * 10) / 10;
                     infoText = `USING ${usedGiB} OUT OF ${totalGiB} GiB`;
 
                     const usedSwap = Math.round((100 * data.swapused) / data.swaptotal);
                     swapPercent = usedSwap || 0;
 
-                    const usedSwapGiB = Math.round((data.swapused / 1073742000) * 10) / 10;
+                    const usedSwapGiB = Math.round((data.swapused / BYTES_PER_GIBIBYTE) * 10) / 10;
                     swapText = `${usedSwapGiB} GiB`;
 
                     currentlyUpdating = false;
                 }
             )
             .catch(() => {
-                // Read failed (incl. bad-values throw above):
-                // clear aria-busy and show it instead of holding
-                // placeholders (a loaded frame stays); next poll retries.
-                failed = true;
-                if (!loaded) infoText = "UNAVAILABLE";
+                // Read failed: clear aria-busy and show it
+                // instead of holding placeholders; a loaded
+                // frame stays until failures persist.
+                noteFailure();
                 currentlyUpdating = false;
             });
     }

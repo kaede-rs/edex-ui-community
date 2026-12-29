@@ -86,6 +86,29 @@ export class Modal {
     }
 }
 
+// Discard confirmation for dirty editors, stacked over the
+// editor modal (blocking stack inerts the editor meanwhile;
+// Escape/Keep editing returns focus to it). Discard closes
+// this modal first, then runs the caller's real close.
+export function confirmDiscardChanges(message: string, onDiscard: () => void): Modal {
+    const confirm: Modal = new Modal({
+        type: "warning",
+        title: "Unsaved changes",
+        message,
+        buttons: [
+            {
+                label: "Discard changes",
+                action: () => {
+                    confirm.close();
+                    onDiscard();
+                },
+            },
+            { label: "Keep editing", action: () => confirm.close() },
+        ],
+    });
+    return confirm;
+}
+
 // Toplist resolves Modal off window (w.Modal).
 if (typeof window !== "undefined") {
     publish("Modal", Modal);

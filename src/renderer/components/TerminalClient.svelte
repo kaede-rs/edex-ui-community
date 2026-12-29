@@ -300,6 +300,12 @@
     let openedAt = 0;
     let reconnectAttempts = 0;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    // One notice per drop episode (the connect loop retries
+    // silently behind it), in the same bold bracket style as
+    // the final disconnected line; cleared by the reconnected
+    // notice on the next open. First connect stays silent:
+    // the server simply may not exist yet at boot.
+    let reconnectNoticeShown = false;
     function scheduleReconnect(): boolean {
         if (Date.now() - openedAt >= 10000) reconnectAttempts = 0;
         if (reconnectAttempts >= 40) return false;
@@ -310,6 +316,10 @@
         socket = null;
         handle.socket = null;
         console.warn(`Terminal socket dropped; reconnecting (attempt ${reconnectAttempts})`);
+        if (!reconnectNoticeShown) {
+            reconnectNoticeShown = true;
+            term.writeln("\x1b[1m[terminal disconnected: reconnecting…]\x1b[0m");
+        }
         reconnectTimer = setTimeout(() => {
             reconnectTimer = null;
             if (!destroyed) startConnect();
@@ -354,6 +364,10 @@
                 try {
                     opened = true;
                     openedAt = Date.now();
+                    if (reconnectNoticeShown) {
+                        reconnectNoticeShown = false;
+                        term.writeln("\x1b[1m[terminal reconnected]\x1b[0m");
+                    }
                     wireTerminalIo();
                     for (const chunk of queued) {
                         newSocket.send(chunk);

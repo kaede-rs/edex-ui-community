@@ -336,13 +336,24 @@ test(
             })
         );
         handle.onclose = () => closed++;
+        const notices = [];
+        handle.term.writeln = (line) => notices.push(line);
         try {
             await waitFor(() => sockets.length === 1, "first socket");
             sockets[0].open();
+            assert.deepEqual(notices, [], "no notice on first connect");
             sockets[0].drop();
             await waitFor(() => sockets.length === 2, "reconnect socket after drop", 5000);
             assert.equal(closed, 0, "onclose not fired for a reconnectable drop");
+            assert.ok(
+                notices.some((line) => line.includes("reconnecting")),
+                `reconnecting notice shown, got: ${notices.join(" | ")}`
+            );
             sockets[1].open();
+            assert.ok(
+                notices.some((line) => line.includes("reconnected")),
+                `reconnected notice shown, got: ${notices.join(" | ")}`
+            );
             handle.write("echo hi\r");
             assert.ok(sockets[1].sent.includes("echo hi\r"), "input flows over the new socket");
         } finally {
@@ -728,7 +739,7 @@ test("long panel values ellipsize with titles; focus-visible and blink period st
     assert.match(readSource("src/assets/css/mod_sysinfo.css"), /p \{[^}]*text-overflow:\s*ellipsis/);
     assert.match(
         readSource("src/assets/css/filesystem.css"),
-        /list-view > div#fs_disp_container:not\(\.disks\) > div > h4 \{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/
+        /list-view > div#fs_disp_container:not\(\.disks\) > div > p\.fs_row_meta \{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/
     );
     // Focus-visible on the modal root and the DocReader root.
     assert.match(readSource("src/assets/css/modal.css"), /div\.modal_popup:focus-visible/);

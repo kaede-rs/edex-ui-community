@@ -20,7 +20,7 @@
         initialStyle = "opacity:0; width: 0px; overflow: hidden;",
     }: { layout: KeyboardLayout; initialStyle?: string | undefined } = $props();
 
-    const ctrlseq = [
+    const controlSequences = [
         "",
         "\u001b",
         "\u001c",
@@ -52,8 +52,8 @@
         tab: "\t",
         backspace: "\b",
         delete: "\b",
-        esc: ctrlseq[1] as string,
-        escape: ctrlseq[1] as string,
+        esc: controlSequences[1] as string,
+        escape: controlSequences[1] as string,
         return: "\r",
         enter: "\r",
     };
@@ -66,7 +66,7 @@
     export function attach(): void {
         attachKeyboard();
     }
-    const _shortcuts: Record<string, Shortcut[]> = {
+    const shortcutsByModifier: Record<string, Shortcut[]> = {
         CtrlAltShift: [],
         CtrlAlt: [],
         CtrlShift: [],
@@ -78,12 +78,12 @@
     // shortcuts.json is user-editable: skip entries that cannot
     // dispatch (non-string trigger/action, unknown or duplicated
     // modifier, empty key) instead of throwing during mount.
-    (Array.isArray(w.shortcuts) ? w.shortcuts : []).forEach((scut: Shortcut) => {
-        if (!scut || typeof scut.trigger !== "string" || typeof scut.action !== "string") return;
-        const cut = Object.assign({}, scut);
-        const mods = cut.trigger.split("+");
-        cut.trigger = mods.pop() as string;
-        if (!cut.trigger) return;
+    (Array.isArray(w.shortcuts) ? w.shortcuts : []).forEach((shortcut: Shortcut) => {
+        if (!shortcut || typeof shortcut.trigger !== "string" || typeof shortcut.action !== "string") return;
+        const parsed = Object.assign({}, shortcut);
+        const mods = parsed.trigger.split("+");
+        parsed.trigger = mods.pop() as string;
+        if (!parsed.trigger) return;
 
         const order = ["Ctrl", "Alt", "Shift"];
         // shortcuts.json is hand-edited: modifier case is not
@@ -98,18 +98,18 @@
             return order.indexOf(a) - order.indexOf(b);
         });
 
-        const cat = mods.join("");
-        if (!(cat in _shortcuts)) return;
+        const modifierCategory = mods.join("");
+        if (!(modifierCategory in shortcutsByModifier)) return;
 
-        if (cut.type === "app" && cut.action === "TAB_X" && cut.trigger.toUpperCase() === "X") {
+        if (parsed.type === "app" && parsed.action === "TAB_X" && parsed.trigger.toUpperCase() === "X") {
             for (let i = 1; i <= 5; i++) {
-                const ncut = Object.assign({}, cut);
-                ncut.trigger = `${i}`;
-                ncut.action = `TAB_${i}`;
-                _shortcuts[cat]!.push(ncut);
+                const tabShortcut = Object.assign({}, parsed);
+                tabShortcut.trigger = `${i}`;
+                tabShortcut.action = `TAB_${i}`;
+                shortcutsByModifier[modifierCategory]!.push(tabShortcut);
             }
         } else {
-            _shortcuts[cat]!.push(cut);
+            shortcutsByModifier[modifierCategory]!.push(parsed);
         }
     });
 
@@ -117,6 +117,10 @@
     // clone so the layout prop is not modified.
     type PreparedKey = {
         kind: "spacebar" | "enter" | "icon" | "normal";
+        // Split Enter renders as two elements (L-shape); only
+        // the first is a button, the rest are decorative halves
+        // (mouse/touch still press them via bindKey).
+        duplicateEnter: boolean;
         label: string;
         toggle: boolean;
         order: number;
@@ -177,8 +181,8 @@
         else if (!label) label = cmd;
         const datasetAttrs: Record<string, string> = {};
         Object.keys(keyObj).forEach((property) => {
-            for (let i = 1; i < ctrlseq.length; i++) {
-                keyObj[property] = keyObj[property]!.replace("~~~CTRLSEQ" + i + "~~~", ctrlseq[i] as string);
+            for (let i = 1; i < controlSequences.length; i++) {
+                keyObj[property] = keyObj[property]!.replace("~~~CTRLSEQ" + i + "~~~", controlSequences[i] as string);
             }
             if (property.endsWith("cmd")) {
                 datasetAttrs["data-" + property] = keyObj[property] as string;
@@ -186,6 +190,7 @@
         });
         return {
             kind,
+            duplicateEnter: false,
             label,
             toggle,
             order: 0,
@@ -220,6 +225,12 @@
 
     // Flat DOM order for the roving tabindex (one Tab stop).
     rows.flatMap((row) => row.keys).forEach((key, i) => (key.order = i));
+    let enterSeen = false;
+    for (const key of rows.flatMap((row) => row.keys)) {
+        if (key.kind !== "enter") continue;
+        key.duplicateEnter = enterSeen;
+        enterSeen = true;
+    }
 
     // Key element cache for findKey (else up to four
     // querySelector scans per key event). bindKey registers each
@@ -277,12 +288,28 @@
             MODIFIER_CODES[mod].some((code) => physicalModifiers.has(code)) ||
             [...onscreenModifiers.values()].includes(mod);
         container.dataset[MODIFIER_DATASET[mod]] = String(held);
+        // aria-pressed follows the same OR: a physical press
+        // lights both on-screen sides, releasing one holder
+        // keeps the other side pressed, blur clears all.
+        for (const el of new Set(keyElements.values())) {
+            if ((el.dataset.cmd ?? "").startsWith(`ESCAPED|-- ${mod}`)) {
+                el.setAttribute("aria-pressed", String(held));
+            }
+        }
+    }
+    // Caps/Fn latch keys: same pressed-state sync for the
+    // toggle paths (mouse, keyboard activation, physical Caps).
+    function syncToggleKey(prefix: string, on: boolean): void {
+        for (const el of new Set(keyElements.values())) {
+            if ((el.dataset.cmd ?? "").startsWith(prefix)) {
+                el.setAttribute("aria-pressed", String(on));
+            }
+        }
     }
     function pressModifier(el: KeyElement): boolean {
         const match = /^ESCAPED\|-- (CTRL|SHIFT|ALT)/.exec(el.dataset.cmd ?? "");
         if (!match) return false;
         onscreenModifiers.set(el, match[1] as Modifier);
-        el.setAttribute("aria-pressed", "true");
         syncModifier(match[1] as Modifier);
         return true;
     }
@@ -290,7 +317,6 @@
         const mod = onscreenModifiers.get(el);
         if (!mod) return false;
         onscreenModifiers.delete(el);
-        el.setAttribute("aria-pressed", "false");
         syncModifier(mod);
         return true;
     }
@@ -434,13 +460,15 @@
         // Physical CapsLock: mirror the OS modifier state (the
         // keydown already carries the toggled state, and holding
         // the key repeats keydown without re-toggling).
-        if (e.code === "CapsLock")
+        if (e.code === "CapsLock") {
             container.dataset.isCapsLckOn =
                 typeof e.getModifierState === "function"
                     ? String(e.getModifierState("CapsLock"))
                     : container.dataset.isCapsLckOn === "true"
                       ? "false"
                       : "true";
+            syncToggleKey("ESCAPED|-- CAPSLCK", container.dataset.isCapsLckOn === "true");
+        }
 
         const key = findKey(e);
         if (key === null) return;
@@ -495,9 +523,9 @@
         // hold-repeat may survive a blur.
         physicalModifiers.clear();
         onscreenModifiers.clear();
-        container.dataset.isCtrlOn = "false";
-        container.dataset.isShiftOn = "false";
-        container.dataset.isAltOn = "false";
+        syncModifier("CTRL");
+        syncModifier("SHIFT");
+        syncModifier("ALT");
         for (const el of new Set(keyElements.values())) clearHold(el as KeyElement);
         for (const el of enterKeyElements) clearHold(el as KeyElement);
         document.querySelectorAll("div.keyboard_key.active").forEach((key) => {
@@ -570,7 +598,7 @@
             return;
         }
         const rowsEls = [...container.querySelectorAll(".keyboard_row")].map((row) => [
-            ...row.querySelectorAll<HTMLElement>(".keyboard_key"),
+            ...row.querySelectorAll<HTMLElement>('.keyboard_key[role="button"]'),
         ]);
         const rowIndex = rowsEls.findIndex((row) => row.includes(el));
         if (rowIndex === -1) return;
@@ -587,7 +615,7 @@
         if (!target) return;
         e.preventDefault();
         e.stopPropagation();
-        container.querySelectorAll<HTMLElement>(".keyboard_key").forEach((key) => (key.tabIndex = -1));
+        container.querySelectorAll<HTMLElement>('.keyboard_key[role="button"]').forEach((key) => (key.tabIndex = -1));
         target.tabIndex = 0;
         target.focus();
     }
@@ -634,32 +662,32 @@
     export function pressKey(key: KeyElement): boolean | undefined {
         let cmd = key.dataset.cmd || "";
 
-        let shortcutsCat = "";
-        if (container.dataset.isCtrlOn === "true") shortcutsCat += "Ctrl";
-        if (container.dataset.isAltOn === "true") shortcutsCat += "Alt";
-        if (container.dataset.isShiftOn === "true") shortcutsCat += "Shift";
+        let modifierCategory = "";
+        if (container.dataset.isCtrlOn === "true") modifierCategory += "Ctrl";
+        if (container.dataset.isAltOn === "true") modifierCategory += "Alt";
+        if (container.dataset.isShiftOn === "true") modifierCategory += "Shift";
 
         let shortcutsTriggered = false;
 
-        if (shortcutsCat.length > 1) {
-            _shortcuts[shortcutsCat]!.forEach((cut) => {
-                if (!cut.enabled) return;
+        if (modifierCategory.length > 1) {
+            shortcutsByModifier[modifierCategory]!.forEach((shortcut) => {
+                if (!shortcut.enabled) return;
 
                 // Exact-name map, not chained replaces: "space"
                 // matched inside "backspace" first (leaving
                 // "back ") and "esc" inside "escape" (leaving
                 // ESC+"ape"), so Ctrl+Backspace/Escape shortcuts
                 // could never dispatch.
-                const trig = TRIGGER_NAMES[cut.trigger.toLowerCase()] ?? cut.trigger.toLowerCase();
+                const triggerCommand = TRIGGER_NAMES[shortcut.trigger.toLowerCase()] ?? shortcut.trigger.toLowerCase();
 
-                if (cmd !== trig) return;
+                if (cmd !== triggerCommand) return;
 
                 // One dispatch path with the global-shortcut
                 // handler (app actions, shell writes, unknown
                 // type warning); only the trigger matching above
                 // is keyboard-specific.
-                handleShortcutTrigger(cut, (action) => w.useAppShortcut(action));
-                if (cut.type === "app" || cut.type === "shell") {
+                handleShortcutTrigger(shortcut, (action) => w.useAppShortcut(action));
+                if (shortcut.type === "app" || shortcut.type === "shell") {
                     // Without this the trigger character itself was
                     // typed after the shell command / app action.
                     shortcutsTriggered = true;
@@ -743,15 +771,19 @@
             switch (cmd) {
                 case "CAPSLCK: ON":
                     container.dataset.isCapsLckOn = "true";
+                    syncToggleKey("ESCAPED|-- CAPSLCK", true);
                     return true;
                 case "CAPSLCK: OFF":
                     container.dataset.isCapsLckOn = "false";
+                    syncToggleKey("ESCAPED|-- CAPSLCK", false);
                     return true;
                 case "FN: ON":
                     container.dataset.isFnOn = "true";
+                    syncToggleKey("ESCAPED|-- FN", true);
                     return true;
                 case "FN: OFF":
                     container.dataset.isFnOn = "false";
+                    syncToggleKey("ESCAPED|-- FN", false);
                     return true;
                 case "CIRCUM":
                     container.dataset.isNextCircum = "true";
@@ -854,7 +886,7 @@
                         if (end !== null) setSelection(end + 1);
                         break;
                     default:
-                        if (ctrlseq.indexOf(cmd.slice(0, 1)) !== -1) {
+                        if (controlSequences.indexOf(cmd.slice(0, 1)) !== -1) {
                             // Prevent trying to write other control sequences
                         } else if (start !== null && end !== null) {
                             activeElement.value =
@@ -885,4 +917,4 @@
 </script>
 
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -- delegated roving-tabindex nav; the keys inside are the interactive elements -->
-<section id="keyboard" role="group" aria-label="On-screen keyboard" aria-hidden={initialStyle.includes("opacity:0") ? "true" : undefined} style="opacity:0; width: 0px; overflow: hidden;" data-is-shift-on="false" data-is-caps-lck-on="false" data-is-alt-on="false" data-is-ctrl-on="false" data-is-fn-on="false" data-password-mode="false" use:setup onkeydown={onKeyNav}>{#each rows as row (row.name)}<div class="keyboard_row" id={row.name}>{#each row.keys as key}{#if key.kind === "spacebar"}<div class="keyboard_key" id="keyboard_spacebar" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} {...key.datasetAttrs} use:bindKey={key}></div>{:else if key.kind === "enter"}<div class="keyboard_key keyboard_enter" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} {...key.datasetAttrs} use:bindKey={key}><span class="kb-label kb-main">{key.name}</span></div>{:else if key.kind === "icon"}<div class="keyboard_key" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} aria-pressed={key.toggle ? "false" : undefined} {...key.datasetAttrs} use:bindKey={key}>{@html key.icon}</div>{:else}<div class="keyboard_key" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} aria-pressed={key.toggle ? "false" : undefined} {...key.datasetAttrs} use:bindKey={key}>{"\n                        "}<span class="kb-label kb-altshift">{key.altshift_name}</span>{"\n                        "}<span class="kb-label kb-fn">{key.fn_name}</span>{"\n                        "}<span class="kb-label kb-alt">{key.alt_name}</span>{"\n                        "}<span class="kb-label kb-shift">{key.shift_name}</span>{"\n                        "}<span class="kb-label kb-main">{key.name}</span></div>{/if}{/each}</div>{/each}</section>
+<section id="keyboard" role="group" aria-label="On-screen keyboard" aria-hidden={initialStyle.includes("opacity:0") ? "true" : undefined} style="opacity:0; width: 0px; overflow: hidden;" data-is-shift-on="false" data-is-caps-lck-on="false" data-is-alt-on="false" data-is-ctrl-on="false" data-is-fn-on="false" data-password-mode="false" use:setup onkeydown={onKeyNav}>{#each rows as row (row.name)}<div class="keyboard_row" id={row.name}>{#each row.keys as key}{#if key.kind === "spacebar"}<div class="keyboard_key" id="keyboard_spacebar" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} {...key.datasetAttrs} use:bindKey={key}></div>{:else if key.kind === "enter" && key.duplicateEnter}<div class="keyboard_key keyboard_enter" aria-hidden="true" tabindex="-1" {...key.datasetAttrs} use:bindKey={key}><span class="kb-label kb-main">{key.name}</span></div>{:else if key.kind === "enter"}<div class="keyboard_key keyboard_enter" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} {...key.datasetAttrs} use:bindKey={key}><span class="kb-label kb-main">{key.name}</span></div>{:else if key.kind === "icon"}<div class="keyboard_key" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} aria-pressed={key.toggle ? "false" : undefined} {...key.datasetAttrs} use:bindKey={key}>{@html key.icon}</div>{:else}<div class="keyboard_key" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} aria-pressed={key.toggle ? "false" : undefined} {...key.datasetAttrs} use:bindKey={key}>{"\n                        "}<span class="kb-label kb-altshift">{key.altshift_name}</span>{"\n                        "}<span class="kb-label kb-fn">{key.fn_name}</span>{"\n                        "}<span class="kb-label kb-alt">{key.alt_name}</span>{"\n                        "}<span class="kb-label kb-shift">{key.shift_name}</span>{"\n                        "}<span class="kb-label kb-main">{key.name}</span></div>{/if}{/each}</div>{/each}</section>

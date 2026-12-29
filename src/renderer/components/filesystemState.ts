@@ -9,11 +9,12 @@ import { planRowDiff } from "../../lib/fsRowDiff.js";
 import type { PollHandle } from "../../lib/pollWhileVisible.js";
 import { subscribeSecondTicker } from "../secondTicker.js";
 import { buildFsRows, buildRowInnerHTML, type FsEntry, type FsRow, type SliceBudget } from "./filesystemRows.js";
+import { nextFrame, sortEntriesSliced } from "./filesystemSort.js";
 import { formatDiskSize } from "../../lib/formatBytes.js";
 import { cdShellCommand, quoteShellArg, relativeCdCommand } from "../../lib/shellQuote.js";
 import { ICON_CACHE_MAX, pruneIconCache } from "../../lib/fileIcons.js";
 import { isAbsoluteMountPath, longestMountMatch } from "../../lib/diskMount.js";
-import { Modal } from "./modalApi.js";
+import { confirmDiscardChanges, Modal } from "./modalApi.js";
 import type { Icon } from "./componentTypes.js";
 import { currentTerm } from "../windowGlobals.js";
 import { FS_ENTRY_KIND, type Theme } from "../../shared/rpcSchema.js";
@@ -21,75 +22,6 @@ import { FS_ENTRY_KIND, type Theme } from "../../shared/rpcSchema.js";
 // (modal-only surfaces; keeps pdf/media UI out of the boot bundle).
 
 type FsBlock = { mount: string; use: number; size: number; used: number };
-
-// Reused across listings: constructing Intl objects per
-// comparison (name sort) dominated large dirs. Default locale,
-// matching localeCompare().
-const NAME_COLLATOR = new Intl.Collator();
-
-// Frame yield for sliced DOM work (20000-row listings): rAF so
-// slices land between paints, timer fallback where rAF is absent.
-const nextFrame = (): Promise<void> =>
-    new Promise((resolve) => {
-        if (typeof requestAnimationFrame === "function") requestAnimationFrame(() => resolve());
-        else setTimeout(resolve, 0);
-    });
-
-const ENTRY_ORDERING: Record<string, number> = { dir: 0, symlink: 1, file: 2, other: 3 };
-
-// Category-then-name sort, frame-sliced past 4096 entries: a sync
-// Intl.Collator sort of 20000 blocked the renderer ~25ms (measured);
-// sorted 2048-runs merged pairwise on the same 8ms budget cap the
-// block at one slice, order identical (stable, left run wins ties).
-async function sortEntriesSliced(entries: FsEntry[]): Promise<FsEntry[]> {
-    const compare = (a: FsEntry, b: FsEntry): number =>
-        ENTRY_ORDERING[a.category as string]! - ENTRY_ORDERING[b.category as string]! ||
-        NAME_COLLATOR.compare(a.name, b.name);
-    if (entries.length <= 4096) {
-        entries.sort(compare);
-        return entries;
-    }
-    let sliceStart = performance.now();
-    const maybeYield = async (): Promise<void> => {
-        if (performance.now() - sliceStart < 8) return;
-        await nextFrame();
-        sliceStart = performance.now();
-    };
-    let runs: FsEntry[][] = [];
-    for (let i = 0; i < entries.length; i += 2048) {
-        const run = entries.slice(i, i + 2048);
-        run.sort(compare);
-        runs.push(run);
-        await maybeYield();
-    }
-    while (runs.length > 1) {
-        const next: FsEntry[][] = [];
-        for (let i = 0; i < runs.length; i += 2) {
-            const left = runs[i] as FsEntry[];
-            const right = runs[i + 1];
-            if (!right) {
-                next.push(left);
-                continue;
-            }
-            const out = new Array<FsEntry>(left.length + right.length);
-            let x = 0;
-            let y = 0;
-            let k = 0;
-            while (x < left.length && y < right.length) {
-                out[k++] =
-                    compare(left[x] as FsEntry, right[y] as FsEntry) <= 0
-                        ? (left[x++] as FsEntry)
-                        : (right[y++] as FsEntry);
-                if (k % 512 === 0) await maybeYield();
-            }
-            while (x < left.length) out[k++] = left[x++] as FsEntry;
-            while (y < right.length) out[k++] = right[y++] as FsEntry;
-            next.push(out);
-        }
-        runs = next;
-    }
-    return runs[0] as FsEntry[];
-}
 
 // file-icons.json is 3.1MB in main; renderer never receives it whole. Fixed UI icons fetched once
 // (shared promise), per listing only the icon objects matchIcons named that it does not hold.
@@ -1629,10 +1561,42 @@ export class FilesystemState {
                     // Unsaved-indicator baseline: loaded text,
                     // then each successfully saved snapshot.
                     let savedValue = data;
+                    let discardConfirmed = false;
+                    let confirmOpen = false;
+                    // Close during an in-flight save defers
+                    // until it lands: the baseline may move
+                    // under the confirmation otherwise.
+                    let saveInFlight = false;
+                    let closeRequested = false;
                     const editorModal = new Modal(
                         {
                             type: "custom",
                             title: name,
+                            // Escape/Close must not silently drop
+                            // unsaved edits: confirm first, and
+                            // only the confirmation's Discard
+                            // (discardConfirmed) closes for real.
+                            beforeClose: () => {
+                                if (discardConfirmed || !editor || editor.value === savedValue) return true;
+                                if (saveInFlight) {
+                                    closeRequested = true;
+                                    return false;
+                                }
+                                if (!confirmOpen) {
+                                    confirmOpen = true;
+                                    const confirm = confirmDiscardChanges(
+                                        `${name} has unsaved changes. Discard them?`,
+                                        () => {
+                                            discardConfirmed = true;
+                                            editorModal.close();
+                                        }
+                                    );
+                                    confirm.onclose = () => {
+                                        confirmOpen = false;
+                                    };
+                                }
+                                return false;
+                            },
                             // File data assigned via textarea value property, never interpolated into HTML: a file with
                             // </textarea><img onerror> must stay text (critical XSS).
                             html: `<textarea rows="40" cols="150" spellcheck="false"></textarea><p></p>`,
@@ -1642,12 +1606,21 @@ export class FilesystemState {
                                     action: async () => {
                                         if (!editor || !status) return;
                                         const snapshot = editor.value;
-                                        await window.writeFile(block.path as string, editor, status);
-                                        // writeFile leaves "Unsaved
-                                        // changes." when typed mid-save;
-                                        // only a clean save moves the
-                                        // baseline.
-                                        if (status.textContent === "File saved.") savedValue = snapshot;
+                                        saveInFlight = true;
+                                        try {
+                                            await window.writeFile(block.path as string, editor, status);
+                                            // writeFile leaves "Unsaved
+                                            // changes." when typed mid-save;
+                                            // only a clean save moves the
+                                            // baseline.
+                                            if (status.textContent === "File saved.") savedValue = snapshot;
+                                        } finally {
+                                            saveInFlight = false;
+                                            if (closeRequested) {
+                                                closeRequested = false;
+                                                editorModal.close();
+                                            }
+                                        }
                                     },
                                 },
                             ],

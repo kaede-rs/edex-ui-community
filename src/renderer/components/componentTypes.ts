@@ -17,6 +17,11 @@ export type ModalOptions = {
     // close (Toplist's modal is non-blocking; the terminal
     // keeps focus while it is open).
     focus?: boolean;
+    // Veto hook for user-initiated close (Escape / Close
+    // button / handle.close): return false to keep the modal
+    // open, e.g. while a discard confirmation is shown for
+    // unsaved editor changes.
+    beforeClose?: () => boolean;
 };
 // Callers and window.modals hold this object.
 export type ModalHandle = {

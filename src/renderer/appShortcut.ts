@@ -52,11 +52,14 @@ export function createOpenFuzzyFinder<C>(deps: {
 }
 
 // F6 focus-region cycle (terminal -> tab strip -> filesystem
-// roving row -> top processes -> terminal): the one key taken
-// from the shell, so keyboard users can escape the terminal
-// without tabbing through every panel. Missing regions (empty
-// filesystem, toplist not mounted yet) are skipped; an open
-// modal keeps focus, so the cycle is a no-op there.
+// roving row -> top processes -> on-screen keyboard ->
+// terminal): the one key taken from the shell, so keyboard
+// users can escape the terminal without tabbing through every
+// panel. Missing or hidden regions (empty filesystem, toplist
+// not mounted yet, keyboard hidden by a notype theme or
+// cyborg-focus, whose keys are display:none by design except
+// the pressed-key flash) are skipped; an open modal keeps
+// focus, so the cycle is a no-op there.
 export function cycleFocusRegion(): boolean {
     if (document.querySelector(".modal_popup")) return false;
     const w: ShortcutWindow = window;
@@ -77,6 +80,7 @@ export function cycleFocusRegion(): boolean {
         },
         { name: "filesystem", focus: () => focusFirst("#fs_disp_container [tabindex='0']") },
         { name: "toplist", focus: () => focusFirst("#mod_toplist button") },
+        { name: "keyboard", focus: () => focusFirst("#keyboard .keyboard_key[tabindex='0']") },
     ];
     const active = document.activeElement;
     const current = active?.closest("#main_shell_tabs")
@@ -85,7 +89,9 @@ export function cycleFocusRegion(): boolean {
           ? "filesystem"
           : active?.closest("#mod_toplist")
             ? "toplist"
-            : "terminal";
+            : active?.closest("#keyboard")
+              ? "keyboard"
+              : "terminal";
     const start = regions.findIndex((region) => region.name === current);
     for (let step = 1; step <= regions.length; step++) {
         if (regions[(start + step) % regions.length]!.focus()) return true;
@@ -95,9 +101,24 @@ export function cycleFocusRegion(): boolean {
 
 function focusFirst(selector: string): boolean {
     const el = document.querySelector<HTMLElement>(selector);
-    if (!el) return false;
+    if (!el || !isVisible(el)) return false;
     el.focus();
     return document.activeElement === el;
+}
+
+// A display:none region (hidden filesystem band, notype /
+// cyborg-focus keyboard) must not become an invisible focus
+// stop. Ancestors count: the hiding rule usually targets the
+// section, not the focusable row/key inside it.
+function isVisible(el: HTMLElement): boolean {
+    for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+        if (node.getAttribute?.("aria-hidden") === "true") return false;
+        const style = getComputedStyle(node);
+        if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") {
+            return false;
+        }
+    }
+    return true;
 }
 
 export function createUseAppShortcut(deps: { openFuzzyFinder: () => Promise<void> }) {

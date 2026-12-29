@@ -48,6 +48,9 @@ export type SliceBudget = {
 // toLocaleString().
 const DATE_FORMAT = new Intl.DateTimeFormat();
 
+// Name/meta are paragraphs, not headings: the row itself is
+// a role=button, and h3/h4 inside it polluted the heading
+// outline with every file in the listing.
 export function buildRowInnerHTML(
     row: FsRow,
     iconColor: string,
@@ -57,10 +60,10 @@ export function buildRowInnerHTML(
     return `<svg viewBox="0 0 ${icon.width} ${icon.height}" fill="${iconColor}" aria-hidden="true" focusable="false">
                                 ${icon.svg}
                             </svg>
-                            <h3>${window._escapeHtml(row.name)}</h3>
-                            <h4>${window._escapeHtml(row.type)}</h4>
-                            <h4>${window._escapeHtml(typeof row.size === "number" ? formatBytes(row.size) : "--")}</h4>
-                            <h4>${window._escapeHtml(typeof row.mtimeMs === "number" ? DATE_FORMAT.format(row.mtimeMs) : "--")}</h4>`;
+                            <p class="fs_row_name">${window._escapeHtml(row.name)}</p>
+                            <p class="fs_row_meta fs_row_type">${window._escapeHtml(row.type)}</p>
+                            <p class="fs_row_meta fs_row_size">${window._escapeHtml(typeof row.size === "number" ? formatBytes(row.size) : "--")}</p>
+                            <p class="fs_row_meta fs_row_date">${window._escapeHtml(typeof row.mtimeMs === "number" ? DATE_FORMAT.format(row.mtimeMs) : "--")}</p>`;
 }
 
 export type FsRowContext = {

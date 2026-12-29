@@ -112,7 +112,9 @@ div#fs_disp_container > * > svg:not([viewBox="0 0 24 24"]) {
     box-sizing: border-box;
 }
 
-div#fs_disp_container > * > h3 {
+div#fs_disp_container > * > p.fs_row_name {
+    /* UA h3 weight, kept after demotion to p. */
+    font-weight: bold;
     font-size: max(1.3vh, 9px);
     max-width: 100%;
     max-height: 30%;
@@ -124,11 +126,11 @@ div#fs_disp_container > * > h3 {
     overflow: hidden;
 }
 
-section#filesystem:not(.list-view) > div#fs_disp_container > div > h4 {
+section#filesystem:not(.list-view) > div#fs_disp_container > div > p.fs_row_meta {
     display: none;
 }
 
-div#fs_disp_container.disks > div > h4 {
+div#fs_disp_container.disks > div > p.fs_row_meta {
     display: none;
 }
 
@@ -161,16 +163,17 @@ section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > svg {
     margin-right: 2%;
 }
 
-section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h3 {
+section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > p.fs_row_name {
     max-height: unset;
     padding-top: 0.2vh;
     text-align: left;
     width: 32%;
 }
 
-section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h4 {
+section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > p.fs_row_meta {
     font-size: max(1.3vh, 9px);
     font-weight: normal;
+    margin: 0;
     padding-top: 0.2vh;
     text-align: right;
     overflow: hidden;
@@ -178,15 +181,15 @@ section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h4 {
     text-overflow: ellipsis;
 }
 
-section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h4:nth-of-type(1) {
+section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > p.fs_row_type {
     width: 15%;
 }
 
-section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h4:nth-of-type(2) {
+section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > p.fs_row_size {
     width: 10%;
 }
 
-section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > h4:nth-of-type(3) {
+section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > p.fs_row_date {
     width: 38%;
 }
 
@@ -210,14 +213,14 @@ section#filesystem:not(.list-view) div.fs_disp_up > svg {
     margin-top: 0.5vh;
 }
 
-div.fs_disp_file > h3 {
+div.fs_disp_file > p.fs_row_name {
     font-weight: normal;
 }
-div.fs_disp_symlink > h3 {
+div.fs_disp_symlink > p.fs_row_name {
     font-weight: normal;
     text-decoration: underline;
 }
-div.fs_disp_other > h3 {
+div.fs_disp_other > p.fs_row_name {
     font-style: italic;
 }
 
@@ -351,6 +354,21 @@ p#fs_disp_empty {
     top: 14vh;
     left: 0;
     width: 100%;
+    margin: 0;
+    text-align: center;
+    font-size: max(1.5vh, 9px);
+    opacity: 0.5;
+    pointer-events: none;
+}
+
+/* Narrow-band stand-in for the hidden filesystem panel
+   (extra_ratios shows it where the panel hides): same slot
+   beside the keyboard, so the row layout is unchanged.
+   Themes that restore the panel there suppress it in their
+   injectCSS (which lands after extra_ratios). */
+p#fs_hidden_hint {
+    display: none;
+    width: 43vw;
     margin: 0;
     text-align: center;
     font-size: max(1.5vh, 9px);

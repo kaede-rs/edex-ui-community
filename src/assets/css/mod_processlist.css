@@ -20,6 +20,16 @@ table#processContainer th.header:hover {
     cursor: pointer;
 }
 
+/* Sort button inherits the header look exactly. */
+table#processContainer th.header button {
+    font: inherit;
+    color: inherit;
+    background: none;
+    border: 0;
+    padding: 0;
+    cursor: pointer;
+}
+
 table#processContainer .pid {
     width: 5vw;
 }
@@ -61,7 +71,7 @@ table#processContainer tbody tr {
     contain-intrinsic-height: 2.7vh;
 }
 
-table#processContainer th.header:focus-visible {
+table#processContainer th.header button:focus-visible {
     outline: 0.2vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
     outline-offset: -0.2vh;
 }

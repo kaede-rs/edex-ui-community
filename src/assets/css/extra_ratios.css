@@ -113,6 +113,9 @@
     section#filesystem {
         display: none;
     }
+    p#fs_hidden_hint {
+        display: block;
+    }
 }
 
 /* Square/portrait rescue: same explicit hiding, so the shell
@@ -124,6 +127,10 @@
 @media (aspect-ratio <= 1/1) {
     section#filesystem {
         display: none;
+    }
+    p#fs_hidden_hint {
+        display: block;
+        width: 100vw;
     }
 
     /* Side panels: at 17% of a portrait width the vh-sized

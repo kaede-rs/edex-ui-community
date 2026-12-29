@@ -256,14 +256,14 @@
 <table id="processContainer" role="table" aria-label="Active processes">
     <thead role="rowgroup">
         <tr role="row">
-            <th scope="col" role="columnheader" aria-sort="none" class="pid header">PID</th>
-            <th scope="col" role="columnheader" aria-sort="none" class="name header">Name</th>
-            <th scope="col" role="columnheader" aria-sort="none" class="user header">User</th>
-            <th scope="col" role="columnheader" aria-sort="none" class="cpu header">CPU</th>
-            <th scope="col" role="columnheader" aria-sort="none" class="mem header">Memory</th>
-            <th scope="col" role="columnheader" aria-sort="none" class="state header">State</th>
-            <th scope="col" role="columnheader" aria-sort="none" class="started header">Started</th>
-            <th scope="col" role="columnheader" aria-sort="none" class="runtime header">Runtime</th>
+            <th scope="col" role="columnheader" aria-sort="none" class="pid header"><button type="button">PID</button></th>
+            <th scope="col" role="columnheader" aria-sort="none" class="name header"><button type="button">Name</button></th>
+            <th scope="col" role="columnheader" aria-sort="none" class="user header"><button type="button">User</button></th>
+            <th scope="col" role="columnheader" aria-sort="none" class="cpu header"><button type="button">CPU</button></th>
+            <th scope="col" role="columnheader" aria-sort="none" class="mem header"><button type="button">Memory</button></th>
+            <th scope="col" role="columnheader" aria-sort="none" class="state header"><button type="button">State</button></th>
+            <th scope="col" role="columnheader" aria-sort="none" class="started header"><button type="button">Started</button></th>
+            <th scope="col" role="columnheader" aria-sort="none" class="runtime header"><button type="button">Runtime</button></th>
         </tr>
     </thead>
     <tbody id="processList" role="rowgroup">
@@ -286,23 +286,22 @@
 
         const headers = document.querySelectorAll("#processContainer .header");
         for (const header of headers) {
-            const title = header.textContent;
-            header.setAttribute("tabindex", "0");
-            header.setAttribute("aria-label", `Sort by ${title}`);
-            (header as HTMLElement).addEventListener("keydown", (e: KeyboardEvent) => {
-                if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    (header as HTMLElement).click();
-                }
-            });
+            const title = header.textContent as string;
+            const button = header.querySelector("button") as HTMLButtonElement;
+            // Click anywhere on the header cell sorts; the
+            // button inside is the keyboard/AT target (native
+            // Enter/Space activation, name = column + arrow).
             header.addEventListener("click", () => {
-                for (const header of headers) {
-                    header.textContent = (header.textContent as string).replace("\u25B2", "").replace("\u25BC", "");
-                    header.setAttribute("aria-sort", "none");
+                for (const other of headers) {
+                    const otherButton = other.querySelector("button") as HTMLButtonElement;
+                    otherButton.textContent = (otherButton.textContent as string)
+                        .replace("\u25B2", "")
+                        .replace("\u25BC", "");
+                    other.setAttribute("aria-sort", "none");
                 }
                 setSortKey(title);
                 if (sortKey) {
-                    header.textContent = `${title}${ascending ? "\u25B2" : "\u25BC"}`;
+                    button.textContent = `${title}${ascending ? "\u25B2" : "\u25BC"}`;
                     header.setAttribute("aria-sort", ascending ? "ascending" : "descending");
                 }
                 updateProcessList();

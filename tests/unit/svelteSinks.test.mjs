@@ -40,6 +40,7 @@ const ALLOWLIST = [
     "src/renderer/components/Keyboard.svelte | spread | key.datasetAttrs",
     "src/renderer/components/Keyboard.svelte | spread | key.datasetAttrs",
     "src/renderer/components/Keyboard.svelte | spread | key.datasetAttrs",
+    "src/renderer/components/Keyboard.svelte | spread | key.datasetAttrs",
     "src/renderer/components/MediaPlayer.svelte | html | resolveIcon(icons, 'fullscreen').svg",
     "src/renderer/components/MediaPlayer.svelte | html | resolveIcon(icons, 'play').svg",
     "src/renderer/components/MediaPlayer.svelte | html | resolveIcon(icons, 'volume').svg",

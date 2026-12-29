@@ -4,6 +4,7 @@
     import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
     import { pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
     import { subscribeSecondTicker } from "../secondTicker.js";
+    import { ConsecutiveFailures } from "../failureCounter.js";
     import {
         scheduleSmoothieChart,
         type ScheduledChart,
@@ -41,15 +42,24 @@
     let offline = $state(false);
     let failed = $state(false);
 
-    // formatNetworkBytes is the lib port of pretty-bytes
-    // (default options only; parity pinned vs 7.2.0).
-    const _pb = formatNetworkBytes;
 
     let series: SmoothieTimeSeriesLike[] = [];
     let charts: ScheduledChart[] = [];
     let stopChartsCleanup: (() => void) | undefined;
     let infoUpdater: PollHandle | undefined;
+    const failures = new ConsecutiveFailures();
     let destroyed = false;
+
+    // Persistent stats failure swaps the stale rates for the
+    // unavailable readout; a transient miss keeps the frame.
+    function noteFailure(): void {
+        failed = true;
+        if (!loaded || failures.fail()) {
+            current = "UNAVAILABLE";
+            total = "-- OUT, -- IN";
+        }
+        loaded = true;
+    }
     let initRetryTimer: ReturnType<typeof setTimeout> | undefined;
 
     function initCharts(): void {
@@ -117,6 +127,7 @@
             (series[1] as SmoothieTimeSeriesLike).append(time, 0);
             offline = true;
             failed = false;
+            failures.succeed();
             loaded = true;
             return;
         } else {
@@ -126,9 +137,15 @@
                 const series0 = series[0] as SmoothieTimeSeriesLike;
                 const series1 = series[1] as SmoothieTimeSeriesLike;
                 const stat = data[0] as NetworkStat | undefined;
+                if (!stat || typeof stat.tx_sec !== "number") {
+                    // Empty/fallback shape is a failed read,
+                    // not a success that freezes the old rates.
+                    noteFailure();
+                    return;
+                }
                 loaded = true;
                 failed = false;
-                if (!stat || typeof stat.tx_sec !== "number") return;
+                failures.succeed();
                 const max0 = series0.maxValue;
                 const max1 = -series1.minValue;
                 if (max0 > max1) {
@@ -140,7 +157,7 @@
                 series0.append(time, stat.tx_sec / BYTES_PER_MEGABIT);
                 series1.append(time, -stat.rx_sec / BYTES_PER_MEGABIT);
 
-                total = `${_pb(stat.tx_bytes)} OUT, ${_pb(stat.rx_bytes)} IN`.toUpperCase();
+                total = `${formatNetworkBytes(stat.tx_bytes)} OUT, ${formatNetworkBytes(stat.rx_bytes)} IN`.toUpperCase();
                 current =
                     "UP " +
                     parseFloat(String(stat.tx_sec / BYTES_PER_MEGABIT)).toFixed(2) +
@@ -151,9 +168,7 @@
                 // readout instead of spinning on placeholders;
                 // the next 1s poll retries and restores values.
                 if (destroyed) return;
-                failed = true;
-                if (!loaded) current = "UNAVAILABLE";
-                loaded = true;
+                noteFailure();
             });
         }
     }

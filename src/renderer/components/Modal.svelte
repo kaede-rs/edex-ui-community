@@ -83,7 +83,7 @@
     let classes = "modal_popup";
     // svelte-ignore non_reactive_update -- settled before first render
     let buttons: ModalButton[] = [];
-    const augs: string[] = [];
+    const augmentedUiParts: string[] = [];
     let zindex: number;
 
     w.modals[id] = {} as ModalHandle;
@@ -96,13 +96,16 @@
                 { label: "PANIC", action: () => close() },
                 { label: "RELOAD", action: () => window.location.reload() }
             );
-            augs.push("tr-clip", "bl-rect", "r-clip");
+            augmentedUiParts.push("tr-clip", "bl-rect", "r-clip");
             break;
         case "warning":
             classes += " warning";
             zindex = 1000;
-            buttons.push({ label: "OK", action: () => close() });
-            augs.push("bl-clip", "tr-clip", "r-rect", "b-rect");
+            // Caller buttons replace the default OK (discard
+            // confirmation: Discard / Keep editing, no extra
+            // Close duplicating Keep editing).
+            buttons = options.buttons?.length ? [...options.buttons] : [{ label: "OK", action: () => close() }];
+            augmentedUiParts.push("bl-clip", "tr-clip", "r-rect", "b-rect");
             break;
         case "custom":
             classes += " info custom";
@@ -111,19 +114,19 @@
             // another Close button on every reopen with it.
             buttons = [...(options.buttons || [])];
             buttons.push({ label: "Close", action: () => close() });
-            augs.push("tr-clip", "bl-clip");
+            augmentedUiParts.push("tr-clip", "bl-clip");
             break;
         default:
             classes += " info";
             zindex = 500;
             buttons.push({ label: "OK", action: () => close() });
-            augs.push("tr-clip", "bl-clip");
+            augmentedUiParts.push("tr-clip", "bl-clip");
             break;
     }
     const styleZIndex = zindex + Object.keys(w.modals).length;
     // augmented-ui 2 matches only [data-augmented-ui]; "both" enables
     // border + inlay layers (see modal.css for the size variables).
-    const augmentedUi = `${augs.join(" ")} both`;
+    const augmentedUi = `${augmentedUiParts.join(" ")} both`;
 
     let element: HTMLElement | null = null;
 
@@ -166,6 +169,18 @@
         // denied sound, schedule a second removal, or re-fire
         // onclose (which unmounts children / re-attaches input).
         if (closed) return;
+        // Unsaved-changes veto: the caller shows its discard
+        // confirmation and closes for real from there. A
+        // throwing hook must not wedge the modal open forever.
+        if (options.beforeClose) {
+            let allowed = true;
+            try {
+                allowed = options.beforeClose();
+            } catch (err) {
+                console.warn("Modal beforeClose failed", err);
+            }
+            if (!allowed) return;
+        }
         closed = true;
         handle.closed = true;
         modalElement()?.setAttribute("class", "modal_popup " + type + " blink");

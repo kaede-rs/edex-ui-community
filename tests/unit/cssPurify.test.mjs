@@ -68,6 +68,36 @@ test("safeCssColor: hex/rgb/named pass, everything else falls back", () => {
     assert.equal(safeCssColor("url(evil)", "blue"), "blue");
     assert.equal(safeCssColor(123, "blue"), "blue");
     assert.equal(safeCssColor(undefined, undefined), undefined);
+    // Valid shapes that must keep passing.
+    assert.equal(safeCssColor("#abc", "red"), "#abc");
+    assert.equal(safeCssColor("#abcd", "red"), "#abcd");
+    assert.equal(safeCssColor("#aabbccdd", "red"), "#aabbccdd");
+    assert.equal(safeCssColor("rgb(255, 0, 128)", "red"), "rgb(255, 0, 128)");
+    assert.equal(safeCssColor("rgba(1,2,3,1)", "red"), "rgba(1,2,3,1)");
+    assert.equal(safeCssColor("rgba(1,2,3,.5)", "red"), "rgba(1,2,3,.5)");
+    assert.equal(safeCssColor("transparent", "red"), "transparent");
+    assert.equal(safeCssColor("RebeccaPurple", "red"), "RebeccaPurple");
+});
+
+test("safeCssColor: invalid hex lengths, out-of-range rgb and unknown names fall back", () => {
+    for (const invalid of [
+        "#12345",
+        "#1234567",
+        "#12",
+        "#ggg",
+        "rgb(999,0,0)",
+        "rgb(0,256,0)",
+        "rgb(0,0,300)",
+        "rgba(0,0,0,2)",
+        "rgba(0,0,0,1.5)",
+        "rgb(-1,0,0)",
+        "rgb(1.5,0,0)",
+        "notacolor",
+        "bluish",
+        "redblue",
+    ]) {
+        assert.equal(safeCssColor(invalid, "blue"), "blue", invalid);
+    }
 });
 
 test("safeFontName / safeRgbComponent: strict shapes only", () => {

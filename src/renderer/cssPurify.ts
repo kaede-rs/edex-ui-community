@@ -57,14 +57,44 @@ export function purifyCSS(str: unknown): string {
     return purified;
 }
 
+// CSS named colors (CSS Color 4) plus the two keywords that
+// are valid <color> values without being named colors. A bare
+// alphabetic word is not enough: "notacolor" passed before and
+// silently rendered as an invalid declaration.
+const NAMED_COLORS = new Set(
+    (
+        "aliceblue antiquewhite aqua aquamarine azure beige bisque black blanchedalmond blue blueviolet brown " +
+        "burlywood cadetblue chartreuse chocolate coral cornflowerblue cornsilk crimson cyan darkblue darkcyan " +
+        "darkgoldenrod darkgray darkgreen darkgrey darkkhaki darkmagenta darkolivegreen darkorange darkorchid " +
+        "darkred darksalmon darkseagreen darkslateblue darkslategray darkslategrey darkturquoise darkviolet " +
+        "deeppink deepskyblue dimgray dimgrey dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro " +
+        "ghostwhite gold goldenrod gray green greenyellow grey honeydew hotpink indianred indigo ivory khaki " +
+        "lavender lavenderblush lawngreen lemonchiffon lightblue lightcoral lightcyan lightgoldenrodyellow " +
+        "lightgray lightgreen lightgrey lightpink lightsalmon lightseagreen lightskyblue lightslategray " +
+        "lightslategrey lightsteelblue lightyellow lime limegreen linen magenta maroon mediumaquamarine " +
+        "mediumblue mediumorchid mediumpurple mediumseagreen mediumslateblue mediumspringgreen mediumturquoise " +
+        "mediumvioletred midnightblue mintcream mistyrose moccasin navajowhite navy oldlace olive olivedrab " +
+        "orange orangered orchid palegoldenrod palegreen paleturquoise palevioletred papayawhip peachpuff peru " +
+        "pink plum powderblue purple rebeccapurple red rosybrown royalblue saddlebrown salmon sandybrown seagreen " +
+        "seashell sienna silver skyblue slateblue slategray slategrey snow springgreen steelblue tan teal thistle " +
+        "tomato turquoise violet wheat white whitesmoke yellow yellowgreen transparent currentcolor"
+    ).split(" ")
+);
+
 export const safeCssColor = ((value: unknown, fallback: string | undefined): string | undefined => {
     if (typeof value !== "string") return fallback;
     const trimmed = value.trim();
-    if (/^#[0-9a-fA-F]{3,8}$/.test(trimmed)) return trimmed;
-    if (/^rgba?\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*(,\s*(0|1|0?\.\d+)\s*)?\)$/.test(trimmed)) {
-        return trimmed;
+    // Hex colors are exactly 3, 4, 6 or 8 digits (#12345 and
+    // #1234567 are not colors).
+    if (/^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmed)) return trimmed;
+    const rgb = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*(?:,\s*(0|1(?:\.0+)?|0?\.\d+)\s*)?\)$/.exec(
+        trimmed
+    );
+    if (rgb) {
+        // Components are 0-255; rgb(999,0,0) is invalid, not clamped input to trust.
+        return [rgb[1], rgb[2], rgb[3]].every((component) => Number(component) <= 255) ? trimmed : fallback;
     }
-    if (/^[a-zA-Z]{1,32}$/.test(trimmed)) return trimmed;
+    if (NAMED_COLORS.has(trimmed.toLowerCase())) return trimmed;
     return fallback;
 }) as SafeCssColor;
 

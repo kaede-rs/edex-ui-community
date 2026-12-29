@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import { ConsecutiveFailures } from "../failureCounter.js";
 
     // Child order is load-bearing (positional CSS selectors).
     const os: string = (() => {
@@ -24,6 +25,10 @@
 
     let uptimeUpdater: PollHandle | undefined;
     let batteryUpdater: PollHandle | undefined;
+    // Persistent failure replaces the stale readout with the
+    // "--" placeholder; transient misses keep the last value.
+    const uptimeFailures = new ConsecutiveFailures();
+    const batteryFailures = new ConsecutiveFailures();
     let dateTimer: ReturnType<typeof setTimeout> | undefined;
 
     export function updateDate(): void {
@@ -87,8 +92,10 @@
         try {
             rawUptime = await window.edex.app.getUptime();
         } catch {
-            return; // keep the "--" placeholder; next poll retries
+            if (uptimeFailures.fail()) uptimeHtml = "--";
+            return; // next poll retries
         }
+        uptimeFailures.succeed();
         // hours/minutes become zero-padded strings below.
         const uptime = {
             raw: Math.floor(rawUptime),
@@ -118,6 +125,7 @@
         return window.si
             .battery()
             .then((bat: { hasBattery: boolean; isCharging: boolean; acConnected: boolean; percent: number }) => {
+                batteryFailures.succeed();
                 if (bat.hasBattery) {
                     if (bat.isCharging) {
                         power = "CHARGE";
@@ -131,7 +139,7 @@
                 }
             })
             .catch(() => {
-                // keep the "--" placeholder; next poll retries
+                if (batteryFailures.fail()) power = "--";
             });
     }
 

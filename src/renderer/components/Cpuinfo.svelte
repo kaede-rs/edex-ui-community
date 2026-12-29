@@ -3,6 +3,7 @@
     import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
     import { pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
     import { subscribeSecondTicker } from "../secondTicker.js";
+    import { ConsecutiveFailures } from "../failureCounter.js";
     import {
         scheduleSmoothieChart,
         type ScheduledChart,
@@ -20,6 +21,9 @@
     // later success clears it.
     let failed = $state(false);
     let cpuName = $state("");
+    // Untruncated name for the title tooltip: the visible
+    // text is cut to 30 chars at a word boundary.
+    let cpuNameFull = $state("");
     let divide = $state(0);
     let cores = $state(0);
     let usage0 = $state("Avg. --%");
@@ -42,6 +46,12 @@
     let tasksUpdater: PollHandle | undefined;
     let destroyed = false;
     let initRetryTimer: ReturnType<typeof setTimeout> | undefined;
+    // Per-readout streaks: persistent failure swaps stale
+    // values for the placeholders, transient misses keep them.
+    const loadFailures = new ConsecutiveFailures();
+    const tempFailures = new ConsecutiveFailures();
+    const speedFailures = new ConsecutiveFailures();
+    const tasksFailures = new ConsecutiveFailures();
 
     export function updateCPUload(): void {
         if (updatingCPUload) return;
@@ -51,7 +61,17 @@
             .then((data) => {
                 const average: [number[], number[]] = [[], []];
 
-                if (!data.cpus) return; // Prevent memleak in rare case where systeminformation takes extra time to retrieve CPU info (see github issue #216)
+                if (!data.cpus) {
+                    // Fallback shape = failed read (also the
+                    // memleak guard of issue #216: no series
+                    // appends without a cpu list).
+                    if (loadFailures.fail()) {
+                        usage0 = "Avg. --%";
+                        usage1 = "Avg. --%";
+                    }
+                    return;
+                }
+                loadFailures.succeed();
 
                 data.cpus.forEach((e, i) => {
                     series[i]?.append(new Date().getTime(), e.load);
@@ -70,7 +90,10 @@
                 });
             })
             .catch(() => {
-                // Keep the last frame; next tick retries.
+                if (loadFailures.fail()) {
+                    usage0 = "Avg. --%";
+                    usage1 = "Avg. --%";
+                }
             })
             .finally(() => {
                 updatingCPUload = false;
@@ -78,12 +101,13 @@
     }
     export function updateCPUtemp(): void {
         w.si.cpuTemperature().then((data) => {
+            tempFailures.succeed();
             // max: null means no temperature sensor (common on
             // macOS/VMs): keep the "--°C" placeholder instead of
             // rendering "null°C".
             temp = data.max === null || data.max === undefined ? "--°C" : `${data.max}°C`;
         }).catch(() => {
-            // Keep the placeholder/last value; next poll retries.
+            if (tempFailures.fail()) temp = "--°C";
         });
     }
     export function updateCPUspeed(): void {
@@ -92,11 +116,15 @@
         w.si
             .cpuCurrentSpeed()
             .then((data) => {
+                speedFailures.succeed();
                 speedMin = data.avg === undefined ? "--GHz" : `${data.avg}GHz`;
                 speedMax = data.max === undefined ? "--GHz" : `${data.max}GHz`;
             })
             .catch(() => {
-                // Keep the last frame; next poll retries.
+                if (speedFailures.fail()) {
+                    speedMin = "--GHz";
+                    speedMax = "--GHz";
+                }
             })
             .finally(() => {
                 updatingCPUspeed = false;
@@ -108,10 +136,11 @@
         w.si
             .processesCount()
             .then((data) => {
+                tasksFailures.succeed();
                 tasks = data.all === undefined ? "---" : `${data.all}`;
             })
             .catch(() => {
-                // Keep the last frame; next poll retries.
+                if (tasksFailures.fail()) tasks = "---";
             })
             .finally(() => {
                 updatingCPUtasks = false;
@@ -176,8 +205,8 @@
                 divide = Math.max(1, Math.floor(data.cores / 2));
                 cores = data.cores;
 
-                let name = data.manufacturer + data.brand;
-                name = name.slice(0, 30);
+                cpuNameFull = data.manufacturer + data.brand;
+                let name = cpuNameFull.slice(0, 30);
                 const lastSpace = name.lastIndexOf(" ");
                 if (lastSpace > 0) name = name.slice(0, lastSpace);
                 cpuName = name;
@@ -294,4 +323,4 @@
 </script>
 
 <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
-<div id="mod_cpuinfo" aria-busy={!ready && !failed}>{#if ready}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i title={cpuName}>{cpuName}</i></h2><div><h3>{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h3><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div>{#if cores > divide}<div><h3>{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h3><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div>{/if}<div><div><h3>{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h3></div><div><h3>SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h3></div><div><h3>MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h3></div><div><h3>TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h3></div></div></div>{:else}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i>--</i></h2><div role="status">{failed ? "UNAVAILABLE" : "--"}</div></div>{/if}</div>
+<div id="mod_cpuinfo" aria-busy={!ready && !failed}>{#if ready}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i title={cpuNameFull}>{cpuName}</i></h2><div><h3>{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h3><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div>{#if cores > divide}<div><h3>{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h3><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div>{/if}<div><div><h3>{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h3></div><div><h3>SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h3></div><div><h3>MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h3></div><div><h3>TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h3></div></div></div>{:else}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i>--</i></h2><div role="status">{failed ? "UNAVAILABLE" : "--"}</div></div>{/if}</div>

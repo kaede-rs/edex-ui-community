@@ -131,6 +131,18 @@ export function createComponentHarness({ name, entry, setup, afterSetup, stubLaz
                     queueMicrotask(() => node.onload?.(new dom.window.Event("load")));
                     return node;
                 }
+                if (node.tagName === "LINK") {
+                    // Panel CSS likewise never loads in happy-dom
+                    // (onerror at once, racing any onload we
+                    // queue): suppress that error, report the
+                    // sheet loaded, but still append so
+                    // sheet-order assertions see the real head
+                    // children.
+                    node.onerror = null;
+                    const appended = appendChild(node);
+                    queueMicrotask(() => node.onload?.(new dom.window.Event("load")));
+                    return appended;
+                }
                 return appendChild(node);
             };
         }

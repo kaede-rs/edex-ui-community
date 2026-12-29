@@ -34,6 +34,12 @@ export class UpdateChecker {
             case "available": {
                 const modal = new Modal({
                     type: "info",
+                    // Non-blocking: this lands seconds after
+                    // startup, and stealing focus (plus inerting
+                    // the terminal) mid-typing loses keystrokes.
+                    // It stays clickable/Tab-reachable like the
+                    // Toplist modal.
+                    focus: false,
                     title: "New version available",
                     messageHtml: `eDEX-UI <strong>${window._escapeHtml(result.tag)}</strong> is now available.<br/>Head over to <a href="#" data-update-url="${window._escapeHtml(result.url)}">github.com</a> to download the latest version.`,
                 });

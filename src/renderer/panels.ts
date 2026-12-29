@@ -2,7 +2,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { loadCssOnce } from "../lib/lazyAssetLoader.js";
 import { currentTerm, publish, runtime, type Mods } from "./context.js";
-import { Modal } from "./components/modalApi.js";
+import { confirmDiscardChanges, Modal } from "./components/modalApi.js";
 import Clock from "./components/Clock.svelte";
 import Sysinfo from "./components/Sysinfo.svelte";
 import HardwareInspector from "./components/HardwareInspector.svelte";
@@ -101,10 +101,18 @@ export function loadPanelClasses(): Promise<boolean[]> {
 // Settings shortcut can fire during the intro, before the panel
 // CSS has loaded; wait for it, then open the real editor.
 const openSettingsStub = async () => {
-    try {
-        await loadPanelClasses();
-    } catch (err) {
-        console.warn(`Settings editor unavailable: panel CSS failed to load (${(err as Error).message})`);
+    // loadCssOnce never rejects: failure arrives as false
+    // entries. Opening anyway left the failure invisible (and
+    // the old catch dead), so say so and let the next press
+    // retry (failed sheets are evicted from the loader cache).
+    const results = await loadPanelClasses();
+    if (results.some((ok) => !ok)) {
+        console.warn("Settings editor unavailable: panel CSS failed to load");
+        new Modal({
+            type: "warning",
+            title: "Settings unavailable",
+            message: "Panel styles failed to load, so the settings editor was not opened. Try again.",
+        });
         return;
     }
     return openSettingsReal();
@@ -180,6 +188,24 @@ async function openSettingsModal(claim: object): Promise<void> {
     // throws, no onclose will ever re-attach: restore here (the
     // caller frees the open guards).
     window.keyboard.detach();
+    // Dirty tracking for the discard confirmation: field values
+    // at mount (and after each successful save) are the
+    // baseline; Escape/Close with diverged fields asks first.
+    // Null until the editor mounts: closing the loading modal
+    // needs no confirmation.
+    let fieldBaseline: Map<string, string> | null = null;
+    let discardConfirmed = false;
+    let confirmOpen = false;
+    let saveInFlight = false;
+    let closeRequested = false;
+    const snapshotFields = (): Map<string, string> =>
+        new Map(
+            [
+                ...document.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+                    "#settingsEditor input, #settingsEditor select"
+                ),
+            ].map((field) => [field.id, field.value])
+        );
     let modal: Modal;
     try {
         modal = new Modal(
@@ -187,6 +213,29 @@ async function openSettingsModal(claim: object): Promise<void> {
                 type: "custom",
                 titleHtml: `Settings <i>(v${window._escapeHtml(runtime.appInfo?.version ?? "")})</i>`,
                 html: '<h6 id="settingsEditorLoading" role="status" aria-busy="true">Loading settings…</h6>',
+                beforeClose: () => {
+                    if (discardConfirmed || !fieldBaseline) return true;
+                    const current = snapshotFields();
+                    const dirty = [...fieldBaseline].some(([id, value]) => current.get(id) !== value);
+                    if (!dirty) return true;
+                    // Close during an in-flight save defers
+                    // until it lands and moves the baseline.
+                    if (saveInFlight) {
+                        closeRequested = true;
+                        return false;
+                    }
+                    if (!confirmOpen) {
+                        confirmOpen = true;
+                        const confirm = confirmDiscardChanges("Settings have unsaved changes. Discard them?", () => {
+                            discardConfirmed = true;
+                            modal.close();
+                        });
+                        confirm.onclose = () => {
+                            confirmOpen = false;
+                        };
+                    }
+                    return false;
+                },
                 buttons: [
                     {
                         label: "Open in External Editor",
@@ -195,7 +244,28 @@ async function openSettingsModal(claim: object): Promise<void> {
                             await window.edex.window.minimize();
                         },
                     },
-                    { label: "Save to Disk", disabled: true, action: () => window.writeSettingsFile() },
+                    {
+                        label: "Save to Disk",
+                        disabled: true,
+                        action: async () => {
+                            saveInFlight = true;
+                            try {
+                                await window.writeSettingsFile();
+                                // Only a landed save moves the
+                                // baseline; a failed one stays dirty.
+                                const status = document.getElementById("settingsEditorStatus");
+                                if (status?.textContent.startsWith("New values written")) {
+                                    fieldBaseline = snapshotFields();
+                                }
+                            } finally {
+                                saveInFlight = false;
+                                if (closeRequested) {
+                                    closeRequested = false;
+                                    modal.close();
+                                }
+                            }
+                        },
+                    },
                     { label: "Reload UI", action: () => window.location.reload() },
                     {
                         label: "Restart eDEX",
@@ -263,6 +333,7 @@ async function openSettingsModal(claim: object): Promise<void> {
         })
     );
     loadingEl?.remove();
+    fieldBaseline = snapshotFields();
     const saveButton = [...modalEl.querySelectorAll<HTMLButtonElement>("button[data-modal-button]")].find(
         (button) => button.textContent === "Save to Disk"
     );

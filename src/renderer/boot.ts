@@ -339,7 +339,8 @@ publish("openShortcutsHelp", (): void => {
             'Toggle the on-screen keyboard\'s "Password Mode", which allows you to safely<br>type sensitive information even if your screen might be recorded (disable visual input feedback).',
         DEV_DEBUG: "Open Chromium Dev Tools, for debugging purposes.",
         DEV_RELOAD: "Trigger front-end hot reload.",
-        FOCUS_REGION: "Move keyboard focus between the terminal, shell tabs, file browser and top processes.",
+        FOCUS_REGION:
+            "Move keyboard focus between the terminal, shell tabs, file browser, top processes and on-screen keyboard.",
     };
 
     let appList = "";
