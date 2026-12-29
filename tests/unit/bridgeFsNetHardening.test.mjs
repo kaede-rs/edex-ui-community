@@ -226,16 +226,20 @@ test("geoLookup reader.get throw resolves null, never rejects", async () => {
 });
 
 test("env diff: prototype-named keys are added/removed, not changed", () => {
+    // win32 env names fold to upper in normalizeEnv, so the diff
+    // shows the folded spelling there; the added/removed (not
+    // changed) classification is the point on both.
+    const win = process.platform === "win32";
     const added = settingsChangeConfirmation(
         { shell: "bash", env: {} },
         { shell: "bash", env: { toString: "x", constructor: "y" } }
     );
-    assert.match(added.detail, /added: constructor=y, toString=x/);
+    assert.match(added.detail, win ? /added: CONSTRUCTOR=y, TOSTRING=x/ : /added: constructor=y, toString=x/);
     const removed = settingsChangeConfirmation(
         { shell: "bash", env: { hasOwnProperty: "z" } },
         { shell: "bash", env: {} }
     );
-    assert.match(removed.detail, /removed: hasOwnProperty=z/);
+    assert.match(removed.detail, win ? /removed: HASOWNPROPERTY=z/ : /removed: hasOwnProperty=z/);
 });
 
 test("pingAddr schema: real IP/hostname parser", () => {
@@ -293,14 +297,21 @@ test("pollWhileVisible: fn throwing on return still restarts the interval", asyn
 });
 
 test("resolveExecutable: relative path with separator is absolutized, bare name uses PATH lookup", () => {
+    // win32 only accepts .exe/.com shells (extensionless is
+    // rejected by design), so the fixture carries the suffix
+    // there; the directory case needs it too, or it would pass
+    // on the extension check instead of the isFile check.
+    const exe = process.platform === "win32" ? ".exe" : "";
     const dir = tmpDir("edex-resolve-exec-");
-    const shell = path.join(dir, "myshell");
+    const shell = path.join(dir, `myshell${exe}`);
     fs.writeFileSync(shell, "#!/bin/sh\n", { mode: 0o755 });
     const relative = path.relative(process.cwd(), shell);
     assert.ok(relative.includes(path.sep), relative);
     assert.equal(resolveExecutable(relative), path.resolve(relative));
-    assert.equal(resolveExecutable(path.join(dir, "missing")), null);
-    assert.equal(resolveExecutable(dir), null, "directory is not an executable");
+    assert.equal(resolveExecutable(path.join(dir, `missing${exe}`)), null);
+    const shellDir = path.join(dir, `shelldir${exe}`);
+    fs.mkdirSync(shellDir);
+    assert.equal(resolveExecutable(shellDir), null, "directory is not an executable");
     assert.equal(resolveExecutable("myshell", { which: () => shell }), shell);
     assert.equal(resolveExecutable("myshell", { which: () => null }), null);
 });
