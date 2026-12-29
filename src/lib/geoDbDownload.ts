@@ -145,7 +145,7 @@ interface GeoDbMeta {
     lastCheckedAt: number;
 }
 
-async function readMeta(cacheDir: string): Promise<GeoDbMeta | null> {
+async function readMeta(cacheDir: string, now: number = Date.now()): Promise<GeoDbMeta | null> {
     try {
         const parsed = JSON.parse(
             (await readFileCapped(metaPathFor(cacheDir), MAX_CHECKSUM_BYTES)).toString("utf8")
@@ -154,10 +154,15 @@ async function readMeta(cacheDir: string): Promise<GeoDbMeta | null> {
             lastCheckedAt?: unknown;
         };
         if (typeof parsed.downloadedAt !== "number" || !Number.isFinite(parsed.downloadedAt)) return null;
-        return {
-            downloadedAt: parsed.downloadedAt,
-            lastCheckedAt: typeof parsed.lastCheckedAt === "number" ? parsed.lastCheckedAt : parsed.downloadedAt,
-        };
+        const lastCheckedAt =
+            typeof parsed.lastCheckedAt === "number" && Number.isFinite(parsed.lastCheckedAt)
+                ? parsed.lastCheckedAt
+                : parsed.downloadedAt;
+        // Future-dated meta (clock skew, hand-edited file) would
+        // read as fresh until that date + 30 days, defeating the
+        // EULA expiry. Treat it as unknown age, like corrupt meta.
+        if (parsed.downloadedAt > now || lastCheckedAt > now) return null;
+        return { downloadedAt: parsed.downloadedAt, lastCheckedAt };
     } catch {
         return null;
     }
@@ -348,7 +353,7 @@ async function ensureGeoDbNow(cacheDir: string, opts: EnsureGeoDbOptions = {}): 
         .stat(dbPath)
         .then((stat) => stat.isFile())
         .catch(() => false);
-    const meta = hasDb ? await readMeta(cacheDir) : null;
+    const meta = hasDb ? await readMeta(cacheDir, now) : null;
     const ageMs = meta ? now - meta.downloadedAt : Infinity;
 
     if (!opts.accountId || !opts.licenseKey) {
@@ -367,6 +372,10 @@ async function ensureGeoDbNow(cacheDir: string, opts: EnsureGeoDbOptions = {}): 
     }
 
     const headers = { Authorization: basicAuth(opts.accountId, opts.licenseKey) };
+    // Set once the new DB has replaced the old one: a later
+    // sidecar/meta failure must not delete the fresh copy as
+    // "expired and unrefreshable" in the catch below.
+    let replaced = false;
     try {
         const checksumResponse = await fetchWithAuthRedirect(fetchImpl, `${downloadUrl}?suffix=tar.gz.sha256`, headers);
         if (!checksumResponse.ok) {
@@ -399,11 +408,19 @@ async function ensureGeoDbNow(cacheDir: string, opts: EnsureGeoDbOptions = {}): 
         // Temp + fdatasync + rename: a crash mid-write never leaves a
         // truncated database where the reader expects a valid one.
         await writeFileAtomic(dbPath, db);
+        replaced = true;
         await writeFileAtomic(checksumPathFor(cacheDir), Buffer.from(remoteChecksum));
         await writeFileAtomic(dbChecksumPathFor(cacheDir), Buffer.from(await sha256HexChunked(db)));
         await writeMetaBestEffort(cacheDir, { downloadedAt: now, lastCheckedAt: now });
         return dbPath;
     } catch (err) {
+        if (replaced) {
+            // The fresh DB is on disk; only its bookkeeping
+            // failed. Keep it and stamp meta best-effort so the
+            // next ensure does not treat it as undated/expired.
+            await writeMetaBestEffort(cacheDir, { downloadedAt: now, lastCheckedAt: now });
+            return dbPath;
+        }
         if (hasDb && ageMs <= MAX_DB_AGE_MS) {
             // Refresh failed but the copy is within its 30 days:
             // keep using it, and do not retry until tomorrow.
@@ -428,7 +445,7 @@ async function pruneExpiredGeoDbNow(cacheDir: string, now: number): Promise<bool
         .then((stat) => stat.isFile())
         .catch(() => false);
     if (!hasDb) return false;
-    const meta = await readMeta(cacheDir);
+    const meta = await readMeta(cacheDir, now);
     if (meta && now - meta.downloadedAt <= MAX_DB_AGE_MS) return false;
     await deleteGeoDbFiles(cacheDir);
     return true;

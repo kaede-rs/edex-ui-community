@@ -898,9 +898,13 @@ export class SysinfoService {
                     for (let entry = queue.shift(); entry; entry = queue.shift()) await runEntry(entry);
                 })
             );
-            // Dispose during the tick's awaits: the results are
-            // stale by definition and the push target is tearing down.
-            if (this.disposed) return;
+            // Dispose/unsubscribe/deactivate during the tick's
+            // awaits: the results are stale by definition and the
+            // push target is tearing down or hidden. Re-check all
+            // three immediately before pushing; lastPushed stays
+            // untouched so reactivation diffs against what the
+            // renderer actually saw.
+            if (this.disposed || !poller.subscribed || !poller.active) return;
             const changed: Record<string, { value: unknown; intervalMs: number }> = {};
             for (const [key, update] of Object.entries(updates)) {
                 const diff = diffPushValue(poller.lastPushedValue.get(key), update.value);

@@ -436,6 +436,13 @@ function createLifecycle(hooks: BootHooks, lock: InstanceLock): Lifecycle {
             log.warn(`Relaunch failed: ${err instanceof Error ? err.message : String(err)}`);
             return;
         }
+        // Release global shortcuts now that the replacement is
+        // spawned: it registers its own on focus, and the parent
+        // still holding them through the shutdown grace made
+        // that first registration fail with no retry until the
+        // next focus change. After spawn success only — a failed
+        // spawn above keeps this instance's shortcuts.
+        unregisterAllGlobalShortcuts();
         lock.release();
         quit(0);
     };
@@ -565,14 +572,18 @@ function buildBootContext(deps: BootContextDeps): BootContext {
         reject,
         confirmInMain,
         requireAbsolutePath: (value, label) => {
-            if (typeof value !== "string" || !path.isAbsolute(value)) {
-                reject(`${label} must be an absolute path`);
+            // Bridge boundary: NUL truncates at C APIs below the
+            // JS layer, and an unbounded path is a memory/CPU
+            // sink for every downstream check. 32768 covers
+            // Windows long paths; real listings stay far under.
+            if (typeof value !== "string" || value.length > 32768 || value.includes("\0") || !path.isAbsolute(value)) {
+                reject(`${label} must be an absolute path of at most 32768 characters without NUL`);
             }
             return value as string;
         },
         requireName: (value, label) => {
-            if (typeof value !== "string" || !/^[A-Za-z0-9._-]+$/.test(value)) {
-                reject(`${label} must match /^[A-Za-z0-9._-]+$/`);
+            if (typeof value !== "string" || value.length > 255 || !/^[A-Za-z0-9._-]+$/.test(value)) {
+                reject(`${label} must match /^[A-Za-z0-9._-]+$/ and be at most 255 characters`);
             }
             return value as string;
         },

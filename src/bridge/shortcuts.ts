@@ -206,6 +206,9 @@ export function registerShortcutsBridge(ctx: BootContext): void {
                 }
             }
         }
+        // Counts only: triggers are renderer-supplied and the
+        // result already names failures to the renderer.
+        log.info(`Global shortcuts registered: ${registered.length} (failed: ${failed.length})`);
         return { registered, failed };
     });
     registerInvoke("shortcuts", "unregisterAll", () => {

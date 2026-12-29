@@ -296,16 +296,35 @@ type FsWriteDeps = Pick<BootContext, "fsCaps" | "requireAbsolutePath" | "reject"
 // dialog, and a held dialog for one file blocks no other save.
 const editorSaveChains = new Map<string, Promise<void>>();
 
-function serializeEditorSave<T>(resolved: string, run: () => Promise<T>): Promise<T> {
-    const previous = editorSaveChains.get(resolved) ?? Promise.resolve();
-    const result = previous.then(run, run);
+// Mutex keys for one save: the normalized spelled path
+// (case-folded where the filesystem is case-insensitive, so
+// Note.txt/note.txt and dir/../note.txt spellings share a
+// chain) plus dev:ino when the file exists (hardlink/symlink
+// aliases under different names share a chain). Both keys are
+// claimed: a save-after-delete (no inode yet) still serializes
+// against a following save that already sees the recreated
+// inode, via the path key they share.
+function editorSaveKeys(resolved: string, beforeStat: fs.Stats | null): string[] {
+    const normalized = path.resolve(resolved);
+    const folded =
+        process.platform === "win32" || process.platform === "darwin" ? normalized.toLowerCase() : normalized;
+    const keys = [`path:${folded}`];
+    if (beforeStat && beforeStat.ino) keys.push(`ino:${beforeStat.dev}:${beforeStat.ino}`);
+    return keys;
+}
+
+function serializeEditorSave<T>(keys: string[], run: () => Promise<T>): Promise<T> {
+    const previous = keys.map((key) => editorSaveChains.get(key) ?? Promise.resolve());
+    const result = Promise.all(previous).then(run, run);
     const tail = result.then(
         () => {},
         () => {}
     );
-    editorSaveChains.set(resolved, tail);
+    for (const key of keys) editorSaveChains.set(key, tail);
     void tail.then(() => {
-        if (editorSaveChains.get(resolved) === tail) editorSaveChains.delete(resolved);
+        for (const key of keys) {
+            if (editorSaveChains.get(key) === tail) editorSaveChains.delete(key);
+        }
     });
     return result;
 }
@@ -370,7 +389,9 @@ async function writeEditorFile(deps: FsWriteDeps, targetPath: unknown, content: 
     if (!configTarget && fsCaps.requiresWriteConfirmation(resolved)) {
         reject("writeFile denied: file changed since it was opened in the editor");
     }
-    return serializeEditorSave(resolved, () => writeEditorFileLocked(deps, resolved, content as string, expectedNlink));
+    return serializeEditorSave(editorSaveKeys(resolved, beforeStat), () =>
+        writeEditorFileLocked(deps, resolved, content as string, expectedNlink)
+    );
 }
 
 // Write phase of an editor save, serialized per file (see
@@ -384,7 +405,7 @@ async function writeEditorFileLocked(
     expectedNlink: number | null
 ): Promise<boolean> {
     const { fsCaps, reject } = deps;
-    let writtenIdentity: { dev: number; ino: number } | undefined;
+    let writtenIdentity: { dev: number; ino: number; mode?: number } | undefined;
     // Opened handle pins the recorded inode: swap after open cannot redirect a handle write, swap
     // before open fails identity check. Rename path re-checks identity just before renaming, so
     // only a swap inside that final window could be clobbered (unavoidable without renameat2).
@@ -399,11 +420,14 @@ async function writeEditorFileLocked(
         if (!fsCaps.canWrite(resolved)) {
             reject("writeFile denied: file changed since it was opened in the editor");
         }
+        // Recreate with the mode recorded at read time; unknown
+        // mode recreates owner-only, never umask-loose.
+        const recreateMode = fsCaps.recordedMode(resolved) ?? 0o600;
         let tmp: string | null = null;
         try {
-            tmp = await writeTempFile(resolved, content);
+            tmp = await writeTempFile(resolved, content, { mode: recreateMode });
             const tmpStat = await fs.promises.stat(tmp);
-            writtenIdentity = { dev: tmpStat.dev, ino: tmpStat.ino };
+            writtenIdentity = { dev: tmpStat.dev, ino: tmpStat.ino, mode: tmpStat.mode };
             await fs.promises.link(tmp, resolved);
             await fsyncParentDir(resolved);
         } catch (err) {
@@ -418,9 +442,9 @@ async function writeEditorFileLocked(
             const handle = await fs.promises.open(resolved, "wx", 0o600);
             try {
                 const created = await handle.stat();
-                writtenIdentity = { dev: created.dev, ino: created.ino };
+                writtenIdentity = { dev: created.dev, ino: created.ino, mode: recreateMode };
                 await writeThroughHandle(handle, content);
-                await handle.chmod(0o666 & ~process.umask());
+                await handle.chmod(recreateMode);
             } finally {
                 await handle.close();
             }
@@ -454,7 +478,7 @@ async function writeEditorFileLocked(
             if (stat.nlink !== expectedNlink) {
                 reject("writeFile denied: file changed since it was opened in the editor");
             }
-            writtenIdentity = { dev: stat.dev, ino: stat.ino };
+            writtenIdentity = { dev: stat.dev, ino: stat.ino, mode: stat.mode };
             const preserveInode =
                 lstat.isSymbolicLink() ||
                 stat.nlink > 1 ||
@@ -464,7 +488,14 @@ async function writeEditorFileLocked(
             } else {
                 let tmp: string | null = null;
                 try {
-                    tmp = await writeTempFile(resolved, content, { mode: stat.mode & 0o777 });
+                    // Full 0o7777: setuid/setgid/sticky survive the
+                    // rename. Safe here because the rename path only
+                    // runs for the user's own single-link file (other
+                    // owners keep the pinned-handle write), the temp
+                    // is chmodded only after its content is complete,
+                    // and an executable target already confirmed.
+                    // Dropping the bits silently broke setuid helpers.
+                    tmp = await writeTempFile(resolved, content, { mode: stat.mode & 0o7777 });
                 } catch (err) {
                     const code = (err as NodeJS.ErrnoException).code;
                     // Directory not writable but file is: rename impossible, pinned handle write is the only save.
@@ -476,7 +507,7 @@ async function writeEditorFileLocked(
                 if (tmp) {
                     try {
                         const tmpStat = await fs.promises.stat(tmp);
-                        writtenIdentity = { dev: tmpStat.dev, ino: tmpStat.ino };
+                        writtenIdentity = { dev: tmpStat.dev, ino: tmpStat.ino, mode: tmpStat.mode };
                         // Identity re-check at rename moment: a swap since the temp write began must not be clobbered.
                         // Handle closes (Windows sharing) and identity re-checks once more immediately before rename,
                         // so closing does not widen the check->rename window beyond the stat that follows.
@@ -910,7 +941,7 @@ async function readCappedFile(
     resolved: string,
     maxBytes: number,
     encoding: "utf-8" | "ascii" | "latin1" | null
-): Promise<{ data: string | Buffer; identity: { dev: number; ino: number } }> {
+): Promise<{ data: string | Buffer; identity: { dev: number; ino: number; mode: number } }> {
     const { fsCaps, reject } = deps;
     // Stat and read through one handle: a swap between separate stat/readFile could serve a
     // different file than size-checked. Identity also checked against the listed entry, so a swap
@@ -939,7 +970,7 @@ async function readCappedFile(
         }
         const buffer = Buffer.concat(chunks, total);
         const data = encoding ? buffer.toString(encoding) : buffer;
-        return { data, identity: { dev: stat.dev, ino: stat.ino } };
+        return { data, identity: { dev: stat.dev, ino: stat.ino, mode: stat.mode } };
     } finally {
         await handle.close();
     }
@@ -1031,11 +1062,13 @@ function resolveFsPath(deps: FsDeps, base: unknown, ...parts: unknown[]): string
     const resolvedBase = requireAbsolutePath(base, "resolvePath base");
     if (parts.length > 16) reject("resolvePath accepts at most 16 parts");
     for (const part of parts) {
-        if (typeof part !== "string" || part.length > 4096) {
-            reject("resolvePath parts must be strings of at most 4096 characters");
+        if (typeof part !== "string" || part.length > 4096 || part.includes("\0")) {
+            reject("resolvePath parts must be strings of at most 4096 characters without NUL");
         }
     }
-    return path.resolve(resolvedBase, ...(parts as string[]));
+    const resolvedPath = path.resolve(resolvedBase, ...(parts as string[]));
+    if (resolvedPath.length > 32768) reject("resolvePath result is too long");
+    return resolvedPath;
 }
 
 function lookupMime(deps: FsDeps, ext: unknown): string | false {

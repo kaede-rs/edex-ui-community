@@ -73,7 +73,7 @@ function shortcutsCtx({ onDisk = [], confirm = async () => true, platform = "lin
         registerGlobalShortcut: () => true,
         unregisterAllGlobalShortcuts() {},
         pushToRenderer: () => false,
-        log: { warn() {} },
+        log: { warn() {}, info() {} },
         platform,
     };
     registerShortcutsBridge(ctx);

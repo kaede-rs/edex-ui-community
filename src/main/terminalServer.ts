@@ -9,6 +9,7 @@ import { sanitizeTerminalEnv } from "../lib/terminalEnv.js";
 import { generateTerminalToken, isAuthorizedTerminalClient } from "../lib/terminalAuth.js";
 import { shellBasename } from "../lib/shellQuote.js";
 import { stockShellCandidates } from "../lib/bootDefaults.js";
+import { safeLog } from "../lib/safeLog.js";
 
 // Minimal Bun surface used here (Bun.Terminal spawn options are
 // not in the bundled types).
@@ -28,12 +29,15 @@ interface BunSocket {
     send(data: string): number;
     close(code?: number, reason?: string): void;
     readonly bufferedAmount?: number;
+    // Identity token handed to server.upgrade; the same object
+    // rides the socket into open/close.
+    readonly data?: unknown;
 }
 interface BunServer {
     readonly port?: number;
     stop(closeActiveConnections?: boolean): void;
     requestIP(req: Request): { address: string } | null;
-    upgrade(req: Request, opts: { headers: Record<string, string> }): boolean;
+    upgrade(req: Request, opts: { headers: Record<string, string>; data: unknown }): boolean;
 }
 interface BunLike {
     spawn(
@@ -79,6 +83,8 @@ export interface TerminalServerOptions {
     // scheduleFlush returns its cancel function.
     now?: () => number;
     scheduleFlush?: (fn: () => void, ms: number) => () => void;
+    // Injectable pending-upgrade deadline for tests.
+    pendingClientTimeoutMs?: number;
     // Push to the renderer.
     // Channels: "New cwd" | "New process" | "Fallback cwd".
     onPush: (channel: string, ...args: unknown[]) => void;
@@ -500,8 +506,16 @@ export class TerminalServer {
     private _client: BunSocket | null = null;
     // Set synchronously in fetch before upgrade: _client is only
     // assigned in websocket.open, so without this two concurrent
-    // authorized upgrades could both pass the single-client check.
-    private _pendingClient = false;
+    // authorized upgrades could both pass the single-client
+    // check. The value is the identity token handed to
+    // server.upgrade as ws.data, so close-before-open clears
+    // exactly this pending client (a boolean wedged forever when
+    // the socket died between upgrade and open, refusing every
+    // later client as busy), and a late open after the deadline
+    // below is recognized as stale and closed instead of
+    // becoming the client.
+    private _pendingClient: object | null = null;
+    private _pendingTimer: ReturnType<typeof setTimeout> | null = null;
     // Output produced before the renderer connects (login banner,
     // fast-exiting shell): ring-buffered and flushed on open
     // instead of dropped. Capped; oldest bytes go first.
@@ -540,6 +554,9 @@ export class TerminalServer {
     private _lastProcessProbe = 0;
     private _cwdProbeInFlight = false;
     private _processProbeInFlight = false;
+    // Consecutive probe failures, for the backoff in _tick.
+    private _cwdProbeFailures = 0;
+    private _processProbeFailures = 0;
     private _processProbeWanted = true;
     private _unregisterTick: () => void;
     private _opts: TerminalServerOptions;
@@ -603,17 +620,48 @@ export class TerminalServer {
                         this.token
                     );
                     if (!authorized) return new Response("unauthorized", { status: 403 });
-                    this._pendingClient = true;
-                    if (server.upgrade(req, { headers: { "Sec-WebSocket-Protocol": "edex-terminal" } })) {
+                    const pending: object = {};
+                    this._pendingClient = pending;
+                    // Deadline: an upgrade whose open never lands
+                    // (client vanished mid-handshake, no close
+                    // either) must not wedge the terminal busy.
+                    // Expiry rotates the token like a disconnect;
+                    // the stale socket, if it ever opens, fails
+                    // the identity check in open and is closed.
+                    this._pendingTimer = setTimeout(() => {
+                        this._pendingTimer = null;
+                        if (this._pendingClient === pending) {
+                            this._pendingClient = null;
+                            this.token = generateTerminalToken();
+                        }
+                    }, opts.pendingClientTimeoutMs ?? 10000);
+                    this._pendingTimer.unref?.();
+                    if (
+                        server.upgrade(req, {
+                            headers: { "Sec-WebSocket-Protocol": "edex-terminal" },
+                            data: pending,
+                        })
+                    ) {
                         return undefined;
                     }
-                    this._pendingClient = false;
+                    this._clearPending(pending);
                     return new Response("upgrade failed", { status: 400 });
                 },
                 websocket: {
                     maxPayloadLength: 1024 * 1024,
                     open: (ws) => {
-                        this._pendingClient = false;
+                        if (!this._pendingClient || ws.data !== this._pendingClient) {
+                            // Stale socket: its pending slot expired
+                            // or was superseded. Never becomes the
+                            // client; the live slot stays untouched.
+                            try {
+                                ws.close();
+                            } catch {
+                                // Already closed.
+                            }
+                            return;
+                        }
+                        this._clearPending(this._pendingClient);
                         this._client = ws;
                         this._rescueRetryArmed = false;
                         this._unackedChars = 0;
@@ -643,10 +691,18 @@ export class TerminalServer {
                         this.write(text);
                     },
                     close: (ws, code, reason) => {
-                        if (ws !== this._client) return;
+                        if (ws !== this._client) {
+                            // Close before open: release exactly
+                            // this socket's pending slot so the
+                            // next client is not refused as busy.
+                            if (this._pendingClient && ws.data === this._pendingClient) {
+                                this._clearPending(this._pendingClient);
+                                this.token = generateTerminalToken();
+                            }
+                            return;
+                        }
                         this._client = null;
                         this._unackedChars = 0;
-                        this._pendingClient = false;
                         // Rotate the token: a reconnect must fetch
                         // a fresh connection through the bridge.
                         this.token = generateTerminalToken();
@@ -657,13 +713,19 @@ export class TerminalServer {
             if (this._server.port !== undefined) this.port = this._server.port;
             resolveListening();
         } catch (err) {
-            console.error(`Terminal websocket error on port ${this.port}:`, (err as Error).message);
+            safeLog.error(`Terminal websocket error on port ${this.port}:`, (err as Error).message);
             rejectListening(err as Error);
         }
     }
 
     get pid(): number {
         return this._proc?.pid ?? 0;
+    }
+
+    private _clearPending(pending: object): void {
+        if (this._pendingClient === pending) this._pendingClient = null;
+        if (this._pendingTimer) clearTimeout(this._pendingTimer);
+        this._pendingTimer = null;
     }
 
     private _spawnShell(cols = 80, rows = 24): void {
@@ -703,21 +765,21 @@ export class TerminalServer {
                     },
                 });
                 if (attempt.cmd[0] !== shell || attempt.cwd !== this._spawnCwd) {
-                    console.error(
+                    safeLog.error(
                         `Terminal spawn fell back to ${attempt.cmd[0]} in ${attempt.cwd ?? "(inherited cwd)"} on port ${this.port}`
                     );
                 }
                 break;
             } catch (err) {
                 lastErr = err;
-                console.error(
+                safeLog.error(
                     `Terminal spawn failed (${attempt.cmd[0]}) on port ${this.port}:`,
                     (err as Error).message
                 );
             }
         }
         if (!proc) {
-            console.error(`Terminal spawn failed on port ${this.port}:`, (lastErr as Error)?.message);
+            safeLog.error(`Terminal spawn failed on port ${this.port}:`, (lastErr as Error)?.message);
             this._ttyExited = true;
             this.onclosed(1);
             return;
@@ -838,6 +900,9 @@ export class TerminalServer {
         this._outBuffer.clear();
         this._earlyBuffer.clear();
         this._queuedInput.clear();
+        if (this._pendingTimer) clearTimeout(this._pendingTimer);
+        this._pendingTimer = null;
+        this._pendingClient = null;
         if (this._client) {
             try {
                 this._client.close();
@@ -1004,12 +1069,15 @@ export class TerminalServer {
         // cwd/process probes spawn lsof/ps; run each at most every 2s, only after terminal data,
         // and never overlapping (the 2s gate is start-based, so the in-flight flags are what stop
         // a slow probe stacking a second lsof/ps). Results landing after close() are dropped:
-        // onCwdChange grants FS roots and onPush targets a dead tab.
+        // onCwdChange grants FS roots and onPush targets a dead tab. Consecutive failures back
+        // off exponentially (2s -> 60s cap) instead of respawning a failing lsof/ps every 2s
+        // forever; success resets. The success-path interval is unchanged (freshness).
+        const probeIntervalMs = (failures: number): number => Math.min(60000, 2000 * 2 ** failures);
         if (
             this._nextTickUpdateTtyCWD &&
             this._disableCWDtracking === false &&
             !this._cwdProbeInFlight &&
-            Date.now() - this._lastCwdProbe >= 2000
+            Date.now() - this._lastCwdProbe >= probeIntervalMs(this._cwdProbeFailures)
         ) {
             this._nextTickUpdateTtyCWD = false;
             this._lastCwdProbe = Date.now();
@@ -1017,6 +1085,7 @@ export class TerminalServer {
             this._getTtyCWD()
                 .then((cwd) => {
                     if (this._tornDown) return;
+                    this._cwdProbeFailures = 0;
                     if (this._cwd === cwd) return;
                     this._cwd = cwd;
                     this._processProbeWanted = true;
@@ -1025,8 +1094,19 @@ export class TerminalServer {
                 })
                 .catch((e) => {
                     if (this._tornDown) return;
-                    console.log("Error while tracking TTY working directory: ", e);
-                    this._disableCWDtracking = true;
+                    safeLog.warn(
+                        "Error while tracking TTY working directory:",
+                        e instanceof Error ? e.message : String(e)
+                    );
+                    // Transient failures (pid race, hung lsof)
+                    // retry on the backoff above; only a long
+                    // unbroken run disables tracking for good, as
+                    // a single failure used to.
+                    this._cwdProbeFailures++;
+                    if (this._cwdProbeFailures >= 8) this._disableCWDtracking = true;
+                    // Re-arm: the flag was consumed at probe start,
+                    // and no new output may arrive to set it again.
+                    this._nextTickUpdateTtyCWD = true;
                     if (this._rendererReady) {
                         this._opts.onPush("Fallback cwd", terminalSpawnCwd(this._opts.cwd, this._platform));
                     }
@@ -1042,7 +1122,7 @@ export class TerminalServer {
             this._nextTickUpdateProcess &&
             !this._processProbeInFlight &&
             (this._processProbeWanted || Date.now() - this._lastProcessProbe >= 10000) &&
-            Date.now() - this._lastProcessProbe >= 2000
+            Date.now() - this._lastProcessProbe >= probeIntervalMs(this._processProbeFailures)
         ) {
             this._nextTickUpdateProcess = false;
             this._processProbeWanted = false;
@@ -1051,13 +1131,16 @@ export class TerminalServer {
             this._getTtyProcess()
                 .then((proc) => {
                     if (this._tornDown) return;
+                    this._processProbeFailures = 0;
                     if (this._process === proc) return;
                     this._process = proc;
                     if (this._rendererReady) this._opts.onPush("New process", proc);
                 })
                 .catch((e) => {
                     if (this._tornDown) return;
-                    console.log("Error while retrieving TTY subprocess: ", e);
+                    safeLog.warn("Error while retrieving TTY subprocess:", e instanceof Error ? e.message : String(e));
+                    this._processProbeFailures++;
+                    this._nextTickUpdateProcess = true;
                     if (this._rendererReady) this._opts.onPush("New process", "");
                 })
                 .finally(() => {

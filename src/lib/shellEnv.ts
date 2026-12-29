@@ -1,4 +1,5 @@
 import { POSIX_SHELLS_WITH_FISH, shellBasename } from "./shellQuote.js";
+import { safeLog } from "./safeLog.js";
 
 // Login-shell env, shell-env's contract (win32 and non-POSIX shells = process.env; else `-ilc`
 // delimiter-wrapped `command env`, ANSI stripped, KEY=value parsed) but owned here: shell-env
@@ -19,7 +20,7 @@ const ANSI_PATTERN = new RegExp(
 // POSIX env name: a malformed key ("BASH_FUNC_f%%", "a b", "=x", continuation line) is not a
 // variable any child can receive, and "__proto__" must never merge into prototype pollution.
 // Invalid keys dropped, not fatal: one bad line must not lose the whole login environment.
-const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 
 function parseEnv(stdout: string): Record<string, string> {
     const body = stdout.split(DELIMITER)[1];
@@ -43,7 +44,7 @@ export async function readShellEnv(
     shell: string,
     timeoutMs = 10000,
     platform: string = process.platform,
-    warn: (message: string) => void = console.warn
+    warn: (message: string) => void = (message) => safeLog.warn(message)
 ): Promise<Record<string, string | undefined>> {
     if (platform === "win32") return { ...process.env };
     if (!READABLE_SHELLS.has(shellBasename(shell))) {

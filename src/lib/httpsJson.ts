@@ -55,7 +55,10 @@ export function httpsJson(options: HttpsJsonOptions): Promise<unknown> {
             },
             (res) => {
                 if (res.statusCode !== 200) {
-                    res.resume();
+                    // Destroy, never drain: a slow/non-ending error
+                    // body would pin the socket until the deadline
+                    // for a response already judged unusable.
+                    req.destroy();
                     settleReject(new Error(`${options.statusLabel ?? options.label} returned HTTP ${res.statusCode}`));
                     return;
                 }

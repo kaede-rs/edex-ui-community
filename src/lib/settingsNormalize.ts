@@ -3,7 +3,10 @@
 // the settings error surface) — except denylisted env keys, dropped with a warning so an old
 // settings file carrying one keeps its other entries instead of losing env entirely.
 import { POSIX_SHELLS_WITH_FISH, POWERSHELL_SHELLS, shellBasename } from "./shellQuote.js";
-const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
+import { safeLog } from "./safeLog.js";
+// Length-capped: an unbounded key floods the dropped-key log
+// line and no real variable name approaches 128 chars.
+const ENV_KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 // Loader/interpreter injection keys must never come from settings
 // env: they would execute code in the shell at the next launch.
 const ENV_DENYLIST = new Set([
@@ -528,12 +531,12 @@ export function isDeniedSettingsEnvKey(key: string): boolean {
     );
 }
 
-// onDroppedKey reports each dropped denylisted key; injectable for tests/loggers, console.warn
-// by default (geoLookup precedent for lib code without a logger).
+// onDroppedKey reports each dropped denylisted key; injectable for tests/loggers, the
+// sanitized logger by default (lib code without a BootContext logger).
 export type EnvKeyDroppedWarning = (key: string) => void;
 
 function warnDroppedEnvKey(key: string): void {
-    console.warn(`settings.env key is not allowed (loader/interpreter injection), dropping it: ${key}`);
+    safeLog.warn(`settings.env key is not allowed (loader/interpreter injection), dropping it: ${key}`);
 }
 
 function validateEnvObject(

@@ -415,6 +415,55 @@ export const SENSITIVE_PAIRS = new Set([
     // Support, Windows Roaming spellings; Epiphany's Flatpak
     // tree. Arc on Windows keeps its Chromium profile under
     // AppData/Local (the macOS spelling is a pair above).
+    // Helm registry auth (registry/config.json), Poetry auth
+    // (auth.toml: http-basic + PyPI tokens), tea (Gitea token),
+    // hub (GitHub OAuth token): Linux .config, macOS Application
+    // Support / Preferences (Helm), Windows Roaming spellings.
+    ".config/helm",
+    "preferences/helm",
+    "application support/helm",
+    "roaming/helm",
+    ".config/pypoetry",
+    "application support/pypoetry",
+    "roaming/pypoetry",
+    ".config/tea",
+    "application support/tea",
+    "roaming/tea",
+    ".config/hub",
+    // Vercel CLI auth.json lives under com.vercel.cli on every
+    // platform (share/Application Support/Roaming parents vary).
+    "share/com.vercel.cli",
+    "application support/com.vercel.cli",
+    "roaming/com.vercel.cli",
+    "local/com.vercel.cli",
+    // More browser profiles, same cookie/session store:
+    // Yandex, Naver Whale, Iridium, ungoogled-chromium,
+    // Sidekick, Wavebox, Pale Moon, Midori, Min.
+    ".config/yandex-browser",
+    "yandex/yandexbrowser",
+    ".config/whale",
+    "naver/whale",
+    "naver/naver whale",
+    ".config/iridium",
+    "application support/iridium",
+    "local/iridium",
+    ".config/ungoogled-chromium",
+    "application support/ungoogled-chromium",
+    ".config/sidekick",
+    "application support/sidekick",
+    "local/sidekick",
+    ".config/wavebox",
+    "application support/wavebox",
+    "roaming/wavebox",
+    ".config/palemoon",
+    ".moonchild productions/pale moon",
+    "application support/pale moon",
+    "roaming/moonchild productions",
+    ".config/midori",
+    "application support/midori",
+    ".config/min",
+    "application support/min",
+    "roaming/min",
     ".config/epiphany",
     "app/org.gnome.epiphany",
     ".config/qutebrowser",
@@ -451,6 +500,14 @@ const SENSITIVE_FILES = new Set([
     "credentials.tfrc.json",
     // HashiCorp Vault token (~/.vault-token).
     ".vault-token",
+    // curl/wget rc files embed user/password (and curl -K
+    // chains), authinfo machine/login/password, sentryclirc
+    // the Sentry auth token.
+    ".curlrc",
+    ".wgetrc",
+    ".authinfo",
+    ".authinfo.gpg",
+    ".sentryclirc",
     // Crypto wallet by bare name (the .bitcoin/ pair above misses
     // copies/backups elsewhere) and the saved-credentials RDP
     // profile, which embeds the target account.

@@ -168,6 +168,20 @@ export function registerSettingsBridge(ctx: BootContext): void {
             reject,
             changedMessage: "settings save denied: settings changed while confirming, try again",
         });
+        // Re-validate immediately before the write: the confirm
+        // dialog is an await window where the shell/cwd the
+        // semantic check approved can be deleted or swapped, and
+        // sentinel restoration above mutated the payload after
+        // the first schema pass. Nothing awaits between this
+        // check and the write except the check's own bounded
+        // stats.
+        try {
+            const parsed = safeParseSettings(settings);
+            if (!parsed.success) throw new Error(parsed.issues[0].message);
+            await validateSettingsSemantics(settings);
+        } catch (err) {
+            reject((err as Error).message);
+        }
         // settings.json can hold the MaxMind license key: owner-only.
         writeFileAtomicSync(settingsFile, JSON.stringify(settings, null, 4), { mode: 0o600 });
         // Removing MaxMind credentials deletes the downloaded DB with them (GeoLite EULA lifecycle):

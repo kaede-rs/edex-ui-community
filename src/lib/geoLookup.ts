@@ -4,6 +4,7 @@
 // so netstat/globe proceed without pins; external-IP display is not held hostage by GeoIP.
 import * as path from "node:path";
 import { ensureGeoDb } from "./geoDbDownload.js";
+import { safeLog } from "./safeLog.js";
 
 export interface GeoLookupSettings {
     maxmindAccountId?: string;
@@ -56,7 +57,7 @@ export function createGeoLookup(loadReader: (settings?: GeoLookupSettings) => Pr
                 },
                 (err) => {
                     settled = true;
-                    console.warn("GeoIP database load failed:", (err as { message?: unknown } | null)?.message);
+                    safeLog.warn("GeoIP database load failed:", (err as { message?: unknown } | null)?.message);
                 }
             );
         }

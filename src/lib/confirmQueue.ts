@@ -151,13 +151,20 @@ export class ConfirmQueue {
         if (this.pending.size >= this.maxPending) {
             return Promise.resolve({ allowed: false, reason: "queue-full" });
         }
-        const windowStart = this.now() - this.rateWindowMs;
-        this.shownAt = this.shownAt.filter((at) => at > windowStart);
-        if (this.shownAt.length >= this.maxPerWindow) {
-            return Promise.resolve({ allowed: false, reason: "rate-limited" });
-        }
-        this.shownAt.push(this.now());
+        // No rate check at enqueue: the budget is counted at
+        // showDialog start below, so a request queued behind a
+        // long dialog neither spends budget before it shows nor
+        // is refused for its enqueue time after the window slid.
+        // Pending is already bounded by maxPending above, and a
+        // queued request past the budget refuses at show time
+        // without ever displaying.
         const result = this.tail.then(async (): Promise<ConfirmResult> => {
+            const shownWindowStart = this.now() - this.rateWindowMs;
+            this.shownAt = this.shownAt.filter((at) => at > shownWindowStart);
+            if (this.shownAt.length >= this.maxPerWindow) {
+                return { allowed: false, reason: "rate-limited" };
+            }
+            this.shownAt.push(this.now());
             try {
                 return (await this.showDialog(title, detail))
                     ? { allowed: true }

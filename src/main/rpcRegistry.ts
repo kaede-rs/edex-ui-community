@@ -3,6 +3,7 @@
 // every envelope gets ipcGuard's payload caps; unknown pairs rejected, never dispatched.
 import type { BrowserView } from "electrobun/main";
 import { assertPayload } from "../lib/ipcGuard.js";
+import { safeLog } from "../lib/safeLog.js";
 import type { AppRPC, EdexEnvelope } from "../shared/rpcSchema.js";
 
 export type InvokeHandler = (...args: unknown[]) => unknown;
@@ -177,7 +178,7 @@ export function dispatchSend(envelope: EdexEnvelope): boolean {
     if (!withinRate) {
         if (now - lastSendDropWarnAt >= 5000) {
             lastSendDropWarnAt = now;
-            console.warn(
+            safeLog.warn(
                 `Bridge validation: send rate limit exceeded, dropping ${sanitizeRpcName(envelope.ns)}:${sanitizeRpcName(envelope.method)}`
             );
         }
@@ -224,7 +225,7 @@ export function createMainRPC(defineRPC: typeof BrowserView.defineRPC) {
                     try {
                         dispatchSend(envelope);
                     } catch (err) {
-                        console.warn(
+                        safeLog.warn(
                             `Bridge validation: ${(err as Error).message} ` +
                                 `(${sanitizeRpcName(envelope?.ns)}:${sanitizeRpcName(envelope?.method)})`
                         );

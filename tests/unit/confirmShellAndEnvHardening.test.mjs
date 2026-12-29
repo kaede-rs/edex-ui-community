@@ -592,7 +592,7 @@ function shortcutsCtx(readOnDisk, confirmInMain, registered) {
         readJsonFile: readOnDisk,
         confirmInMain,
         reject,
-        log: { warn() {} },
+        log: { warn() {}, info() {} },
         platform: "linux",
         registerGlobalShortcut: (trigger) => {
             registered.push(trigger);

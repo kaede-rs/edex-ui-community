@@ -158,6 +158,9 @@ interface ReadRecord {
     realPath: string;
     dev: number | null;
     ino: number | null;
+    // Permission bits at read/write time, for save-after-delete
+    // recreation; null when never observed.
+    mode: number | null;
 }
 
 export class FsCapabilities {
@@ -1042,28 +1045,41 @@ export class FsCapabilities {
         }
     }
 
-    recordRead(file: string, identity?: { dev: number; ino: number }): void {
+    recordRead(file: string, identity?: { dev: number; ino: number; mode?: number }): void {
         if (this.isProtected(file) || this.isSensitive(file)) return;
         // Pin identity (dev+ino of resolved target), not just path: a rename/symlink swap between read
         // and save must not redirect the editor write. ino 0 = no usable identity. Read path passes
         // the opened handle's identity, naming the inode actually read.
         let dev: number | null = null;
         let ino: number | null = null;
+        let mode: number | null = null;
         try {
             const stat = identity ?? this.fs.statSync(file);
             if (stat.ino) {
                 dev = stat.dev;
                 ino = stat.ino;
             }
+            if (typeof stat.mode === "number") mode = stat.mode & 0o7777;
         } catch {
             // Identity unknown; canWrite falls back to realpath.
         }
         const key = this._key(file);
+        // A re-record that could not observe the mode (deleted
+        // between write and record) keeps the previous one:
+        // save-after-delete still recreates with the original
+        // bits instead of falling back to owner-only.
+        if (mode === null) mode = this.readFiles.get(key)?.mode ?? null;
         this.readFiles.delete(key);
-        this.readFiles.set(key, { realPath: this._real(file), dev, ino });
+        this.readFiles.set(key, { realPath: this._real(file), dev, ino, mode });
         while (this.readFiles.size > FsCapabilities.READ_FILES_MAX) {
             this.readFiles.delete(this.readFiles.keys().next().value as string);
         }
+    }
+
+    // Permission bits recorded at read time, or null when never
+    // observed (editor save-after-delete then recreates 0600).
+    recordedMode(file: string): number | null {
+        return this.readFiles.get(this._key(file))?.mode ?? null;
     }
 
     // Does this write-handle stat still name the file that was read? The handle pins the inode, so
@@ -1106,6 +1122,11 @@ export class FsCapabilities {
     private _realOrParent(p: string): string {
         const normalized = this._normalize(p);
         if (this._isSpelledOnlyPath(normalized)) return normalized;
+        // No realpath cache: swap detection is the contract
+        // (canRead must see a symlink repointed since the last
+        // check), a TTL/same-turn memo measurably breaks it, and
+        // stat-validating an entry is the same blocking sync call
+        // on a network mount that a cache would exist to avoid.
         const tail: string[] = [];
         let current = normalized;
         for (;;) {
