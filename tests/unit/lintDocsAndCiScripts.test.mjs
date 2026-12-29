@@ -76,6 +76,11 @@ test("SECURITY.md documents theme/keyboard trust and SHA256SUMS verification", (
     assert.match(security, /shasum -a 256 --check -/);
     assert.match(security, /Get-FileHash/);
     assert.match(security, /Clipboard read\/write/);
+    // The weakened Chromium hardening switches are residual
+    // risks, named so the config flags cannot drift undocumented.
+    assert.match(security, /--ignore-gpu-blocklist/);
+    assert.match(security, /--enable-unsafe-swiftshader/);
+    assert.match(security, /--change-stack-guard-on-fork=disable/);
 });
 
 test("CONTRIBUTING.md documents the pin policy in one place", () => {
@@ -94,6 +99,68 @@ test("launch-smoke.sh without arguments is a usage error, not an unbound variabl
     });
     assert.equal(result.status, 2);
     assert.match(result.stderr, /usage: launch-smoke\.sh/);
+});
+
+// Fake launcher for the launch-smoke verdicts beyond frontend
+// connect: first boot seeds the profile and logs the shell /
+// terminal lines; a second boot against the same profile is
+// refused by the single-instance lock, as main does.
+function smokeFixture({ terminalLine = true } = {}) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-launch-smoke-"));
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "Xvfb"), "#!/bin/sh\nexit 0\n");
+    fs.chmodSync(path.join(bin, "Xvfb"), 0o755);
+    const launcher = path.join(dir, "launcher");
+    fs.writeFileSync(
+        launcher,
+        [
+            "#!/bin/sh",
+            'if [ -f "$HOME/.smoke-booted" ]; then',
+            '    echo "[fatal] Error: Another instance of eDEX is already running. Cannot proceed."',
+            "    exit 1",
+            "fi",
+            'touch "$HOME/.smoke-booted"',
+            'mkdir -p "$HOME/userData"',
+            'echo "{}" > "$HOME/userData/settings.json"',
+            'echo "[]" > "$HOME/userData/shortcuts.json"',
+            'echo "[info] Shell found at /bin/bash"',
+            ...(terminalLine ? ['echo "[success] Terminal back-end initialized!"'] : []),
+            'echo "[success] Connected to frontend!"',
+            "exec sleep 30",
+            "",
+        ].join("\n")
+    );
+    fs.chmodSync(launcher, 0o755);
+    const profile = path.join(dir, "profile");
+    fs.mkdirSync(profile);
+    return spawnSync("/bin/bash", [path.join(root, ".github", "scripts", "launch-smoke.sh"), "launch.log", launcher], {
+        cwd: dir,
+        encoding: "utf8",
+        env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            RUNNER_OS: "Linux",
+            EDEX_SMOKE_HOME: profile,
+        },
+    });
+}
+
+test(
+    "launch-smoke.sh: shell/terminal logs, second-instance refusal and profile seeding pass",
+    { ...posixOnly, timeout: 60000 },
+    () => {
+        const result = smokeFixture();
+        assert.equal(result.status, 0, result.stdout + result.stderr);
+        assert.match(result.stdout, /second-instance check: pass/);
+        assert.match(result.stdout, /profile seed check: pass/);
+    }
+);
+
+test("launch-smoke.sh: connected frontend without terminal back-end fails", { ...posixOnly, timeout: 60000 }, () => {
+    const result = smokeFixture({ terminalLine: false });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /terminal back-end never initialized/);
 });
 
 test("verify-artifacts.sh fails closed on an empty arch report", posixOnly, (t) => {

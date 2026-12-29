@@ -176,6 +176,10 @@ function workerCopyMap(): Record<string, string> {
 // The Electron build forced these Chromium switches for GPU
 // performance (mostly Linux); CEF keeps the same rendering path,
 // so keep the flags rather than silently changing perf behavior.
+// The three hardening-weakening switches (ignore-gpu-blocklist,
+// enable-unsafe-swiftshader, change-stack-guard-on-fork=disable)
+// are documented as residual risks in SECURITY.md; keep the two
+// in sync when touching this list.
 const chromiumFlags = {
     // Electrobun defaults CEF to --disable-gpu, which kills
     // WebGL entirely (WORLD VIEW globe blank, canvas context

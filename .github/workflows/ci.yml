@@ -34,16 +34,19 @@ concurrency:
 #   setup-hutch's input defaults, installer sha256 verified
 #   before they run; bump version + both hashes together there.
 # - Electrobun builds only for the host OS, hence the matrix.
-#   Only Linux x64 is real-machine verified; the other legs are
-#   unsigned and not verified on real hardware. Runner labels
-#   are pinned so a retired label fails loudly, not silently.
+#   Which legs are verified on real hardware is stated once, in
+#   README's Platform status; smoke gating/promotion/green is
+#   stated once, in the launch-smoke job comment below. Runner
+#   labels are pinned so a retired label fails loudly, not
+#   silently.
 jobs:
     # Single source for the platform matrix (.github/ci-matrix.json),
     # shared by build/attest/launch-smoke via fromJSON: GitHub
     # Actions does not support YAML anchors, and three hand-copied
     # include lists drift. Fields: os/label/slug name the leg
-    # (slug gates the smoke; only linux-x64 blocks), unit-tests
-    # marks legs that run the suite themselves (linux-x64 already
+    # (slug is the smoke-gating key; see launch-smoke comment),
+    # unit-tests marks legs that run the suite themselves
+    # (linux-x64 already
     # ran it in test-unit), artifact is the uploaded artifact name
     # (Linux-installer is the existing name, kept for consumers),
     # installer-glob/prefix/update are the exact names the verify
@@ -220,6 +223,11 @@ jobs:
             matrix:
                 include: ${{ fromJSON(needs.matrix.outputs.include) }}
         steps:
+            # Retry stays inline, deliberately not ci-helpers.sh
+            # retry3: sourcing it would execute repo code in this
+            # id-token job (see job comment). Same shape as
+            # retry3 (3 attempts, growing sleeps), minus the
+            # trailing sleep after the last failure.
             - name: Download build artifact
               shell: bash
               env:
@@ -244,9 +252,9 @@ jobs:
     # artifact for this leg, downloaded below — never a rebuild,
     # so what passes is what ships. Linux
     # under Xvfb; Windows/macOS runners have a desktop session.
-    # Linux x64 is a PR gate (its layout is real-machine
-    # verified); the other
-    # legs stay continue-on-error until promoted. Promotion, per
+    # Gating (canonical statement; other comments in this file
+    # only point here): Linux x64 is a PR gate; the other legs
+    # stay continue-on-error until promoted. Promotion, per
     # leg, in the PR that flips its continue-on-error: cite 3
     # consecutive green runs of that leg on main (run URLs +
     # dates), with no fallback-launcher warning in those logs
@@ -272,8 +280,7 @@ jobs:
         permissions:
             contents: read
             actions: read
-        # Only Linux x64 gates (see job comment); other legs
-        # report without blocking until promoted per leg.
+        # Gating/promotion: see job comment above.
         continue-on-error: ${{ matrix.slug != 'linux-x64' }}
         strategy:
             fail-fast: false
@@ -349,9 +356,7 @@ jobs:
                   bash .github/scripts/stable-smoke.sh
                   launch-stable.log shipped-artifact
                   launch-smoke-stable.png
-            # Green is a step-outcome verdict (see job comment):
-            # print it in those terms so nobody reads the
-            # continue-on-error job conclusion as the result.
+            # Print the verdict in the job comment's terms.
             - name: Report smoke outcomes (green definition)
               if: always()
               shell: bash

@@ -57,6 +57,10 @@ test("save-after-delete: parent swapped for a ~/.ssh symlink is denied", (t) => 
 });
 
 test("hardlink alias: write and read confirm explicitly, refusal blocks both", async (t) => {
+    // win32: NTFS hardlink creation needs no privilege, so this
+    // could run there; it skips because nlink/dev/ino identity
+    // and the .ssh sensitivity verdict under case-folded path
+    // matching are not yet verified on the Windows leg.
     if (process.platform === "win32") return t.skip("win32: hardlink/POSIX path semantics");
     const home = tmpDir("edex-hardlink-");
     fs.mkdirSync(path.join(home, ".ssh"));
@@ -160,6 +164,9 @@ test("listDir: cap enforced while reading, oversized dir rejected", { timeout: 6
 });
 
 test("readFile: growth past the cap during the read is rejected", async (t) => {
+    // win32: same unverified nlink/identity reporting as the
+    // hardlink-alias test above; the confirm window this fixture
+    // relies on is the hardlink dialog.
     if (process.platform === "win32") return t.skip("win32: hardlink/POSIX path semantics");
     const home = tmpDir("edex-readgrow-");
     const file = path.join(home, "big.txt");

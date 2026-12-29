@@ -57,6 +57,10 @@ test("mount roots: refresh keys spelled roots only, never sync-realpaths a mount
 });
 
 test("editor save: concurrent saves to one file serialize, next save still works", async (t) => {
+    // win32: rename-over needs the pinned handle closed first
+    // (sharing violation otherwise) and identity is dev/ino/nlink
+    // as NTFS reports it; that interleaving is not yet exercised
+    // on the Windows leg, so this asserts the POSIX shape only.
     if (process.platform === "win32") return t.skip("POSIX rename semantics");
     const home = tmpDir("edex-save-mutex-");
     const target = path.join(home, "note.txt");
@@ -83,6 +87,9 @@ test("editor save: concurrent saves to one file serialize, next save still works
 });
 
 test("editor save: concurrent save-after-delete both land", async (t) => {
+    // win32: recreation is temp + link() failing EEXIST if the
+    // file reappeared; NTFS hardlinks work, but the link/unlink
+    // race against a just-recreated file is unverified there.
     if (process.platform === "win32") return t.skip("POSIX link semantics");
     const home = tmpDir("edex-save-recreate-");
     const target = path.join(home, "note.txt");
@@ -104,6 +111,10 @@ test("editor save: concurrent save-after-delete both land", async (t) => {
 });
 
 test("editor save: a held confirm for one file does not block saving another", async (t) => {
+    // win32: the .bashrc config target is judged under case-folded
+    // path matching (and possible 8.3 spellings); per-file
+    // serialization itself is platform-neutral, the confirm
+    // routing for this fixture is not yet verified there.
     if (process.platform === "win32") return t.skip("POSIX path semantics");
     const home = tmpDir("edex-save-parallel-");
     const config = path.join(home, ".bashrc");

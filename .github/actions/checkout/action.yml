@@ -1,6 +1,6 @@
 name: Check out (no persisted credentials)
 description: >-
-    The one checkout spelling every ci.yml job shares: pinned
+    The one checkout spelling every workflow job shares: pinned
     actions/checkout with persist-credentials off, so no job
     leaves the workflow token in .git/config for later steps
     (or PR code) to read. Callers reference it as

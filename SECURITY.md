@@ -199,6 +199,26 @@ Within that model, these behaviours are deliberate and unconfirmed:
   the same trust level as the terminal this app provides. If
   that trade-off does not suit you, leave GeoIP off (the
   default) and no credential is stored at all.
+- **Chromium GPU/stack-guard hardening is weakened** by three
+  switches in `electrobun.config.ts` (`chromiumFlags`, all
+  platforms), kept for rendering parity with the Electron build:
+  `--ignore-gpu-blocklist` runs GPU acceleration on drivers
+  Chromium blocklisted as buggy/crash-prone, so a driver bug is
+  reachable from renderer content that a stock Chromium would
+  have kept on the CPU path; `--enable-unsafe-swiftshader`
+  allows the SwiftShader software WebGL fallback Chromium
+  otherwise refuses without an explicit opt-in, exposing that
+  software rasterizer to WebGL content when no usable GPU is
+  present; and `--change-stack-guard-on-fork=disable` turns off
+  CEF's fork-time stack-guard hardening for helper processes
+  because the Electrobun/Bun host binary is not built for it
+  (helpers abort with stack-smashing detection otherwise).
+  None of these disables CEF's process sandbox (no
+  `--no-sandbox` is passed, above), but together they widen the
+  GPU/driver and helper-process attack surface relative to a
+  default Chromium. They are accepted for the globe/WebGL
+  rendering the UI is built around; removing any of them is a
+  rendering-behaviour change, not a free hardening win.
 - **Connectivity ping**: the network panel measures latency
   with a TCP connect to `pingAddr` port 80 (default
   `1.1.1.1:80`), roughly every 4 seconds while the panel is

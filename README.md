@@ -42,7 +42,11 @@ It might or might not be a joke taken too seriously.
 
 - Fully featured terminal emulator with tabs, colors, mouse events, and support for `curses` and `curses`-like applications.
 - Real-time system (CPU, RAM, swap, processes) and network (GeoIP, active connections, transfer rates) monitoring. The external-IP lookup can be disabled in settings (`externalIpLookup`). GeoIP is opt-in and off by default: enable `geoIpLookup` and add your own MaxMind account ID + license key in settings to download the GeoLite2-City database from MaxMind (this fork does not redistribute it); until then the globe simply shows no location pins.
-- Full support for touch-enabled displays, including an on-screen keyboard.
+- Touch-enabled displays are supported, including an on-screen
+  keyboard — but the on-screen keyboard supplements a physical
+  keyboard rather than replacing it: global shortcuts and full
+  terminal use assume a physical keyboard, and touch-only
+  operation is not verified on real hardware.
 - Directory viewer that follows the CWD (current working
   directory) of the terminal (Linux/macOS; on Windows it runs
   in detached mode instead — see the Q&A).
@@ -96,10 +100,18 @@ release download exactly as to the CI artifact it came from.
 Platform status, honestly: **Linux x64 is the CI-verified and
 real-machine-tested build.** CI also builds **Windows x64**
 (no Windows arm64 build), **macOS arm64** (Apple Silicon; no
-Intel build) and **Linux arm64** installers, and those legs have run green in CI
-(2026-12-20), but none of the three is verified on real
-hardware yet — expect rough edges and please report what
-breaks. Every build
+Intel build) and **Linux arm64** installers. Those three build
+legs ran green in CI on 2026-12-20 — a dated observation about
+that run, not a standing guarantee about any later commit —
+and none of the three is verified on real hardware yet. Their
+launch smoke (dev build + shipped installer booted on the CI
+runner) is also **non-gating** on those legs: the smoke job
+runs under `continue-on-error`, so a green job conclusion there
+does not mean the smoke steps passed, and the exact
+bundle/launcher layout on Windows/macOS is still discovered by
+search in CI rather than pinned and verified (see "Starting
+from source" below). Only the Linux x64 smoke gates. Expect
+rough edges on the other three and please report what breaks. Every build
 bundles the CEF/Chromium runtime, so installers are large
 (~189MiB on Linux x64).
 
@@ -275,10 +287,17 @@ unsigned.
 
 `bun run build:dev` builds a dev app under
 `build-output/dev-<os>-<arch>/` for the host platform
-(`dev-linux-x64` is verified; the other `dev-<os>-<arch>` names and
-the Windows/macOS bundle/launcher layout are inferred from the same
-naming rule and not yet verified from a real build — look for the
-`eDEX-UICommunity-dev` bundle, `.app` on macOS, inside that folder).
+(`dev-linux-x64` and its `bin/launcher` layout are verified.
+CI builds the dev app on the Windows/macOS/Linux-arm64 legs
+too, but their exact bundle/launcher layout is not pinned:
+the CI smoke finds the launcher by searching `build-output`
+and logs any fallback pick, and that smoke is non-gating on
+those legs (see Platform status above). So treat the other
+`dev-<os>-<arch>` names and the Windows/macOS bundle/launcher
+paths as inferred from the same naming rule, not verified —
+look for the `eDEX-UICommunity-dev` bundle, `.app` on macOS,
+inside that folder, and check the CI launch log for which
+binary actually ran).
 On Linux, launch
 `build-output/dev-linux-x64/eDEX-UICommunity-dev/bin/launcher`
 (add `--nointro` to skip the intro boot log, or set

@@ -288,12 +288,18 @@ test("sanitizeConfirmText replaces controls and bidi/zero-width chars, value new
 });
 
 test("CI checkouts do not persist credentials", () => {
-    // One composite spelling (.github/actions/checkout) for all
-    // six ci.yml jobs: the pin + persist-credentials live there,
-    // and no job hand-writes its own actions/checkout.
+    // One composite spelling (.github/actions/checkout) for every
+    // workflow job (six in ci.yml, one each in codeql/pin-check):
+    // the pin + persist-credentials live there, and no job
+    // hand-writes its own actions/checkout.
     const ci = readSource(".github/workflows/ci.yml");
     assert.equal(ci.match(/uses: \$\/\.github\/actions\/checkout/g)?.length, 6);
     assert.doesNotMatch(ci, /uses: actions\/checkout@/);
+    for (const workflow of ["codeql-analysis.yml", "pin-check.yml"]) {
+        const source = readSource(`.github/workflows/${workflow}`);
+        assert.equal(source.match(/uses: \$\/\.github\/actions\/checkout/g)?.length, 1, workflow);
+        assert.doesNotMatch(source, /uses: actions\/checkout@/, workflow);
+    }
     const checkout = readSource(".github/actions/checkout/action.yml");
     assert.equal(checkout.match(/uses: actions\/checkout@[0-9a-f]{40} # v/g)?.length, 1);
     assert.equal(checkout.match(/persist-credentials: false/g)?.length, 1);

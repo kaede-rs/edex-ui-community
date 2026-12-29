@@ -5,7 +5,18 @@
 # errors (Uncaught/TypeError/ReferenceError-style lines) even
 # when it connected — a renderer that threw on boot shipped
 # exactly that way once. Patterns stay narrow so warn logs do
-# not flake it.
+# not flake it. Also judged, from main-process logs/profile
+# only (no UI automation on the runners): the terminal
+# back-end and resolved shell logged their startup lines, a
+# second launch against the same profile is refused by the
+# single-instance lock, and first-run seeding wrote
+# settings.json/shortcuts.json into the profile. Not judged
+# here: relaunch and filesystem listing are renderer-RPC-only
+# with no main log line to grep, and global-shortcut success
+# has no positive log either (the renderer only warns on
+# failure, and whether renderer console reaches this log is
+# unverified) — a shortcut failure line therefore warns
+# instead of gating until main logs the registration result.
 #
 # Installer mode (EDEX_SMOKE_INSTALLER=1): the executable is
 # the self-extracting installer. It installs under the
@@ -367,6 +378,73 @@ if [ "$alive" = "1" ] && [ -n "$SCREENSHOT" ]; then
         phase "screenshot missing or empty: $SCREENSHOT (best effort, not a smoke failure)"
     fi
 fi
+# Second-instance check, while the first instance is alive:
+# relaunching against the same profile must be refused by the
+# single-instance lock (main logs "Another instance of eDEX
+# is already running" and exits), not boot a second app or
+# hang. Skipped when the installer itself is the foreground
+# app (re-running it would reinstall, not test the lock).
+# Exit code is recorded, not asserted: how the launcher stub
+# propagates the app's exit status is layout-dependent.
+second_instance="skipped"
+if [ "$alive" = "1" ] && [ -z "$foreground_pid" ]; then
+    phase "second-instance check: launching again against the same profile"
+    SECOND_LOG="$(mktemp)"
+    # shellcheck disable=SC2086 # LAUNCH_ARGS is a deliberate word list
+    "$LAUNCHER" $LAUNCH_ARGS >> "$SECOND_LOG" 2>&1 &
+    SECOND_PID=$!
+    second_exited=0
+    for _ in $(seq 1 15); do
+        if ! kill -0 "$SECOND_PID" 2>/dev/null; then
+            second_exited=1
+            break
+        fi
+        sleep 2
+    done
+    if [ "$second_exited" = "1" ]; then
+        wait "$SECOND_PID" 2>/dev/null
+        second_status=$?
+    else
+        kill "$SECOND_PID" 2>/dev/null || true
+        second_status="timeout"
+    fi
+    if [ "$second_exited" = "1" ] && grep -q "Another instance of eDEX is already running" "$SECOND_LOG"; then
+        second_instance="pass"
+    else
+        second_instance="fail"
+    fi
+    {
+        echo "--- second-instance log (exit: $second_status) ---"
+        cat "$SECOND_LOG"
+        echo "--- end second-instance log ---"
+    } >> "$LOG"
+    rm -f "$SECOND_LOG"
+    phase "second-instance check: $second_instance (exit $second_status)"
+fi
+# First-run seeding: settings/shortcuts are written before the
+# window opens, so a connected app must have left both in the
+# profile (the closest filesystem proof available without UI
+# automation; a real directory listing is renderer-RPC-only).
+# macOS only warns: the $HOME redirect is best-effort there
+# (NSHomeDirectory may ignore it), so an empty profile proves
+# nothing about seeding on that leg.
+seed_status="skipped"
+if [ "$alive" = "1" ]; then
+    seed_missing=""
+    for seed_name in settings.json shortcuts.json; do
+        if [ -z "$(find "$PROFILE_DIR" -name "$seed_name" 2>/dev/null | head -n 1)" ]; then
+            seed_missing="$seed_missing $seed_name"
+        fi
+    done
+    if [ -z "$seed_missing" ]; then
+        seed_status="pass"
+    elif [ "$RUNNER_OS" = "macOS" ]; then
+        seed_status="warn"
+    else
+        seed_status="fail"
+    fi
+    phase "profile seed check: $seed_status${seed_missing:+ (missing:$seed_missing under $PROFILE_DIR)}"
+fi
 # Best effort: on Windows this kills the Git Bash job, which
 # may or may not take the app's child processes with it; the
 # runner is ephemeral.
@@ -390,6 +468,33 @@ if [ -n "$renderer_errors" ]; then
     echo "::error::renderer error(s) in $LOG:"
     echo "$renderer_errors"
     status=1
+fi
+# Shell/terminal proof from main logs: both lines are
+# unconditional on a boot that reached the terminal, so a
+# connected frontend without them means the shell side died
+# or hung behind a live window.
+if ! grep_launch -q "Terminal back-end initialized"; then
+    echo "::error::terminal back-end never initialized (no 'Terminal back-end initialized' in $LOG)"
+    status=1
+fi
+if ! grep_launch -q "Shell found at"; then
+    echo "::error::shell never resolved (no 'Shell found at' in $LOG)"
+    status=1
+fi
+# Shortcut registration: warn-only (see header) — there is no
+# positive main log to assert success from yet.
+if grep_launch -qE "Failed to register shortcuts|Could not register shortcuts"; then
+    echo "::warning::global shortcut registration reported failure in $LOG (non-gating until main logs the registration result)"
+fi
+if [ "$second_instance" = "fail" ]; then
+    echo "::error::second launch was not refused by the single-instance lock (see second-instance log in $LOG)"
+    status=1
+fi
+if [ "$seed_status" = "fail" ]; then
+    echo "::error::first-run seeding did not write settings.json/shortcuts.json into the profile (see profile seed check in $LOG)"
+    status=1
+elif [ "$seed_status" = "warn" ]; then
+    echo "::warning::profile seed files not found under the smoke profile (macOS HOME redirect is best-effort; not a smoke failure)"
 fi
 # After the verdict greps: dump text must not feed them.
 if [ "$status" -ne 0 ] && [ "$RUNNER_OS" = "macOS" ] && [ "${EDEX_SMOKE_INSTALLER:-}" = "1" ]; then

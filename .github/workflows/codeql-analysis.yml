@@ -22,10 +22,11 @@ jobs:
             security-events: write
 
         steps:
+            # Composite checkout: the actions/checkout pin and
+            # persist-credentials live in .github/actions/checkout
+            # only (self-repository reference, no prior checkout).
             - name: Checkout repository
-              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-              with:
-                  persist-credentials: false
+              uses: $/.github/actions/checkout
 
             # Limitation: CodeQL's javascript extractor does not
             # parse .svelte single-file components, so renderer
