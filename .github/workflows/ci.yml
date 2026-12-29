@@ -90,6 +90,28 @@ jobs:
             # (package.json). TypeScript is pinned to ^6:
             # svelte-check does not support TS 7 yet.
             - run: bun run lint
+            # ShellCheck over the CI shell scripts, pinned +
+            # hash-verified like Hutch (the runner image's
+            # preinstalled copy is Ubuntu's older package and
+            # moves with the image; diagnostics follow the
+            # version, so it is pinned here, bump version +
+            # sha256 together). This job is the linux-x64 leg,
+            # hence the linux.x86_64 asset. Upstream publishes
+            # no checksums file; the sha256 is the release
+            # asset digest, verified against a local download.
+            - name: ShellCheck CI scripts (pinned, hash-verified)
+              shell: bash
+              env:
+                  SHELLCHECK_VERSION: v0.12.0
+                  SHELLCHECK_SHA256: 28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754
+              run: |
+                  asset="shellcheck-$SHELLCHECK_VERSION.linux.x86_64.tar.xz"
+                  curl -fsSL --retry 3 --retry-delay 5 "https://github.com/koalaman/shellcheck/releases/download/$SHELLCHECK_VERSION/$asset" -o "$RUNNER_TEMP/$asset"
+                  . .github/scripts/ci-helpers.sh
+                  echo "$SHELLCHECK_SHA256  $RUNNER_TEMP/$asset" | sha256_check
+                  tar -xJf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP"
+                  "$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION/shellcheck" --version
+                  "$RUNNER_TEMP/shellcheck-$SHELLCHECK_VERSION/shellcheck" .github/scripts/*.sh
 
     test-unit:
         name: Unit tests
@@ -154,18 +176,68 @@ jobs:
             - run: bun run build:stable
             # Record signing state instead of assuming it (no
             # certificate configured; ad-hoc signing unknown).
-            # Non-gating; the log ships in the artifact.
+            # Non-gating; the log ships in the artifact. The
+            # first line is a structured codesign_status= /
+            # authenticode_status= token so the observed value
+            # can be pinned as an expected-value assertion in
+            # one line once a CI run has shown the actual
+            # state (pending that run; not asserted yet, and
+            # the raw tool output follows for diagnosis).
             - name: Report macOS code signature (non-gating)
               if: runner.os == 'macOS'
               shell: bash
               run: |
                   app="$(find build-output -maxdepth 2 -name '*.app' -type d | head -n 1)"
+                  status="app-not-found"
+                  report=""
+                  if [ -n "$app" ]; then
+                      report="$(codesign -dv --verbose=4 "$app" 2>&1)" && rc=0 || rc=$?
+                      case "$report" in
+                          *"Signature=adhoc"*) status="adhoc" ;;
+                          *"Authority="*) status="signed" ;;
+                          *"not signed"*) status="unsigned" ;;
+                          *) if [ "$rc" -ne 0 ]; then status="unsigned-or-error"; else status="unknown"; fi ;;
+                      esac
+                  fi
                   {
+                      echo "codesign_status=$status"
                       echo "app bundle: ${app:-<none found under build-output/>}"
-                      if [ -n "$app" ]; then
-                          codesign -dv --verbose=4 "$app" 2>&1 || echo "codesign -dv exited $? (unsigned, or see output above)"
-                      fi
+                      printf '%s\n' "$report"
                   } | tee codesign.log
+                  echo "codesign_status=$status (observation only; expected-value assertion pending a CI run)" >> "$GITHUB_STEP_SUMMARY"
+            - name: Report Windows Authenticode signature (non-gating)
+              if: runner.os == 'Windows'
+              shell: bash
+              run: |
+                  . .github/scripts/ci-helpers.sh
+                  status="installer-zip-not-found"
+                  detail=""
+                  zip="$(find artifacts -maxdepth 1 -iname '*-Setup.zip' -type f | head -n 1)"
+                  if [ -n "$zip" ]; then
+                      tmp="$(mktemp -d)"
+                      if expand_archive_zip "$zip" "$tmp" "::warning::powershell.exe/cygpath not found; Authenticode state not observed"; then
+                          setup_exe="$(find "$tmp" -iname '*setup*.exe' -type f ! -iname 'bun.exe' ! -iname '*helper*.exe' | head -n 1)"
+                          if [ -n "$setup_exe" ]; then
+                              detail="setup exe: $setup_exe"
+                              # Status enum (NotSigned/Valid/...)
+                              # straight from Get-AuthenticodeSignature.
+                              # shellcheck disable=SC2016 # $env: is PowerShell's, expanded there
+                              observed="$(EDEX_SETUP_EXE="$(cygpath -w "$setup_exe")" powershell.exe -NoProfile -Command '(Get-AuthenticodeSignature -LiteralPath $env:EDEX_SETUP_EXE).Status' 2>&1 | tr -d '\r' | head -n 1)"
+                              status="${observed:-query-failed}"
+                          else
+                              status="setup-exe-not-found"
+                              detail="zip contents: $(find "$tmp" -type f | head -n 20)"
+                          fi
+                      else
+                          status="expand-failed"
+                      fi
+                  fi
+                  {
+                      echo "authenticode_status=$status"
+                      echo "installer zip: ${zip:-<none found under artifacts/>}"
+                      printf '%s\n' "$detail"
+                  } | tee authenticode.log
+                  echo "authenticode_status=$status (observation only; expected-value assertion pending a CI run)" >> "$GITHUB_STEP_SUMMARY"
             # Exactly one installer + the exact stable-* set
             # (this leg's update.json, tar.zst payload and
             # checksum.json, nothing else), and the installer
@@ -194,6 +266,7 @@ jobs:
                       artifacts/stable-*
                       artifacts/SHA256SUMS
                       codesign.log
+                      authenticode.log
                   if-no-files-found: error
                   compression-level: 0
                   retention-days: 7

@@ -98,28 +98,26 @@ test("fs capabilities: arbitrary paths outside granted roots are denied", () => 
     assert.equal(caps.canWrite(path.join(home, "note.txt")), false);
 });
 
-test(
-    "fs capabilities: symlink escape is denied, in-root symlink reads exact target",
-    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege" : false },
-    () => {
-        const { home, outside } = makeTree();
-        const caps = new FsCapabilities({ seedRoots: [home] });
-        caps.recordListing(home, [{ path: path.join(home, "link.txt"), isFile: true }], true);
-        // link.txt resolves outside every granted root, so
-        // listing it grants nothing (escape via terminal cd / confirmed
-        // mount grant instead).
-        assert.equal(caps.canRead(path.join(home, "link.txt")), false);
-        assert.equal(caps.canRead(path.join(outside, "secret.txt")), false);
-        // A symlink to a file inside the root reads only the exact
-        // displayed target; swapping it after listing is denied.
-        fs.symlinkSync(path.join(home, "note.txt"), path.join(home, "inner-link.txt"), "file");
-        caps.recordListing(home, [{ path: path.join(home, "inner-link.txt"), isFile: true }], true);
-        assert.equal(caps.canRead(path.join(home, "inner-link.txt")), true);
-        fs.unlinkSync(path.join(home, "inner-link.txt"));
-        fs.symlinkSync(path.join(home, "sub", "inner.txt"), path.join(home, "inner-link.txt"), "file");
-        assert.equal(caps.canRead(path.join(home, "inner-link.txt")), false);
-    }
-);
+test("fs capabilities: symlink escape is denied, in-root symlink reads exact target", (t) => {
+    const { home, outside } = makeTree();
+    // makeTree links are best-effort (try-and-skip).
+    if (!fs.existsSync(path.join(home, "link.txt"))) return t.skip("symlink creation needs privilege");
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    caps.recordListing(home, [{ path: path.join(home, "link.txt"), isFile: true }], true);
+    // link.txt resolves outside every granted root, so
+    // listing it grants nothing (escape via terminal cd / confirmed
+    // mount grant instead).
+    assert.equal(caps.canRead(path.join(home, "link.txt")), false);
+    assert.equal(caps.canRead(path.join(outside, "secret.txt")), false);
+    // A symlink to a file inside the root reads only the exact
+    // displayed target; swapping it after listing is denied.
+    fs.symlinkSync(path.join(home, "note.txt"), path.join(home, "inner-link.txt"), "file");
+    caps.recordListing(home, [{ path: path.join(home, "inner-link.txt"), isFile: true }], true);
+    assert.equal(caps.canRead(path.join(home, "inner-link.txt")), true);
+    fs.unlinkSync(path.join(home, "inner-link.txt"));
+    fs.symlinkSync(path.join(home, "sub", "inner.txt"), path.join(home, "inner-link.txt"), "file");
+    assert.equal(caps.canRead(path.join(home, "inner-link.txt")), false);
+});
 
 test("fs capabilities: write only to a file previously read as text", () => {
     const { home } = makeTree();

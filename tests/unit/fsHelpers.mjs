@@ -91,7 +91,8 @@ export function makeTree(prefix, { outside = false, files = {}, links = [] } = {
 // Best-effort symlink for fixtures whose other assertions must still run where creation needs
 // privilege (Windows without Developer Mode). `type` ("file"/"dir") is ignored on POSIX but
 // decides the link kind on Windows, where a directory link without it is created wrong.
-// Returns whether the link exists; tests that depend on the link itself skip on win32 instead.
+// Returns whether the link exists; tests that depend on the link itself try-and-skip on false
+// (Windows without Developer Mode) instead of skipping win32 unconditionally.
 export function trySymlink(target, linkPath, type = "file") {
     try {
         fs.symlinkSync(target, linkPath, type);

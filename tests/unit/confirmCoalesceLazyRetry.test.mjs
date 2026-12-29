@@ -16,7 +16,7 @@ import { assertStays, waitFor } from "./waitFor.mjs";
 afterEach(restoreFakeDom);
 
 test("confirm coalesce: identical write shares one dialog, different same-size content does not", async (t) => {
-    if (process.platform === "win32") return t.skip("hardlink setup is POSIX here");
+    // Runs on win32 too: NTFS hardlinks need no privilege.
     const home = tmpDir("edex-confirm-coalesce-");
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const target = path.join(home, "note.txt");

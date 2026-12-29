@@ -12,26 +12,24 @@ import { SysinfoService } from "../../src/main/sysinfo.ts";
 
 import { sleep } from "./waitFor.mjs";
 import { installFakeTimers } from "./fakeTimers.mjs";
-import { makeTree as makeHomeTree } from "./fsHelpers.mjs";
+import { makeTree as makeHomeTree, trySymlink } from "./fsHelpers.mjs";
 
 const makeTree = () => makeHomeTree("edex-fsenv-");
 
-test(
-    "write confirmation: symlink spelling cannot launder a persistence target",
-    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege" : false },
-    () => {
-        const { home } = makeTree();
-        fs.writeFileSync(path.join(home, ".bashrc"), "rc");
-        fs.symlinkSync(path.join(home, ".bashrc"), path.join(home, "note.txt"), "file");
-        fs.mkdirSync(path.join(home, ".config", "app"), { recursive: true });
-        fs.symlinkSync(path.join(home, ".config", "app"), path.join(home, "alias"), "dir");
-        const caps = new FsCapabilities({ seedRoots: [home] });
-        assert.equal(caps.requiresWriteConfirmation(path.join(home, "note.txt")), true);
-        // Save-after-delete through a symlinked parent dir.
-        assert.equal(caps.requiresWriteConfirmation(path.join(home, "alias", "gone.txt")), true);
-        assert.equal(caps.requiresWriteConfirmation(path.join(home, "plain.txt")), false);
-    }
-);
+test("write confirmation: symlink spelling cannot launder a persistence target", (t) => {
+    const { home } = makeTree();
+    fs.writeFileSync(path.join(home, ".bashrc"), "rc");
+    if (!trySymlink(path.join(home, ".bashrc"), path.join(home, "note.txt"), "file"))
+        return t.skip("symlink creation needs privilege");
+    fs.mkdirSync(path.join(home, ".config", "app"), { recursive: true });
+    if (!trySymlink(path.join(home, ".config", "app"), path.join(home, "alias"), "dir"))
+        return t.skip("symlink creation needs privilege");
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    assert.equal(caps.requiresWriteConfirmation(path.join(home, "note.txt")), true);
+    // Save-after-delete through a symlinked parent dir.
+    assert.equal(caps.requiresWriteConfirmation(path.join(home, "alias", "gone.txt")), true);
+    assert.equal(caps.requiresWriteConfirmation(path.join(home, "plain.txt")), false);
+});
 
 test("write confirmation: non-dot persistence targets prompt, ordinary files do not", () => {
     const caps = new FsCapabilities();
@@ -167,36 +165,32 @@ test("openPath: legacy documents confirm, installer/launcher types refuse", () =
     assert.equal(openPathVerdict({ name: "sheet.xlsx", isDirectory: false }).action, "allow");
 });
 
-test(
-    "read identity: handle stat must match the listed entry, swap included",
-    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege" : false },
-    () => {
-        const { home } = makeTree();
-        const listed = path.join(home, "note.txt");
-        const other = path.join(home, "other.txt");
-        fs.writeFileSync(listed, "listed");
-        fs.writeFileSync(other, "other");
-        const link = path.join(home, "link.txt");
-        fs.symlinkSync(listed, link, "file");
-        const caps = new FsCapabilities({ seedRoots: [home] });
-        caps.recordListing(
-            home,
-            [
-                { path: listed, name: "note.txt", isFile: true, isSymbolicLink: false },
-                { path: link, isFile: true, isSymbolicLink: true },
-            ],
-            true
-        );
-        assert.equal(caps.matchesListedIdentity(listed, fs.statSync(listed)), true);
-        assert.equal(caps.matchesListedIdentity(listed, fs.statSync(other)), false);
-        assert.equal(caps.matchesListedIdentity(link, fs.statSync(listed)), true);
-        // Swap the symlink target after listing: the opened handle
-        // would name `other`, which is not what was displayed.
-        fs.unlinkSync(link);
-        fs.symlinkSync(other, link, "file");
-        assert.equal(caps.matchesListedIdentity(link, fs.statSync(other)), false);
-    }
-);
+test("read identity: handle stat must match the listed entry, swap included", (t) => {
+    const { home } = makeTree();
+    const listed = path.join(home, "note.txt");
+    const other = path.join(home, "other.txt");
+    fs.writeFileSync(listed, "listed");
+    fs.writeFileSync(other, "other");
+    const link = path.join(home, "link.txt");
+    if (!trySymlink(listed, link, "file")) return t.skip("symlink creation needs privilege");
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    caps.recordListing(
+        home,
+        [
+            { path: listed, name: "note.txt", isFile: true, isSymbolicLink: false },
+            { path: link, isFile: true, isSymbolicLink: true },
+        ],
+        true
+    );
+    assert.equal(caps.matchesListedIdentity(listed, fs.statSync(listed)), true);
+    assert.equal(caps.matchesListedIdentity(listed, fs.statSync(other)), false);
+    assert.equal(caps.matchesListedIdentity(link, fs.statSync(listed)), true);
+    // Swap the symlink target after listing: the opened handle
+    // would name `other`, which is not what was displayed.
+    fs.unlinkSync(link);
+    fs.symlinkSync(other, link, "file");
+    assert.equal(caps.matchesListedIdentity(link, fs.statSync(other)), false);
+});
 
 test("mount probe: TTL runs from completion, not start", async () => {
     let probes = 0;

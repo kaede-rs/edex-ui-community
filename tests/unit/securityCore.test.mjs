@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { tmpDir } from "./fsHelpers.mjs";
+import { tmpDir, trySymlink } from "./fsHelpers.mjs";
 
 const require = createRequire(import.meta.url);
 const { openPathVerdict } = require("../../src/lib/openPathPolicy.ts");
@@ -508,16 +508,18 @@ test("writeFile bridge: atomic rename save preserves mode, hardlink/symlink keep
 
     // Symlink: rename would replace the link itself; the save must
     // write through to the target and leave the link a link.
-    // (Skipped on Windows: symlink creation needs privilege.)
-    if (process.platform !== "win32") {
+    // Try-and-skip segment: creation needs privilege on Windows
+    // without Developer Mode, the rest of the test still runs.
+    {
         const target = path.join(base, "target.txt");
         const link = path.join(base, "link.txt");
         fs.writeFileSync(target, "target old");
-        fs.symlinkSync(target, link, "file");
-        caps.recordRead(link);
-        await writeFile(null, link, "target new");
-        assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
-        assert.equal(fs.readFileSync(target, "utf-8"), "target new");
+        if (trySymlink(target, link, "file")) {
+            caps.recordRead(link);
+            await writeFile(null, link, "target new");
+            assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+            assert.equal(fs.readFileSync(target, "utf-8"), "target new");
+        }
     }
 
     // Read-only directory, writable file: rename is impossible, so

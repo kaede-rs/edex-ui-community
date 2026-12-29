@@ -95,6 +95,8 @@ test("CONTRIBUTING.md documents the pin policy in one place", () => {
     assert.match(contributing, /3 consecutive green runs/);
     assert.match(contributing, /Launch-smoke promotion tracking: <slug>/);
     assert.match(contributing, /unrecorded is uncounted/);
+    assert.match(contributing, /no macOS seed warning/);
+    assert.match(contributing, /fallback-launcher warning.*does not count/s);
     // Sizes/versions are approximate or referenced to their
     // pin files, never exact literals that rot in place.
     assert.doesNotMatch(contributing, /198,563,462/);
@@ -231,7 +233,7 @@ test("launch-smoke.sh: unrelaunchable shape and silent sysinfo worker fail", { .
 });
 
 test(
-    "launch-smoke.sh: shortcut line gates failed=0, absent line only warns (old builds)",
+    "launch-smoke.sh: shortcut line is required, failed=0 and at least 12 registered",
     { ...posixOnly, timeout: 60000 },
     () => {
         const failed = smokeFixture({ shortcutLine: "Global shortcuts registered: 10 (failed: 2)" });
@@ -239,8 +241,12 @@ test(
         assert.match(failed.stdout, /global shortcut registration failed for 2 shortcut\(s\)/);
 
         const absent = smokeFixture({ shortcutLine: null });
-        assert.equal(absent.status, 0, absent.stdout + absent.stderr);
-        assert.match(absent.stdout, /::warning::no 'Global shortcuts registered' line/);
+        assert.equal(absent.status, 1, absent.stdout + absent.stderr);
+        assert.match(absent.stdout, /::error::no 'Global shortcuts registered' line/);
+
+        const few = smokeFixture({ shortcutLine: "Global shortcuts registered: 3 (failed: 0)" });
+        assert.equal(few.status, 1, few.stdout + few.stderr);
+        assert.match(few.stdout, /only 3 global shortcut\(s\) registered, expected at least 12/);
     }
 );
 

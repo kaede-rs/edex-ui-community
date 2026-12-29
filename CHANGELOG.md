@@ -31,7 +31,8 @@ v2.2.8 (GitSquared/edex-ui, archived Oct 18th, 2021); this file starts there.
   log. It starts only after lint/unit/audit pass; the Linux
   x64 leg is a required check, the other legs are non-gating
   (`continue-on-error`) until promoted after 3 consecutive
-  green runs of that leg on main (criteria in `ci.yml`).
+  green runs of that leg on main (criteria in CONTRIBUTING's
+  Launch-smoke promotion section, the canonical statement).
   Green is defined by step outcomes — both smoke steps
   succeeding in the same run — not by the job conclusion, which reads "success" under
   `continue-on-error` even when a smoke step failed.
@@ -48,6 +49,12 @@ v2.2.8 (GitSquared/edex-ui, archived Oct 18th, 2021); this file starts there.
   macOS/Windows, so on case-sensitive APFS volumes or Windows
   directories with per-directory case sensitivity, entries
   differing only by case can be treated as the same path.
+- Launch smoke now requires the main-process
+  `Global shortcuts registered: N (failed: 0)` line with at
+  least the 12 enabled-default shortcuts registered (a
+  missing line previously only warned), and the lint job
+  runs a pinned, hash-verified ShellCheck over
+  `.github/scripts/*.sh`.
 - CI hardening: per-job `timeout-minutes`, superseded PR runs
   cancelled via a concurrency group, Hutch pinned (0.31.0) with
   the installer script's sha256 verified before it runs on every

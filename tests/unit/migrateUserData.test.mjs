@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { tmpDir } from "./fsHelpers.mjs";
+import { tmpDir, trySymlink } from "./fsHelpers.mjs";
 
 const require = createRequire(import.meta.url);
 const {
@@ -170,35 +170,32 @@ test("migrate: copies settings/themes once, never overwrites, old untouched", ()
     }
 });
 
-test(
-    "migrate: symlinked source files and missing old settings are skipped",
-    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege" : false },
-    () => {
-        const { base, oldDir, newDir } = tmpDirs();
-        try {
-            const outside = path.join(base, "outside.json");
-            fs.writeFileSync(outside, "{}");
-            fs.writeFileSync(path.join(oldDir, "settings.json"), "{}");
-            fs.mkdirSync(path.join(oldDir, "themes"));
-            fs.symlinkSync(outside, path.join(oldDir, "themes", "linked.json"), "file");
-            const copied = migrateUserData(newDir, oldDir, () => {});
-            assert.deepEqual(copied, ["settings.json"]);
-            assert.ok(!fs.existsSync(path.join(newDir, "themes", "linked.json")));
+test("migrate: symlinked source files and missing old settings are skipped", (t) => {
+    const { base, oldDir, newDir } = tmpDirs();
+    try {
+        const outside = path.join(base, "outside.json");
+        fs.writeFileSync(outside, "{}");
+        fs.writeFileSync(path.join(oldDir, "settings.json"), "{}");
+        fs.mkdirSync(path.join(oldDir, "themes"));
+        if (!trySymlink(outside, path.join(oldDir, "themes", "linked.json"), "file"))
+            return t.skip("symlink creation needs privilege");
+        const copied = migrateUserData(newDir, oldDir, () => {});
+        assert.deepEqual(copied, ["settings.json"]);
+        assert.ok(!fs.existsSync(path.join(newDir, "themes", "linked.json")));
 
-            const empty = tmpDirs();
-            try {
-                assert.deepEqual(
-                    migrateUserData(empty.newDir, empty.oldDir, () => {}),
-                    []
-                );
-            } finally {
-                fs.rmSync(empty.base, { recursive: true, force: true });
-            }
+        const empty = tmpDirs();
+        try {
+            assert.deepEqual(
+                migrateUserData(empty.newDir, empty.oldDir, () => {}),
+                []
+            );
         } finally {
-            fs.rmSync(base, { recursive: true, force: true });
+            fs.rmSync(empty.base, { recursive: true, force: true });
         }
+    } finally {
+        fs.rmSync(base, { recursive: true, force: true });
     }
-);
+});
 
 test("migrate: copy-cap tail counts as failure, holds marker, lands next boot", () => {
     // The real per-boot cap is pinned here; the behaviour runs

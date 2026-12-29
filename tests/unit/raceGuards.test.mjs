@@ -13,45 +13,47 @@ const { registerWindowBridge } = require("../../src/bridge/window.ts");
 const { writeFileAtomicSync, copyFileAtomic } = require("../../src/lib/atomicWrite.ts");
 const { acquireInstanceLock } = require("../../src/lib/instanceLock.ts");
 const { sanitizeTerminalEnv } = require("../../src/lib/terminalEnv.ts");
-import { tmpDir as makeTmpDir } from "./fsHelpers.mjs";
+import { tmpDir as makeTmpDir, trySymlink } from "./fsHelpers.mjs";
 import { advanceUntilSettled, installFakeTimers } from "./fakeTimers.mjs";
 
 const tmpDir = () => makeTmpDir("edex-race-");
 
-test(
-    "openPath: file swapped during confirm is not opened",
-    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege/developer mode" : false },
-    async () => {
-        const dir = tmpDir();
-        try {
-            const target = path.join(dir, "note.xyz123"); // unknown type -> confirm
-            const evil = path.join(dir, "evil.sh");
-            fs.writeFileSync(target, "hello");
-            fs.writeFileSync(evil, "#!/bin/sh\n");
-            let opened = null;
-            registerShellBridge(
-                fakeCtx({
-                    fsCaps: { canOpen: () => true, isProtected: () => false },
-                    // Swap the listed file for a symlink to a script
-                    // while the confirm dialog is "open".
-                    confirmInMain: async () => {
-                        fs.unlinkSync(target);
-                        fs.symlinkSync(evil, target, "file");
-                        return { allowed: true };
-                    },
-                    openPath: (p) => {
-                        opened = p;
-                        return true;
-                    },
-                })
-            );
-            await assert.rejects(invoke("shell", "openPath", [target]), /changed while confirming|denied/);
-            assert.equal(opened, null);
-        } finally {
-            fs.rmSync(dir, { recursive: true, force: true });
-        }
+test("openPath: file swapped during confirm is not opened", async (t) => {
+    const dir = tmpDir();
+    try {
+        const target = path.join(dir, "note.xyz123"); // unknown type -> confirm
+        const evil = path.join(dir, "evil.sh");
+        fs.writeFileSync(target, "hello");
+        fs.writeFileSync(evil, "#!/bin/sh\n");
+        // The swap inside the dialog creates a file symlink;
+        // probe creation up front (try-and-skip) so the
+        // callback itself cannot fail on privilege.
+        const probe = path.join(dir, "probe-link");
+        if (!trySymlink(evil, probe, "file")) return t.skip("symlink creation needs privilege");
+        fs.unlinkSync(probe);
+        let opened = null;
+        registerShellBridge(
+            fakeCtx({
+                fsCaps: { canOpen: () => true, isProtected: () => false },
+                // Swap the listed file for a symlink to a script
+                // while the confirm dialog is "open".
+                confirmInMain: async () => {
+                    fs.unlinkSync(target);
+                    fs.symlinkSync(evil, target, "file");
+                    return { allowed: true };
+                },
+                openPath: (p) => {
+                    opened = p;
+                    return true;
+                },
+            })
+        );
+        await assert.rejects(invoke("shell", "openPath", [target]), /changed while confirming|denied/);
+        assert.equal(opened, null);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
     }
-);
+});
 
 test("openPath: unchanged file opens after confirm; chmod +x during confirm denied", async () => {
     const dir = tmpDir();

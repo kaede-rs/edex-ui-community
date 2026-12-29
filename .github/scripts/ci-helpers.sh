@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared CI step helpers, sourced by ci.yml bash steps. Candidate
 # discovery is find-based (only the Linux x64 layout is verified):
 # prefer app-named/eDEX/launcher/Setup binaries, never the bundled
@@ -30,6 +31,7 @@ expand_archive_zip() {
         command -v powershell.exe cygpath tar file sha256sum || true
         return 1
     fi
+    # shellcheck disable=SC2016,SC2034 # $env:EDEX_* is PowerShell's, read there, not by bash
     EDEX_ZIP="$(cygpath -w "$1")" EDEX_DEST="$(cygpath -w "$2")" \
         powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:EDEX_ZIP -DestinationPath $env:EDEX_DEST -Force'
 }
@@ -108,6 +110,7 @@ find_app_binary() {
 # bundled bun(.exe) or a helper (booting those proves nothing).
 # Sets FOUND_CANDIDATE (empty when nothing qualifies).
 find_dev_launcher() {
+    # shellcheck disable=SC2034 # read by callers after return (see header)
     FOUND_FALLBACK=0
     FOUND_CANDIDATE="$(find "$1" -type f \( -name launcher -o -name launcher.exe \) | head -n 1)"
     if [ -z "$FOUND_CANDIDATE" ]; then

@@ -98,37 +98,38 @@ test("protected config files: no bridge read/write on any platform shape, open a
     assert.equal(winCaps.canRead("c:\\users\\x\\appdata\\roaming\\edex-ui\\SETTINGS.JSON"), false);
 });
 
-test(
-    "symlink escape denied, in-root symlink browsing intact",
-    { skip: process.platform === "win32" ? "win32: symlink creation needs privilege" : false },
-    () => {
-        const { home, outside } = makeTree();
-        const caps = new FsCapabilities({ seedRoots: [home] });
-        caps.recordListing(
-            home,
-            [
-                { path: path.join(home, "docs-link"), targetIsDirectory: true },
-                { path: path.join(home, "escape-dir"), targetIsDirectory: true },
-                { path: path.join(home, "escape-file.txt"), isFile: true },
-                { path: path.join(home, "note.txt"), isFile: true },
-            ],
-            true
-        );
-        assert.equal(caps.canList(path.join(home, "docs-link")).ok, true);
-        assert.equal(caps.canList(path.join(home, "escape-dir")).ok, false);
-        assert.equal(caps.canRead(path.join(home, "escape-file.txt")), false);
-        assert.equal(caps.canRead(path.join(outside, "secret.txt")), false);
-        assert.equal(caps.canRead(path.join(home, "note.txt")), true);
-        // Listing the in-root symlink target records its entries.
-        const verdict = caps.canList(path.join(home, "docs-link"));
-        caps.recordListing(
-            path.join(home, "docs-link"),
-            [{ path: path.join(home, "Documents", "doc.txt"), isFile: true }],
-            verdict.grant
-        );
-        assert.equal(caps.canRead(path.join(home, "Documents", "doc.txt")), true);
+test("symlink escape denied, in-root symlink browsing intact", (t) => {
+    const { home, outside } = makeTree();
+    // makeTree links are best-effort; depend on them only
+    // where creation actually succeeded (try-and-skip).
+    for (const link of ["docs-link", "escape-dir", "escape-file.txt"]) {
+        if (!fs.existsSync(path.join(home, link))) return t.skip("symlink creation needs privilege");
     }
-);
+    const caps = new FsCapabilities({ seedRoots: [home] });
+    caps.recordListing(
+        home,
+        [
+            { path: path.join(home, "docs-link"), targetIsDirectory: true },
+            { path: path.join(home, "escape-dir"), targetIsDirectory: true },
+            { path: path.join(home, "escape-file.txt"), isFile: true },
+            { path: path.join(home, "note.txt"), isFile: true },
+        ],
+        true
+    );
+    assert.equal(caps.canList(path.join(home, "docs-link")).ok, true);
+    assert.equal(caps.canList(path.join(home, "escape-dir")).ok, false);
+    assert.equal(caps.canRead(path.join(home, "escape-file.txt")), false);
+    assert.equal(caps.canRead(path.join(outside, "secret.txt")), false);
+    assert.equal(caps.canRead(path.join(home, "note.txt")), true);
+    // Listing the in-root symlink target records its entries.
+    const verdict = caps.canList(path.join(home, "docs-link"));
+    caps.recordListing(
+        path.join(home, "docs-link"),
+        [{ path: path.join(home, "Documents", "doc.txt"), isFile: true }],
+        verdict.grant
+    );
+    assert.equal(caps.canRead(path.join(home, "Documents", "doc.txt")), true);
+});
 
 test("sensitive names denied case-insensitively, incl. new credential files/profiles", () => {
     const { home } = makeTree();

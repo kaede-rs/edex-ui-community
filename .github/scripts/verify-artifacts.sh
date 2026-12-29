@@ -26,6 +26,7 @@ EXPECTED_ARCH="$4"
 . .github/scripts/ci-helpers.sh
 ls -la artifacts/
 shopt -s nullglob
+# shellcheck disable=SC2206 # deliberate: the quoted glob from ci.yml expands here (see header)
 installers=( $INSTALLER_GLOB )
 updates=( artifacts/stable-*-update.json )
 if [ "${#installers[@]}" -ne 1 ]; then

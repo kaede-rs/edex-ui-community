@@ -17,9 +17,11 @@
 # settings.json/shortcuts.json into the profile (macOS: or
 # into the real home's Application Support, see seed check).
 # Global shortcuts: main logs "Global shortcuts registered:
-# N (failed: M)"; when that line is present failed must be 0.
-# Its absence only warns — builds predating the line must not
-# fail this smoke for lacking it. Not judged here: relaunch
+# N (failed: M)" on every boot that registers the seeded
+# defaults, so the line is required: failed must be 0 and N
+# at least 12 (the enabled entries in DEFAULT_SHORTCUTS;
+# the TAB_X expansion and macOS Cmd twins only add to it).
+# Not judged here: relaunch
 # and filesystem listing are renderer-RPC-only with no main
 # log line to grep.
 #
@@ -67,8 +69,10 @@ phase() {
 
 # External cancel/timeout SIGTERMs the step: dump the log
 # instead of a bare "operation was canceled".
+# shellcheck disable=SC2329 # invoked via the trap below
 on_cancel() {
     echo "::warning::launch-smoke received SIGTERM/SIGINT (external cancel or step timeout); dumping $LOG and profile processes"
+    # shellcheck disable=SC2009 # diagnostic dump wants the full ps line, not pgrep's pid
     ps aux 2>/dev/null | grep -i edex | grep -v grep || true
     cat "$LOG"
     exit 130
@@ -109,9 +113,10 @@ if [ "$RUNNER_OS" = "Linux" ]; then
 elif [ "$RUNNER_OS" = "macOS" ]; then
     export HOME="$PROFILE_DIR"
 elif [ "$RUNNER_OS" = "Windows" ]; then
-    export USERPROFILE="$(cygpath -w "$PROFILE_DIR")"
-    export LOCALAPPDATA="$(cygpath -w "$PROFILE_DIR/AppData/Local")"
-    export APPDATA="$(cygpath -w "$PROFILE_DIR/AppData/Roaming")"
+    USERPROFILE="$(cygpath -w "$PROFILE_DIR")"
+    LOCALAPPDATA="$(cygpath -w "$PROFILE_DIR/AppData/Local")"
+    APPDATA="$(cygpath -w "$PROFILE_DIR/AppData/Roaming")"
+    export USERPROFILE LOCALAPPDATA APPDATA
     mkdir -p "$PROFILE_DIR/AppData/Local" "$PROFILE_DIR/AppData/Roaming"
 fi
 
@@ -168,6 +173,7 @@ dump_macos_diagnostics() {
         echo "profile dir: $PROFILE_DIR (HOME=$HOME)"
         echo "original home: ${ORIGINAL_HOME:-<unset>}"
         echo "--- processes (edex/launcher/bun) ---"
+        # shellcheck disable=SC2009 # diagnostic dump wants the full ps line, not pgrep's pid
         ps aux 2>/dev/null | grep -iE 'edex|launcher|/bun( |$)' | grep -v grep || true
         echo "--- .app Contents/MacOS ---"
         ls -la "$(dirname "$INSTALLER_LAUNCHER")" 2>&1 || true
@@ -375,10 +381,9 @@ fi
 # the frontend connect (panels mount, renderer registers),
 # and a slow runner (Windows PowerShell worker) can take
 # well past the 5s survival window. Bounded polls; the
-# verdict greps below judge what arrived. The shortcut line
-# gets only a short grace after sysinfo answers: its absence
-# is a warning (old builds), so waiting the full sysinfo cap
-# for it would tax every pre-line build.
+# verdict greps below judge what arrived. Both lines are
+# required, so each gets the full bounded wait; a healthy
+# boot logs both early and pays neither cap.
 if [ "$alive" = "1" ]; then
     sysinfo_wait="${EDEX_SMOKE_SYSINFO_WAIT:-30}"
     waited=0
@@ -387,7 +392,7 @@ if [ "$alive" = "1" ]; then
         sleep 1
         waited=$((waited + 1))
     done
-    shortcut_wait="${EDEX_SMOKE_SHORTCUT_WAIT:-5}"
+    shortcut_wait="${EDEX_SMOKE_SHORTCUT_WAIT:-30}"
     waited=0
     while [ "$waited" -lt "$shortcut_wait" ] && ! grep_launch -qE "Global shortcuts registered: [0-9]+ \(failed: [0-9]+\)"; do
         kill -0 "$APP_PID" 2>/dev/null || break
@@ -415,6 +420,7 @@ if [ "$alive" = "1" ] && [ -n "$SCREENSHOT" ]; then
             screencapture -x "$SCREENSHOT" || true
             ;;
         Windows)
+            # shellcheck disable=SC2016 # $env: below is PowerShell's, expanded there
             EDEX_SCREENSHOT="$(cygpath -w "$SCREENSHOT")" timeout 20 powershell.exe -NoProfile -Command \
                 'Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds; $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $bmp.Save($env:EDEX_SCREENSHOT); $g.Dispose(); $bmp.Dispose()' \
                 >> "$LOG" 2>&1 || true
@@ -554,18 +560,26 @@ if ! grep_launch -qE "systeminformation worker first response [0-9]+ms after spa
     echo "::error::sysinfo worker never answered (no 'systeminformation worker first response' in $LOG)"
     status=1
 fi
-# Shortcut registration: the main log line, when present,
-# must report zero failures (last line wins — it is the
-# current registration state). Absent line warns only: builds
-# predating it must not fail for lacking it (see header).
-shortcut_failed="$(grep_launch -oE "Global shortcuts registered: [0-9]+ \(failed: [0-9]+\)" | tail -n 1 | sed -E 's/.*\(failed: ([0-9]+)\)/\1/' || true)"
-if [ -n "$shortcut_failed" ]; then
+# Shortcut registration: the main log line is required (see
+# header) and must report zero failures with at least the
+# enabled-default count registered (last line wins — it is
+# the current registration state). A missing line means
+# registration never ran behind a live window.
+shortcut_line="$(grep_launch -oE "Global shortcuts registered: [0-9]+ \\(failed: [0-9]+\\)" | tail -n 1 || true)"
+if [ -z "$shortcut_line" ]; then
+    echo "::error::no 'Global shortcuts registered' line in $LOG (shortcut registration never ran)"
+    status=1
+else
+    shortcut_registered="$(printf '%s' "$shortcut_line" | sed -E 's/.*registered: ([0-9]+).*/\1/')"
+    shortcut_failed="$(printf '%s' "$shortcut_line" | sed -E 's/.*\(failed: ([0-9]+)\)/\1/')"
     if [ "$shortcut_failed" != "0" ]; then
         echo "::error::global shortcut registration failed for $shortcut_failed shortcut(s) (see 'Global shortcuts registered' in $LOG)"
         status=1
     fi
-else
-    echo "::warning::no 'Global shortcuts registered' line in $LOG (pre-line build, or registration never ran; not a smoke failure)"
+    if [ "$shortcut_registered" -lt 12 ]; then
+        echo "::error::only $shortcut_registered global shortcut(s) registered, expected at least 12 (the enabled defaults; see 'Global shortcuts registered' in $LOG)"
+        status=1
+    fi
 fi
 if grep_launch -qE "Failed to register shortcuts|Could not register shortcuts"; then
     echo "::warning::global shortcut registration reported failure in $LOG (renderer-side line; the main log line above is the gate)"

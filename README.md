@@ -139,13 +139,23 @@ found` loader error. musl-based distributions are likewise
   **Run anyway**. On machines with Smart App Control enabled,
   Windows may block the unsigned installer outright with no
   run-anyway option; there is no workaround short of signing,
-  which this fork does not do.
+  which this fork does not do. CI records the Setup
+  executable's Authenticode state as a structured
+  `authenticode_status=` line in the Windows artifact
+  (`authenticode.log`); asserting an expected value is
+  pending a CI run that shows the actual state. The minimum
+  supported Windows version is not verified: no Windows
+  release older than the CI runner's has been tested, and
+  none is claimed.
 - **macOS arm64** — a disk image
   (`macos-arm64-eDEX-UICommunity.dmg`): open it and drag
   `eDEX-UI Community.app` to Applications.
   The build has no signing certificate and is not notarized;
   whether Electrobun ad-hoc signs the bundle is unverified (CI
-  logs `codesign -dv` output with the macOS artifact), so
+  records it as a structured `codesign_status=` line plus the
+  raw `codesign -dv` output in the macOS artifact's
+  `codesign.log`; asserting an expected value is pending a CI
+  run that shows the actual state), so
   Gatekeeper will refuse the first launch either way: try to
   open the app once, then go to **System Settings → Privacy &
   Security** and choose **Open Anyway** for eDEX-UI Community.
@@ -153,6 +163,9 @@ found` loader error. musl-based distributions are likewise
   and you have verified the download against `SHA256SUMS`, remove
   the quarantine flag in Terminal instead:
   `xattr -dr com.apple.quarantine "/Applications/eDEX-UI Community.app"`.
+  The minimum supported macOS version is likewise not
+  verified: no macOS release older than the CI runner's has
+  been tested, and none is claimed.
 
 The config directory (`settings.json`, `shortcuts.json`, themes,
 keyboards, fonts) is Electrobun's per-app userData folder. For a
