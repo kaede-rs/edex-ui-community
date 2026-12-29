@@ -40,4 +40,4 @@
     onMount(updateInfo);
 </script>
 
-<div id="mod_hardwareInspector" role="region" aria-label="Hardware" aria-busy={!loaded}><div id="mod_hardwareInspector_inner"><div><h1>MANUFACTURER</h1><h2 id="mod_hardwareInspector_manufacturer" title={manufacturer}>{manufacturer}</h2></div><div><h1>MODEL</h1><h2 id="mod_hardwareInspector_model" title={model}>{model}</h2></div><div><h1>CHASSIS</h1><h2 id="mod_hardwareInspector_chassis" title={chassis}>{chassis}</h2></div></div></div>
+<div id="mod_hardwareInspector" aria-busy={!loaded}><div id="mod_hardwareInspector_inner"><div><h2>MANUFACTURER</h2><p id="mod_hardwareInspector_manufacturer" title={manufacturer}>{manufacturer}</p></div><div><h2>MODEL</h2><p id="mod_hardwareInspector_model" title={model}>{model}</p></div><div><h2>CHASSIS</h2><p id="mod_hardwareInspector_chassis" title={chassis}>{chassis}</p></div></div></div>

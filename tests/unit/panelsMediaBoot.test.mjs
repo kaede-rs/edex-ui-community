@@ -204,7 +204,7 @@ test("Conninfo: Mb/s conversion, totals, offline zeroes without polling, chart s
     const mounted = mountInto(bundle.Conninfo);
     try {
         await waitFor(
-            () => mounted.target.querySelector("#mod_conninfo h1 i")?.textContent === "UP 2.00 DOWN 1.00",
+            () => mounted.target.querySelector("#mod_conninfo h2 i")?.textContent === "UP 2.00 DOWN 1.00",
             "traffic paints in Mb/s"
         );
         assert.equal(charts.length, 2);
@@ -212,7 +212,7 @@ test("Conninfo: Mb/s conversion, totals, offline zeroes without polling, chart s
         assert.equal(charts[1].options.maxValue, 0, "download chart capped at 0");
         assert.deepEqual(series[0].appends, [2]);
         assert.deepEqual(series[1].appends, [-1]);
-        assert.match(mounted.target.querySelector("#mod_conninfo h2 i").textContent, /OUT, .* IN$/);
+        assert.match(mounted.target.querySelector("#mod_conninfo h3 i").textContent, /OUT, .* IN$/);
 
         // Offline: zero appends, overlay class, no si poll.
         w.mods.netstat.offline = true;

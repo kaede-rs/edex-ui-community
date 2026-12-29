@@ -45,9 +45,10 @@ test("reduced motion: panel stagger, _delay chain, indeterminate bar", () => {
     assert.match(read("src/renderer/panels.ts"), /skipAnimation \|\| reducedMotion/);
     assert.match(read("src/renderer/context.ts"), /prefers-reduced-motion: reduce/);
     const filesystem = read("src/assets/css/filesystem.css");
+    // The reduced-motion bar rule lives in a11y.css (after theme).
     assert.match(
-        filesystem,
-        /@media \(prefers-reduced-motion: reduce\) \{\s*div#fs_space_bar > progress:not\(\[value\]\)::after \{\s*animation: none;/
+        read("src/assets/css/a11y.css"),
+        /@media \(prefers-reduced-motion: reduce\) \{[\s\S]*?div#fs_space_bar > progress:not\(\[value\]\)::after \{\s*animation: none;/
     );
     // Filesystem rows skip off-screen rendering at fixed sizes.
     assert.match(filesystem, /content-visibility: auto;\s*contain-intrinsic-height: 8\.5vh;/);

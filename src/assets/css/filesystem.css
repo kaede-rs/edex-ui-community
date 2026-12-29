@@ -219,7 +219,9 @@ div#fs_space_bar {
     left: 0.15vw;
 }
 
-div#fs_space_bar > h1 {
+div#fs_space_bar > p.fs_space_exit {
+    /* UA h1 margin, kept after demotion to p. */
+    margin: 0.67em 0;
     display: none;
 
     background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.1);
@@ -239,14 +241,14 @@ div#fs_space_bar > h1 {
     cursor: pointer;
 }
 
-div#fs_disp_container.disks + div#fs_space_bar > h1 {
+div#fs_disp_container.disks + div#fs_space_bar > p.fs_space_exit {
     display: flex;
 }
-div#fs_disp_container.disks + div#fs_space_bar > *:not(h1) {
+div#fs_disp_container.disks + div#fs_space_bar > *:not(.fs_space_exit) {
     display: none;
 }
 
-div#fs_space_bar > h3 {
+div#fs_space_bar > p:not(.fs_space_exit) {
     width: 30%;
     margin: 0;
     display: inline-block;
@@ -285,16 +287,6 @@ div#fs_space_bar > progress:not([value])::after {
     }
     100% {
         right: 70%;
-    }
-}
-
-/* Reduced motion: the indeterminate marker stands still at
-   mid-bar instead of sweeping (main.css would otherwise end
-   the animation at the bar's edge, reading as determinate). */
-@media (prefers-reduced-motion: reduce) {
-    div#fs_space_bar > progress:not([value])::after {
-        animation: none;
-        right: 35%;
     }
 }
 

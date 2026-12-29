@@ -62,3 +62,18 @@ section#mod_column_right {
 section#mod_column_right > h3.title {
     right: 0.555vh;
 }
+
+/* Low windows: 9px font floors and fixed canvas heights stop
+   shrinking with vh, so the column's natural height outgrows
+   max-height and the bottom panels were cut off. Scroll the
+   column (panels keep natural height) instead of thinning or
+   hiding panels. Normal heights are untouched. */
+@media (max-height: 600px) {
+    section.mod_column {
+        overflow-y: auto;
+        justify-content: flex-start;
+    }
+    section.mod_column > div {
+        flex-shrink: 0;
+    }
+}

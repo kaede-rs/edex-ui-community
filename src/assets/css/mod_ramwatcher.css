@@ -31,7 +31,7 @@ div#mod_ramwatcher_inner {
     width: 100%;
 }
 
-div#mod_ramwatcher_inner > h1:first-child {
+div#mod_ramwatcher_inner > h2:first-child {
     font-size: max(1.48vh, 9px);
     margin: 0vh;
     width: 98%;
@@ -39,7 +39,7 @@ div#mod_ramwatcher_inner > h1:first-child {
     margin-bottom: -1.5vh;
 }
 
-div#mod_ramwatcher_inner > h1:first-child > i {
+div#mod_ramwatcher_inner > h2:first-child > i {
     font-style: normal;
     font-size: max(1.2vh, 9px);
     opacity: 0.5;
@@ -86,7 +86,7 @@ div#mod_ramwatcher_swapcontainer {
     margin-bottom: 0.5vh;
 }
 
-div#mod_ramwatcher_swapcontainer h1 {
+div#mod_ramwatcher_swapcontainer h3 {
     font-size: max(1.3vh, 9px);
     line-height: 1.5vh;
     margin: 0vh;
@@ -115,7 +115,8 @@ progress#mod_ramwatcher_swapbar::-webkit-progress-value {
     bottom: 0.4vh;
 }
 
-h3#mod_ramwatcher_swaptext {
+p#mod_ramwatcher_swaptext {
+    font-weight: bold;
     font-style: normal;
     font-size: max(1.3vh, 9px);
     line-height: 1.5vh;

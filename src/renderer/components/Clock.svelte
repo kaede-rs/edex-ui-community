@@ -1,6 +1,7 @@
 <script lang="ts">
     import { onDestroy, onMount } from "svelte";
-    import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import type { PollHandle } from "../../lib/pollWhileVisible.js";
+    import { subscribeSecondTicker } from "../secondTicker.js";
 
     // The tick only replaces `now`; digit markup derives from it.
     // Digits render as per-character spans updated as text nodes
@@ -42,9 +43,9 @@
     }
 
     onMount(() => {
-        updater = pollWhileVisible(() => {
+        updater = subscribeSecondTicker(() => {
             updateClock();
-        }, 1000);
+        });
     });
     onDestroy(() => {
         updater?.clear();
@@ -54,4 +55,4 @@
 <!-- Digit spans are visual only (aria-hidden): the heading's
      aria-label carries the whole time, so AT does not read the
      clock digit by digit. -->
-<div id="mod_clock" role="region" aria-label="Clock" class={twelveHours ? "mod_clock_twelve" : ""}><h1 id="mod_clock_text" aria-label={`Current time ${timeText}`}>{#each chars as char, i (i)}{#if char === ":"}<em aria-hidden="true">{char}</em>{:else}<span aria-hidden="true">{char}</span>{/if}{/each}{#if ampm}<span aria-hidden="true">{ampm}</span>{/if}</h1></div>
+<div id="mod_clock" class={twelveHours ? "mod_clock_twelve" : ""}><h2 id="mod_clock_text" aria-label={`Current time ${timeText}`}>{#each chars as char, i (i)}{#if char === ":"}<em aria-hidden="true">{char}</em>{:else}<span aria-hidden="true">{char}</span>{/if}{/each}{#if ampm}<span aria-hidden="true">{ampm}</span>{/if}</h2></div>

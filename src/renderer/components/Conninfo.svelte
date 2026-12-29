@@ -3,6 +3,7 @@
     import { formatNetworkBytes } from "../../lib/formatBytes.js";
     import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
     import { pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import { subscribeSecondTicker } from "../secondTicker.js";
     import {
         scheduleSmoothieChart,
         type ScheduledChart,
@@ -102,9 +103,9 @@
 
         failed = false;
         updateInfo();
-        infoUpdater = pollWhileVisible(() => {
+        infoUpdater = subscribeSecondTicker(() => {
             updateInfo();
-        }, 1000);
+        });
     }
 
     export function updateInfo(): void {
@@ -187,4 +188,4 @@
 
 <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
 <!-- svelte-ignore a11y_hidden -->
-<div id="mod_conninfo" role="region" aria-label="Network traffic" aria-busy={!loaded && !failed} class={offline ? "offline" : ""}><div id="mod_conninfo_innercontainer"><h1>NETWORK TRAFFIC<i>{current}</i></h1><h2>TOTAL<i>{total}</i></h2><canvas id="mod_conninfo_canvas_top" role="img" aria-label="Network upload chart"></canvas><canvas id="mod_conninfo_canvas_bottom" role="img" aria-label="Network download chart"></canvas><h3 aria-hidden={!offline}>OFFLINE</h3></div></div>
+<div id="mod_conninfo" aria-busy={!loaded && !failed} class={offline ? "offline" : ""}><div id="mod_conninfo_innercontainer"><h2>NETWORK TRAFFIC<i>{current}</i></h2><h3>TOTAL<i>{total}</i></h3><canvas id="mod_conninfo_canvas_top" role="img" aria-label="Network upload chart"></canvas><canvas id="mod_conninfo_canvas_bottom" role="img" aria-label="Network download chart"></canvas><p aria-hidden={!offline}>OFFLINE</p></div></div>

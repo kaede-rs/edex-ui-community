@@ -342,15 +342,43 @@
             }, CONNECT_TIMEOUT_MS);
             newSocket.onopen = () => {
                 clearTimeout(openTimer);
-                opened = true;
-                openedAt = Date.now();
-                wireTerminalIo();
-                for (const queued of socketQueue) newSocket.send(queued);
+                // Any throw here (IO wiring, queue flush, fit)
+                // must settle the connect promise: the open timer
+                // is already cleared, so an escaping throw left
+                // connect pending forever with no retry/close.
+                const queued = socketQueue;
                 socketQueue = [];
                 socketQueueBytes = 0;
                 queueDropNotified = false;
-                fit();
-                resolve();
+                let sent = 0;
+                try {
+                    opened = true;
+                    openedAt = Date.now();
+                    wireTerminalIo();
+                    for (const chunk of queued) {
+                        newSocket.send(chunk);
+                        sent++;
+                    }
+                    fit();
+                    resolve();
+                } catch (err) {
+                    // Unsent input survives for the retry; sent
+                    // chunks are not replayed.
+                    const unsent = queued.slice(sent);
+                    socketQueue = unsent.concat(socketQueue);
+                    socketQueueBytes = socketQueue.reduce((sum, chunk) => sum + chunk.length, 0);
+                    opened = false;
+                    try {
+                        newSocket.close();
+                    } catch {
+                        // Already gone.
+                    }
+                    if (socket === newSocket) {
+                        socket = null;
+                        handle.socket = null;
+                    }
+                    reject(err instanceof Error ? err : new Error(String(err)));
+                }
             };
             newSocket.onerror = (e) => {
                 console.warn("Terminal socket error", e);

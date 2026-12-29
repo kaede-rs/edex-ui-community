@@ -108,11 +108,17 @@
         // visibilitychange listener and IntersectionObserver
         // below restart the loop when the globe is seen again.
         if (destroyed || document.hidden || !globeVisible) return;
+        // Reduced motion: no tick loop at all. This call paints
+        // the single frame startAnimate/resume asked for; pin
+        // updates paint theirs via renderOnce.
+        if (reducedMotion?.matches) {
+            renderOnce();
+            return;
+        }
         // 33ms timer tick, not a RAF loop waking at vsync only
         // to be gated: same ~30fps rotation (next tick is
         // scheduled against lastTickAt, so tick cost does not
-        // slow the spin); reduced motion drops to 1fps (pins
-        // still land, the globe barely rotates).
+        // slow the spin).
         const now = performance.now();
         lastTickAt = now;
         globe?.tick();
@@ -122,7 +128,7 @@
         else if (tickEmaMs > 26) frameIntervalMs = Math.max(frameIntervalMs, 66);
         else if (tickEmaMs < 12) frameIntervalMs = 33;
         else if (tickEmaMs < 20 && frameIntervalMs > 66) frameIntervalMs = 66;
-        const intervalMs = reducedMotion?.matches ? 1000 : frameIntervalMs;
+        const intervalMs = frameIntervalMs;
         tickTimer = setTimeout(animate, Math.max(0, lastTickAt + intervalMs - performance.now()));
     }
     function startAnimate(): void {
@@ -132,6 +138,27 @@
     }
     function resumeAnimate(): void {
         if (animateWanted) startAnimate();
+    }
+    // One frame for a pin/marker/resize change under reduced
+    // motion (the loop is stopped there); a no-op otherwise,
+    // where the running loop paints it within a frame anyway.
+    function renderOnce(): void {
+        if (!reducedMotion?.matches) return;
+        if (destroyed || document.hidden || !globeVisible || !globe) return;
+        globe.tick();
+    }
+    // Toggling the OS setting mid-session: entering reduced
+    // motion stops the loop (next animate would, but a pending
+    // 33ms tick still paints one rotating frame); leaving it
+    // restarts the loop, which nothing else would.
+    function onReducedMotionChange(): void {
+        if (reducedMotion?.matches) {
+            clearTimeout(tickTimer);
+            tickTimer = undefined;
+            renderOnce();
+        } else {
+            resumeAnimate();
+        }
     }
     function onVisibilityChange(): void {
         if (!document.hidden) {
@@ -170,6 +197,7 @@
             for (let i = 0; i < count; i++) {
                 conns.push({ ip, pin: globe.addPin(Number(geo.latitude), Number(geo.longitude), "", 1.2) });
             }
+            renderOnce();
         }
     }
 
@@ -178,6 +206,7 @@
         if (index === -1) return;
         (conns[index] as { ip: string; pin: GlobePin }).pin.remove();
         conns.splice(index, 1);
+        renderOnce();
     }
 
     export async function addTemporaryConnectedMarker(ip: string): Promise<void> {
@@ -201,7 +230,11 @@
             const lon = Number(geo.longitude);
             conns.push({ ip, pin: globe.addPin(lat, lon, "", 1.2) });
             const mark = globe.addMarker(lat, lon, "", true);
-            setTimeout(() => mark.remove(), 3000);
+            renderOnce();
+            setTimeout(() => {
+                mark.remove();
+                renderOnce();
+            }, 3000);
         }
     }
 
@@ -237,6 +270,7 @@
                 removePins();
                 removeMarkers();
                 conns = [];
+                renderOnce();
                 lastgeo = { latitude: 0, longitude: 0 };
             }
         } else if (!geoEnabled()) {
@@ -250,6 +284,7 @@
                 removePins();
                 removeMarkers();
                 conns = [];
+                renderOnce();
                 locPin = undefined;
                 locMarker = undefined;
                 lastgeo = {};
@@ -290,6 +325,7 @@
                 locPin = globe.addPin(newgeo.latitude, newgeo.longitude, "", 1.2);
                 locMarker = globe.addMarker(newgeo.latitude, newgeo.longitude, "", false, 1.2);
             }
+            renderOnce();
         }
         lastgeo = newgeo;
         if (rootEl.getAttribute("class") !== "") rootEl.setAttribute("class", "");
@@ -303,6 +339,7 @@
                 pinEpoch++;
                 for (const conn of conns) conn.pin.remove();
                 conns = [];
+                renderOnce();
             }
             return false;
         }
@@ -324,6 +361,7 @@
                     }
                 }
                 const kept: typeof conns = [];
+                let removed = false;
                 for (const conn of conns) {
                     const count = wanted.get(conn.ip) ?? 0;
                     if (count > 0) {
@@ -331,9 +369,11 @@
                         kept.push(conn);
                     } else {
                         conn.pin.remove();
+                        removed = true;
                     }
                 }
                 conns = kept;
+                if (removed) renderOnce();
                 for (const [ip, count] of wanted) {
                     // Pins already in flight count toward wanted:
                     // a slow lookup must not duplicate next poll.
@@ -367,6 +407,7 @@
     onMount(() => {
         if (w.mods) w.mods.globe = api;
         document.addEventListener("visibilitychange", onVisibilityChange);
+        reducedMotion?.addEventListener?.("change", onReducedMotionChange);
 
         // Globe construction can throw when WebGL is unavailable
         // (ENCOM dereferences a null context): log through the
@@ -436,6 +477,7 @@
                 globe.camera.aspect = canvas.offsetWidth / canvas.offsetHeight;
                 globe.camera.updateProjectionMatrix();
                 globe.renderer.setSize(canvas.offsetWidth, canvas.offsetHeight);
+                renderOnce();
             });
             resizeHandler = resizeThrottler.request;
             window.addEventListener("resize", resizeHandler);
@@ -470,7 +512,7 @@
                 resizeThrottler = undefined;
                 partial?.domElement.remove();
                 if (!placeholder.isConnected) {
-                    container.insertBefore(placeholder, container.querySelector("h3"));
+                    container.insertBefore(placeholder, container.querySelector("p"));
                 }
                 console.warn("LocationGlobe: globe construction failed", e);
                 w.edex.log.log("error", `LocationGlobe: globe construction failed (attempt ${attempt}): ${String(e)}`);
@@ -527,6 +569,7 @@
         clearTimeout(buildTimer);
         clearTimeout(updaterTimer);
         document.removeEventListener("visibilitychange", onVisibilityChange);
+        reducedMotion?.removeEventListener?.("change", onReducedMotionChange);
         clearTimeout(tickTimer);
         locUpdater?.clear();
         connsUpdater?.clear();
@@ -537,4 +580,4 @@
 </script>
 
 <!-- svelte-ignore a11y_hidden -->
-<div id="mod_globe" role="region" aria-label="World view" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h1>WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1><h2>ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>--, --</i></h2><div id="mod_globe_canvas_placeholder" role="status" bind:this={placeholder}><span>LOADING WORLD VIEW…</span></div><h3 aria-hidden="true" bind:this={offlineEl}>OFFLINE</h3></div></div>
+<div id="mod_globe" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h2>WORLD VIEW<i>GLOBAL NETWORK MAP</i></h2><h3>ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>--, --</i></h3><div id="mod_globe_canvas_placeholder" role="status" bind:this={placeholder}><span>LOADING WORLD VIEW…</span></div><p aria-hidden="true" bind:this={offlineEl}>OFFLINE</p></div></div>

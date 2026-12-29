@@ -30,7 +30,7 @@ div#mod_toplist::after {
     height: 0.833vh;
 }
 
-div#mod_toplist h1 {
+div#mod_toplist h2 {
     font-size: max(1.48vh, 9px);
     margin: 0vh;
     margin-bottom: -1vh;

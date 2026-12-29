@@ -116,10 +116,128 @@
 }
 
 /* Square/portrait rescue: same explicit hiding, so the shell
-   and keyboard are not crushed by the 43vw filesystem row. */
+   and keyboard are not crushed by the 43vw filesystem row.
+   The keyboard switches to vw sizing (values continuous with
+   the 5:4 band at ratio 1): vh-sized wide keys/margins/spacebar
+   outgrew the viewport width in portrait and both row ends
+   were cut off. Rows now total ~82vw at any portrait ratio. */
 @media (aspect-ratio <= 1/1) {
     section#filesystem {
         display: none;
+    }
+
+    section#keyboard {
+        width: 100vw;
+        top: -0.925vw;
+    }
+    div.keyboard_row {
+        height: 5.28vw;
+        margin: 0.46vw 0vw;
+    }
+    div.keyboard_row:last-child {
+        left: 2.4vw;
+    }
+    section#keyboard div.keyboard_key {
+        height: 2.7vw;
+        margin: 0vw 1vw;
+        border-width: 0.18vw;
+        border-radius: 0.46vw;
+    }
+    div.keyboard_key > * {
+        margin: 0vw 0.46vw;
+    }
+    div.keyboard_key > .kb-main,
+    div.keyboard_key > .kb-fn,
+    div.keyboard_row > .keyboard_key:last-child > *,
+    div.keyboard_row > .keyboard_key:first-child > * {
+        top: 0.278vw;
+        font-size: 2.4vw;
+    }
+    div.keyboard_row:not(:nth-child(4)) > .keyboard_key:last-child > *,
+    div.keyboard_row > .keyboard_key:first-child > *,
+    div.keyboard_row:last-child > .keyboard_key > *,
+    div.keyboard_row:nth-child(4) > .keyboard_key:nth-last-child(2) > * {
+        font-size: 1.85vw;
+    }
+    div.keyboard_row:last-child > .keyboard_key:nth-last-child(-n + 3) > * {
+        font-size: 2.4vw;
+    }
+    div.keyboard_key > *:not(.kb-main) {
+        font-size: max(1.2vw, 9px);
+    }
+    div.keyboard_key > .kb-shift {
+        top: 0.1vw;
+        left: 0.1vw;
+    }
+    div.keyboard_key > .kb-alt {
+        bottom: 0.1vw;
+        right: 0.1vw;
+    }
+    div.keyboard_key > .kb-altshift {
+        top: 0.278vw;
+        right: 0.278vw;
+    }
+    div.keyboard_key > svg {
+        width: calc(100% - 1vw);
+        height: calc(100% - 1vw);
+        top: 0.5vw !important;
+    }
+    div.keyboard_row:not(:nth-child(4)):not(:last-child) > .keyboard_key:last-child,
+    div.keyboard_row > .keyboard_key:first-child {
+        width: 8.33vw;
+        min-width: 8.33vw;
+    }
+    section#keyboard div.keyboard_key#keyboard_spacebar {
+        width: 36vw;
+        min-width: 36vw;
+        height: 3.52vw;
+        border-width: 0.19vw;
+    }
+    div.keyboard_row#row_1 > div.keyboard_enter {
+        width: 9.72vw;
+        min-width: 9.72vw;
+        height: 4.9vw;
+        left: 0.1vw;
+        border-width: 0.19vw;
+    }
+    div.keyboard_row#row_2 > div.keyboard_enter {
+        width: 7.78vw;
+        min-width: 7.78vw;
+        height: 6.389vw;
+        top: -0.37vw;
+        right: -1vw;
+        border-width: 0.19vw;
+        border-top-width: 0.3vw;
+    }
+    div.keyboard_row:nth-child(4) > div.keyboard_key:last-child {
+        top: 0.278vw;
+    }
+    div.keyboard_row:last-child > div.keyboard_key:nth-last-child(-n + 3) {
+        bottom: 0.278vw;
+    }
+    section#keyboard[data-is-shift-on="true"] > div.keyboard_row > div.keyboard_key > .kb-shift:not(:empty),
+    section#keyboard[data-is-caps-lck-on="true"] > div.keyboard_row > div.keyboard_key > .kb-shift:not(:empty),
+    section#keyboard[data-is-fn-on="true"] > div.keyboard_row > div.keyboard_key > .kb-fn:not(:empty) {
+        top: 0.278vw;
+        font-size: 2.4vw;
+        margin: 0vw 0.46vw;
+    }
+    section#keyboard[data-is-shift-on="true"] > div.keyboard_row:first-child > div.keyboard_key:last-child > .kb-shift,
+    section#keyboard[data-is-caps-lck-on="true"]
+        > div.keyboard_row:first-child
+        > div.keyboard_key:last-child
+        > .kb-shift {
+        font-size: 1.85vw;
+    }
+    section#keyboard[data-is-shift-on="true"] > div.keyboard_row > div.keyboard_key > .kb-shift:not(:empty) + .kb-main,
+    section#keyboard[data-is-caps-lck-on="true"]
+        > div.keyboard_row
+        > div.keyboard_key
+        > .kb-shift:not(:empty)
+        + .kb-main {
+        font-size: 1.67vw;
+        top: 0.278vw;
+        left: 0.278vw;
     }
 }
 
@@ -149,28 +267,29 @@
         right: 0.1vh;
     }
 
-    div#mod_clock h1 > * {
+    div#mod_clock h2 > * {
         margin: 0vh -0.1vh;
     }
 
-    div#mod_sysinfo h1 {
+    div#mod_sysinfo h2 {
         font-size: max(1vh, 9px);
     }
-    div#mod_sysinfo h2 {
+    div#mod_sysinfo p {
         font-size: max(1.1vh, 9px);
     }
 
-    div#mod_cpuinfo_innercontainer > h1:first-child > i {
+    div#mod_cpuinfo_innercontainer > h2:first-child > i {
         font-size: max(0.8vh, 9px);
     }
-    div#mod_cpuinfo h1 {
+    div#mod_cpuinfo h2,
+    div#mod_cpuinfo h3 {
         font-size: max(1.1vh, 9px);
     }
     div#mod_cpuinfo i {
         font-size: max(1vh, 9px);
     }
 
-    div#mod_ramwatcher_inner > h1:first-child > i {
+    div#mod_ramwatcher_inner > h2:first-child > i {
         font-size: max(0.8vh, 9px);
     }
 
@@ -185,7 +304,7 @@
         max-width: 4vw;
     }
 
-    div#mod_netstat_inner > h1:first-child > i {
+    div#mod_netstat_inner > h2:first-child > i {
         opacity: 0;
     }
     div#mod_netstat_innercontainer {
@@ -213,27 +332,27 @@
         align-items: center;
     }
 
-    div#mod_globe_innercontainer > h1 > i {
+    div#mod_globe_innercontainer > h3 > i {
         opacity: 0;
     }
-    div#mod_globe_innercontainer > h2 {
+    div#mod_globe_innercontainer > h3 {
         font-size: max(0.9vh, 9px);
         color: rgba(0, 0, 0, 0);
     }
-    div#mod_globe_innercontainer > h2 > i {
+    div#mod_globe_innercontainer > h3 > i {
         font-size: max(1.1vh, 9px);
         color: rgb(var(--color_r), var(--color_g), var(--color_b));
         text-align: left;
     }
 
-    div#mod_conninfo_innercontainer > h1 > i {
+    div#mod_conninfo_innercontainer > h3 > i {
         opacity: 0;
     }
-    div#mod_conninfo_innercontainer > h2 {
+    div#mod_conninfo_innercontainer > h3 {
         font-size: max(0.9vh, 9px);
         color: rgba(0, 0, 0, 0);
     }
-    div#mod_conninfo_innercontainer > h2 > i {
+    div#mod_conninfo_innercontainer > h3 > i {
         font-size: max(1.1vh, 9px);
         color: rgb(var(--color_r), var(--color_g), var(--color_b));
         text-align: left;

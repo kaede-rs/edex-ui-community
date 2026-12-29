@@ -286,6 +286,30 @@
                 close();
                 return;
             }
+            // Arrow keys cycle the modal's controls like Tab.
+            // Editable targets keep native arrows (FuzzyFinder
+            // list navigation, editor caret, select options,
+            // sliders): their handlers run first and either
+            // preventDefault or the target check below skips.
+            if (
+                (e.key === "ArrowDown" || e.key === "ArrowRight" || e.key === "ArrowUp" || e.key === "ArrowLeft") &&
+                !e.defaultPrevented &&
+                !(e.target as HTMLElement).closest("input, textarea, select, [contenteditable]")
+            ) {
+                const controls = focusableControls();
+                if (controls.length === 0) return;
+                const step = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
+                const current = controls.indexOf(document.activeElement as HTMLElement);
+                const next =
+                    current === -1
+                        ? step > 0
+                            ? controls[0]
+                            : controls[controls.length - 1]
+                        : controls[(current + step + controls.length) % controls.length];
+                e.preventDefault();
+                (next as HTMLElement).focus();
+                return;
+            }
             // Tab cycles inside the modal, but only while focus
             // is already inside (this listener): Toplist's modal
             // deliberately returns focus to the terminal after

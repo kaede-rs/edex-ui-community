@@ -33,14 +33,14 @@ div#mod_globe_innercontainer {
     width: 100%;
 }
 
-div#mod_globe h1 {
+div#mod_globe h2 {
     font-size: max(1.48vh, 9px);
     margin: 0vh;
     margin-bottom: -1vh;
     width: 98%;
 }
 
-div#mod_globe h2 {
+div#mod_globe h3 {
     font-size: max(1.4vh, 9px);
     margin: 0vh;
     margin-bottom: -0.7vh;
@@ -91,7 +91,7 @@ div#mod_globe_canvas_placeholder > span {
     opacity: 0.5;
 }
 
-div#mod_globe h3 {
+div#mod_globe p {
     position: absolute;
     font-size: 2vh;
     z-index: 15;
@@ -102,7 +102,7 @@ div#mod_globe.offline canvas {
     opacity: 0.3;
 }
 
-div#mod_globe.offline h3 {
+div#mod_globe.offline p {
     opacity: 1;
 }
 

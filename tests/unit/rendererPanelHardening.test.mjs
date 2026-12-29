@@ -169,7 +169,7 @@ test("cycleFocusRegion walks terminal -> tabs -> filesystem -> toplist -> termin
     }
 });
 
-test("Toplist strip is a region with a real button; process headers sort with aria-sort", async () => {
+test("Toplist strip has a real button; process headers sort with aria-sort", async () => {
     const w = dom.window;
     w.si.processes = async () => ({
         list: [
@@ -179,12 +179,12 @@ test("Toplist strip is a region with a real button; process headers sort with ar
     const mounted = mountInto(bundle.Toplist);
     try {
         const strip = mounted.target.querySelector("#mod_toplist");
-        assert.equal(strip.getAttribute("role"), "region");
-        assert.equal(strip.querySelector("h1").getAttribute("role"), null, "panel heading keeps heading semantics");
+        assert.equal(strip.getAttribute("role"), null, "region aggregated into the column");
+        assert.equal(strip.querySelector("h2").getAttribute("role"), null, "panel heading keeps heading semantics");
         const button = strip.querySelector("button");
         assert.ok(button, "real button opens the list");
         assert.equal(button.querySelector("table"), null, "table not nested in the button");
-        assert.ok(strip.querySelector("table"), "table stays readable in the region");
+        assert.ok(strip.querySelector("table"), "table stays readable in the strip");
         mounted.instance.processList();
         await waitFor(() => document.querySelector("#processList td.name"), "process rows rendered");
         const headers = [...document.querySelectorAll("#processContainer th.header")];
@@ -249,8 +249,12 @@ test("HardwareInspector si failure shows ERROR, not stuck NONE", async () => {
             () => mounted.target.querySelector("#mod_hardwareInspector_manufacturer")?.textContent === "ERROR",
             "error state shown"
         );
-        assert.equal(mounted.target.querySelector("#mod_hardwareInspector").getAttribute("role"), "region");
-        for (const heading of mounted.target.querySelectorAll("h1, h2")) {
+        assert.equal(
+            mounted.target.querySelector("#mod_hardwareInspector").getAttribute("role"),
+            null,
+            "region aggregated into the column"
+        );
+        for (const heading of mounted.target.querySelectorAll("h2")) {
             assert.equal(heading.getAttribute("role"), null, "panel heading keeps heading semantics");
         }
     } finally {
@@ -267,7 +271,7 @@ test("RamWatcher point map is decorative, swap progress is labelled", async () =
         const bar = mounted.target.querySelector("#mod_ramwatcher_swapbar");
         assert.equal(bar.getAttribute("aria-label"), "Swap usage");
         assert.match(bar.getAttribute("aria-valuetext"), /50%/);
-        assert.equal(mounted.target.querySelector("#mod_ramwatcher").getAttribute("aria-label"), "Memory");
+        assert.equal(mounted.target.querySelector("#mod_ramwatcher h2").textContent.startsWith("MEMORY"), true);
     } finally {
         await unmountInto(mounted);
     }

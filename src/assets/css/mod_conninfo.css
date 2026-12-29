@@ -33,14 +33,14 @@ div#mod_conninfo_innercontainer {
     width: 100%;
 }
 
-div#mod_conninfo h1 {
+div#mod_conninfo h2 {
     font-size: max(1.48vh, 9px);
     margin: 0vh;
     margin-bottom: -1vh;
     width: 98%;
 }
 
-div#mod_conninfo h2 {
+div#mod_conninfo h3 {
     font-size: max(1.4vh, 9px);
     margin: 0vh;
     margin-bottom: -0.7vh;
@@ -79,7 +79,7 @@ div#mod_conninfo canvas#mod_conninfo_canvas_bottom {
     margin-top: -0.092vh;
 }
 
-div#mod_conninfo h3:last-child {
+div#mod_conninfo p:last-child {
     position: absolute;
     font-size: 2vh;
     z-index: 15;
@@ -90,6 +90,6 @@ div#mod_conninfo.offline canvas {
     opacity: 0.3;
 }
 
-div#mod_conninfo.offline h3:last-child {
+div#mod_conninfo.offline p:last-child {
     opacity: 1;
 }

@@ -48,7 +48,7 @@ test("Sysinfo date timer uses exact ms to midnight (no 23:59 busy loop)", MOUNT_
     let mounted;
     try {
         mounted = mountInto(bundle.Sysinfo);
-        assert.equal(mounted.target.querySelector("#mod_sysinfo h1").textContent, "2026");
+        assert.equal(mounted.target.querySelector("#mod_sysinfo h2").textContent, "2026");
         assert.match(mounted.target.textContent, /DEC 20/);
         assert.equal(timers[0].delay, 29500, "exact ms to midnight, seconds included");
         // Fire the rollover: just past midnight it reschedules

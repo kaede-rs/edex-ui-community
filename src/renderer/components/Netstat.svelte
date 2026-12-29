@@ -304,4 +304,4 @@
     });
 </script>
 
-<div id="mod_netstat" role="region" aria-label="Network status" aria-busy={!loaded}><div id="mod_netstat_inner"><h1>NETWORK STATUS<i id="mod_netstat_iname" title={iname}>{iname}</i></h1><div id="mod_netstat_innercontainer"><div><h1>STATE</h1><h2>{stateText}</h2></div><div><h1>IPv4</h1><h2>{ipv4Text}</h2></div><div><h1>PING</h1><h2>{pingText}</h2></div></div></div></div>
+<div id="mod_netstat" aria-busy={!loaded}><div id="mod_netstat_inner"><h2>NETWORK STATUS<i id="mod_netstat_iname" title={iname}>{iname}</i></h2><div id="mod_netstat_innercontainer"><div><h3>STATE</h3><p>{stateText}</p></div><div><h3>IPv4</h3><p>{ipv4Text}</p></div><div><h3>PING</h3><p>{pingText}</p></div></div></div></div>

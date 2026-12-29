@@ -11,6 +11,7 @@
         type KeyboardLayout,
         type Shortcut,
     } from "./keyboardState.js";
+    import { handleShortcutTrigger } from "../appShortcut.js";
 
     const w = window;
 
@@ -563,17 +564,15 @@
 
                 if (cmd !== trig) return;
 
-                if (cut.type === "app") {
-                    Promise.resolve(w.useAppShortcut(cut.action)).catch((err: unknown) => console.warn(err));
-                    shortcutsTriggered = true;
-                } else if (cut.type === "shell") {
-                    const fn = cut.linebreak ? "writelr" : "write";
-                    w.term[w.currentTerm]?.[fn](cut.action);
+                // One dispatch path with the global-shortcut
+                // handler (app actions, shell writes, unknown
+                // type warning); only the trigger matching above
+                // is keyboard-specific.
+                handleShortcutTrigger(cut, (action) => w.useAppShortcut(action));
+                if (cut.type === "app" || cut.type === "shell") {
                     // Without this the trigger character itself was
-                    // typed after the shell command.
+                    // typed after the shell command / app action.
                     shortcutsTriggered = true;
-                } else {
-                    console.warn(`${cut.trigger} has unknown type`);
                 }
             });
         }

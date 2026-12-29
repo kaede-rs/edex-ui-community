@@ -24,7 +24,7 @@ div#mod_clock::after {
     height: 0.833vh;
 }
 
-div#mod_clock h1 {
+div#mod_clock h2 {
     margin: auto;
     font-size: 4vh;
 }
@@ -46,6 +46,6 @@ div#mod_clock em {
     width: 2.5vh;
 }
 
-div#mod_clock.mod_clock_twelve h1 span:last-child {
+div#mod_clock.mod_clock_twelve h2 span:last-child {
     font-size: max(1.5vh, 9px);
 }

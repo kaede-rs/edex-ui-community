@@ -1,4 +1,4 @@
-import { flushSync, mount } from "svelte";
+import { flushSync, mount, unmount } from "svelte";
 import { currentTerm, installIntroSkip, publish, runtime } from "./context.js";
 import { claimExclusiveModal, loadPanelClasses, releaseExclusiveModal } from "./panels.js";
 import { initUI, prepareEarlyTerminal } from "./initUI.js";
@@ -211,6 +211,16 @@ publish("_loadTheme", async (theme: ThemeInput): Promise<void> => {
     ${window._purifyCSS(theme.injectCSS || "")}
     `;
     document.head.appendChild(style);
+    // A11y rules outrank the theme: the a11y sheet is (re)appended
+    // after the theming style on every theme load, so injectCSS
+    // cannot undo forced-colors/reduced-motion/disabled styling.
+    let a11ySheet = document.head.querySelector<HTMLLinkElement>("link[href$='assets/css/a11y.css']");
+    if (!a11ySheet) {
+        a11ySheet = document.createElement("link");
+        a11ySheet.rel = "stylesheet";
+        a11ySheet.href = "assets/css/a11y.css";
+    }
+    document.head.appendChild(a11ySheet);
 
     publish("theme", theme as Theme);
     window.theme.r = r;
@@ -456,7 +466,7 @@ const openFuzzyFinderClaimed = createOpenFuzzyFinder({
         return FuzzyFinder;
     },
     mount: (FuzzyFinder, fuzzyHandle) => {
-        flushSync(() => mount(FuzzyFinder, { target: document.body, props: { handle: fuzzyHandle } }));
+        const instance = flushSync(() => mount(FuzzyFinder, { target: document.body, props: { handle: fuzzyHandle } }));
         // Hold the shared claim until the modal closes (its onclose
         // deletes activeFuzzyFinder/re-attaches; wrap, don't replace).
         // Blocked mount leaves disp.onclose unset and the caller
@@ -466,7 +476,14 @@ const openFuzzyFinderClaimed = createOpenFuzzyFinder({
             fuzzyHandle.disp.onclose = () => {
                 releaseExclusiveModal(fuzzyClaim);
                 prevOnclose();
+                // Unmount after the modal's 100ms close blink:
+                // discarding the mount handle leaked the component
+                // and its window resize listener on every open.
+                setTimeout(() => void unmount(instance), 100);
             };
+        } else {
+            // Blocked mount rendered nothing; no onclose is coming.
+            void unmount(instance);
         }
     },
     isMounted: () => Boolean(document.getElementById("fuzzyFinder")),

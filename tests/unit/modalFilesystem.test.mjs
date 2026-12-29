@@ -188,7 +188,8 @@ test("fsSize with no matching mount shows the failure display, not a stuck Calcu
         await state.reCalculateDiskUsage("/home");
         await waitFor(() => text.innerHTML === "Could not calculate mountpoint usage.", "failure display");
         assert.equal(text.innerHTML, "Could not calculate mountpoint usage.");
-        assert.equal(bar.value, 100);
+        assert.equal(bar.value, 0);
+        assert.equal(bar.getAttribute("aria-valuetext"), "Unavailable");
 
         // Blocks exist but none contains the path: same display.
         dom.window.si.fsSize = async () => [{ mount: "/elsewhere", use: 10, size: 100, used: 10 }];
@@ -196,7 +197,8 @@ test("fsSize with no matching mount shows the failure display, not a stuck Calcu
         await state.reCalculateDiskUsage("/home");
         await waitFor(() => text.innerHTML === "Could not calculate mountpoint usage.", "failure display repainted");
         assert.equal(text.innerHTML, "Could not calculate mountpoint usage.");
-        assert.equal(bar.value, 100);
+        assert.equal(bar.value, 0);
+        assert.equal(bar.getAttribute("aria-valuetext"), "Unavailable");
 
         // A matching mount paints usage again (failure not sticky).
         dom.window.si.fsSize = async () => [{ mount: "/", use: 42.4, size: 100, used: 42 }];
@@ -215,7 +217,8 @@ test("fsSize with no matching mount shows the failure display, not a stuck Calcu
             "failure display after rejection"
         );
         assert.equal(text.innerHTML, "Could not calculate mountpoint usage.");
-        assert.equal(bar.value, 100);
+        assert.equal(bar.value, 0);
+        assert.equal(bar.getAttribute("aria-valuetext"), "Unavailable");
     } finally {
         dom.window.si.fsSize = originalFsSize;
     }

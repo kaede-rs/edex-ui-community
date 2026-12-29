@@ -107,22 +107,22 @@ test("Sysinfo renders year/uptime/type/power blocks in order", async () => {
     assert.ok(panel, "mod_sysinfo exists");
     const blocks = [...panel.children];
     assert.equal(blocks.length, 4);
-    assert.equal(blocks[0].querySelector("h1").textContent, String(new Date().getFullYear()));
-    assert.match(blocks[0].querySelector("h2").textContent, /^[A-Z]{3} \d{1,2}$/);
-    assert.equal(blocks[1].querySelector("h1").textContent, "UPTIME");
-    assert.equal(blocks[2].querySelector("h1").textContent, "TYPE");
-    assert.equal(blocks[2].querySelector("h2").textContent, "linux");
-    assert.equal(blocks[3].querySelector("h1").textContent, "POWER");
+    assert.equal(blocks[0].querySelector("h2").textContent, String(new Date().getFullYear()));
+    assert.match(blocks[0].querySelector("p").textContent, /^[A-Z]{3} \d{1,2}$/);
+    assert.equal(blocks[1].querySelector("h2").textContent, "UPTIME");
+    assert.equal(blocks[2].querySelector("h2").textContent, "TYPE");
+    assert.equal(blocks[2].querySelector("p").textContent, "linux");
+    assert.equal(blocks[3].querySelector("h2").textContent, "POWER");
     // Async uptime/battery resolve from the stubs.
     await waitFor(() => {
         bundle.flushSync(() => {});
         return (
-            /^1d01:01$/.test(blocks[1].querySelector("h2").textContent) &&
-            blocks[3].querySelector("h2").textContent === "ON"
+            /^1d01:01$/.test(blocks[1].querySelector("p").textContent) &&
+            blocks[3].querySelector("p").textContent === "ON"
         );
     }, "uptime/battery resolve");
-    assert.match(blocks[1].querySelector("h2").textContent, /^1d01:01$/);
-    assert.equal(blocks[3].querySelector("h2").textContent, "ON");
+    assert.match(blocks[1].querySelector("p").textContent, /^1d01:01$/);
+    assert.equal(blocks[3].querySelector("p").textContent, "ON");
     await bundle.unmount(instance);
 });
 
@@ -130,7 +130,7 @@ test("Toplist renders sorted top rows into #mod_toplist_table", async () => {
     const { target, instance } = mountInto(bundle.Toplist);
     const panel = target.querySelector("#mod_toplist");
     assert.ok(panel, "mod_toplist exists");
-    assert.equal(panel.querySelector("h1").textContent, "TOP PROCESSESPID | NAME | CPU | MEM");
+    assert.equal(panel.querySelector("h2").textContent, "TOP PROCESSESPID | NAME | CPU | MEM");
     const table = target.querySelector("#mod_toplist_table");
     assert.ok(table, "mod_toplist_table exists");
     instance.updateList();

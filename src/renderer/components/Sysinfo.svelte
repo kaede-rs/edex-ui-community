@@ -157,4 +157,4 @@
     });
 </script>
 
-<div id="mod_sysinfo" role="region" aria-label="System information" aria-busy={!loaded}><div><h1>{year}</h1><h2 title={monthDay}>{monthDay}</h2></div><div><h1>UPTIME</h1><h2 title={uptimeHtml.replace(/<[^>]*>/g, "")}>{@html uptimeHtml}</h2></div><div><h1>TYPE</h1><h2 title={os}>{os}</h2></div><div><h1>POWER</h1><h2 title={power}>{power}</h2></div></div>
+<div id="mod_sysinfo" aria-busy={!loaded}><div><h2>{year}</h2><p title={monthDay}>{monthDay}</p></div><div><h2>UPTIME</h2><p title={uptimeHtml.replace(/<[^>]*>/g, "")}>{@html uptimeHtml}</p></div><div><h2>TYPE</h2><p title={os}>{os}</p></div><div><h2>POWER</h2><p title={power}>{power}</p></div></div>

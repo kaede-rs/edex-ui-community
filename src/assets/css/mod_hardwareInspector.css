@@ -46,7 +46,8 @@ div#mod_hardwareInspector_inner > div > * {
     margin: 0vh;
 }
 
-div#mod_hardwareInspector_inner > div > h2 {
+div#mod_hardwareInspector_inner > div > p {
+    font-weight: bold;
     opacity: 0.5;
     white-space: nowrap;
     overflow: hidden;
@@ -54,6 +55,6 @@ div#mod_hardwareInspector_inner > div > h2 {
 }
 
 /* Readout values stay copyable. */
-div#mod_hardwareInspector_inner > div > h2 {
+div#mod_hardwareInspector_inner > div > p {
     user-select: text !important;
 }

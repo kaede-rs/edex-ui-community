@@ -6,8 +6,9 @@
 // innerHTML with escaped fields.
 import { flushSync, mount, unmount } from "svelte";
 import { planRowDiff } from "../../lib/fsRowDiff.js";
-import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
-import { iconOrFallback } from "./iconFallback.js";
+import type { PollHandle } from "../../lib/pollWhileVisible.js";
+import { subscribeSecondTicker } from "../secondTicker.js";
+import { buildFsRows, buildRowInnerHTML, type FsEntry, type FsRow, type SliceBudget } from "./filesystemRows.js";
 import { formatDiskSize } from "../../lib/formatBytes.js";
 import { cdShellCommand, quoteShellArg, relativeCdCommand } from "../../lib/shellQuote.js";
 import { ICON_CACHE_MAX, pruneIconCache } from "../../lib/fileIcons.js";
@@ -19,62 +20,12 @@ import { FS_ENTRY_KIND, type Theme } from "../../shared/rpcSchema.js";
 // DocReader/MediaPlayer are dynamic-imported at open time
 // (modal-only surfaces; keeps pdf/media UI out of the boot bundle).
 
-type FsEntry = {
-    name: string;
-    path?: string;
-    type: string;
-    category?: string;
-    hidden?: boolean;
-    size?: number | string | undefined;
-    mtimeMs?: number | string | undefined;
-};
 type FsBlock = { mount: string; use: number; size: number; used: number };
-type FsRow = {
-    key: string;
-    html: string;
-    className: string;
-    action: string;
-    // Inner HTML built lazily from these fields (shared builder
-    // below, no per-row closure): only create/changed rows (or
-    // mid-reveal leftovers) set innerHTML, so an identical listing
-    // must not pay for 20000 closures or icon-SVG markup.
-    icon: Icon;
-    name: string;
-    type: string;
-    size: number | string | undefined;
-    mtimeMs: number | string | undefined;
-    blockIndex: number;
-};
 
-// Shared frame-slice budget for one render: rows/diff/reveal
-// phases share the 8ms budget instead of stacking 8ms each.
-// yield() resolves true when the render was superseded.
-type SliceBudget = {
-    start: number;
-    sinceCheck: number;
-    yield: () => Promise<boolean>;
-};
-
-// Reused across listings: constructing Intl objects per entry
-// (date) / per comparison (name sort) dominated large dirs.
-// Default locale, matching toLocaleString()/localeCompare().
+// Reused across listings: constructing Intl objects per
+// comparison (name sort) dominated large dirs. Default locale,
+// matching localeCompare().
 const NAME_COLLATOR = new Intl.Collator();
-const DATE_FORMAT = new Intl.DateTimeFormat();
-
-function buildRowInnerHTML(
-    row: FsRow,
-    iconColor: string,
-    formatBytes: (bytes: number, decimals?: number) => string
-): string {
-    const icon = iconOrFallback(row.icon);
-    return `<svg viewBox="0 0 ${icon.width} ${icon.height}" fill="${iconColor}" aria-hidden="true" focusable="false">
-                                ${icon.svg}
-                            </svg>
-                            <h3>${window._escapeHtml(row.name)}</h3>
-                            <h4>${window._escapeHtml(row.type)}</h4>
-                            <h4>${window._escapeHtml(typeof row.size === "number" ? formatBytes(row.size) : "--")}</h4>
-                            <h4>${window._escapeHtml(typeof row.mtimeMs === "number" ? DATE_FORMAT.format(row.mtimeMs) : "--")}</h4>`;
-}
 
 // Frame yield for sliced DOM work (20000-row listings): rAF so
 // slices land between paints, timer fallback where rAF is absent.
@@ -317,6 +268,7 @@ export class FilesystemState {
         this._readToken++;
         this._isDiskView = false;
         this._syncSpaceBarA11y();
+        this._setInitialLoading(true);
         // The list render() last displayed (this.cwd, or the
         // devices array in disk view) — the delegated click listener
         // below reads path/name from it by index.
@@ -565,7 +517,7 @@ export class FilesystemState {
             }
         });
 
-        this._timer = pollWhileVisible(() => {
+        this._timer = subscribeSecondTicker(() => {
             if (document.hidden) return;
             if (this._runNextTick !== true) return;
             const now = Date.now();
@@ -585,7 +537,21 @@ export class FilesystemState {
             this._refreshIntervalMs = Math.min(1000 * 2 ** Math.max(0, streak - 2), 8000);
             this._lastRefreshAt = now;
             this.readFS(this.dirpath);
-        }, 1000);
+        });
+    }
+
+    // First listing only: skeleton shows Loading… + aria-busy
+    // until a render lands (or fails); later refreshes keep the
+    // current rows on screen and never re-enter this state.
+    private _setInitialLoading(loading: boolean): void {
+        this.container.setAttribute("aria-busy", String(loading));
+        if (loading) {
+            const emptyEl = document.getElementById("fs_disp_empty");
+            if (emptyEl) {
+                emptyEl.textContent = "Loading…";
+                emptyEl.hidden = false;
+            }
+        }
     }
 
     setFailedState(): void {
@@ -615,6 +581,7 @@ export class FilesystemState {
         this.spaceBarEl.style.display = "none";
         const emptyEl = document.getElementById("fs_disp_empty");
         if (emptyEl) emptyEl.hidden = true;
+        this._setInitialLoading(false);
         this._isDiskView = false;
         this._syncSpaceBarA11y();
         setStaticHtml(
@@ -1024,7 +991,10 @@ export class FilesystemState {
         // Overlapping renders (watcher + cd) must not interleave
         // their DOM reconciliation/animation.
         const token = ++this._renderToken;
-        if (this._adoptIdenticalListing(blockList, isDiskView)) return true;
+        if (this._adoptIdenticalListing(blockList, isDiskView)) {
+            this._setInitialLoading(false);
+            return true;
+        }
         const iconNames = await this._ensureListingIcons(blockList, token);
         if (!iconNames) return false;
         // Painting a listing means not failed: undo failed-state chrome (hidden space bar, block
@@ -1058,12 +1028,24 @@ export class FilesystemState {
         // untouched, so the next render re-plans against the last
         // completed signatures and prunes the partial rows.
         const budget = this._sliceBudget(token);
-        const rows = await this._buildRows(blockList, iconNames, budget);
+        const rows = await buildFsRows(
+            blockList,
+            iconNames,
+            {
+                icons: this.icons as Record<string, Icon>,
+                edexIcons: this.edexIcons,
+                cwd: this.cwd,
+                iconColor: this.iconColor,
+            },
+            budget
+        );
         if (!rows) return false;
         this._rovingIndex = this._clampRovingIndex(blockList);
         const toReveal = await this._applyRowDiff(blockList, rows, token, budget);
         if (!toReveal) return false;
-        return this._revealRows(toReveal, token, budget);
+        const revealed = await this._revealRows(toReveal, token, budget);
+        if (revealed) this._setInitialLoading(false);
+        return revealed;
     }
 
     // Empty directory / no disks: say so instead of a blank grid
@@ -1217,161 +1199,6 @@ export class FilesystemState {
         }
         if (token !== this._renderToken || this.failed) return null;
         return iconNames;
-    }
-
-    // Row descriptors for the listing, or null when superseded
-    // mid-build.
-    private async _buildRows(
-        blockList: FsEntry[],
-        iconNames: Array<string | undefined>,
-        budget: SliceBudget
-    ): Promise<FsRow[] | null> {
-        const rows: FsRow[] = new Array(blockList.length);
-        // Duplicate action:path rows (disk view: several devices on
-        // one mount) need distinct keys or row reuse collapses them
-        // into one element; later duplicates get an ordinal suffix.
-        const seenRowKeys = new Map<string, number>();
-        for (let blockIndex = 0; blockIndex < blockList.length; blockIndex++) {
-            const e = blockList[blockIndex] as FsEntry;
-            const hidden = e.hidden ? " hidden" : "";
-
-            // Click action dispatched by the delegated listener
-            // (_handleFsClick); Ctrl/Shift prefix lives there,
-            // showDisks/up have none.
-            let action: string;
-            if (e.type === "showDisks") {
-                action = "show-disks";
-            } else if (e.type === "up") {
-                action = "up";
-            } else if (e.type === "dir" || e.type.endsWith("Dir")) {
-                action = "cd-dir";
-            } else if (e.type === "disk" || e.type === "rom" || e.type === "usb") {
-                action = "cd-disk";
-            } else if (e.type === "file") {
-                action = "open-file";
-            } else if (e.type === "system") {
-                action = "none";
-            } else if (e.type === "edex-theme") {
-                action = "theme";
-            } else if (e.type === "edex-kblayout") {
-                action = "kblayout";
-            } else if (e.type === "edex-settings") {
-                action = "settings";
-            } else if (e.type === "edex-shortcuts") {
-                action = "shortcuts";
-            } else {
-                action = "write-path";
-            }
-
-            let icon: Icon;
-            let type = "";
-            switch (e.type) {
-                case "showDisks":
-                    icon = (this.icons as Record<string, Icon>).showDisks as Icon;
-                    type = "--";
-                    break;
-                case "up":
-                    icon = (this.icons as Record<string, Icon>).up as Icon;
-                    type = "--";
-                    break;
-                case "symlink":
-                    icon = (this.icons as Record<string, Icon>).symlink as Icon;
-                    break;
-                case "disk":
-                    icon = (this.icons as Record<string, Icon>).disk as Icon;
-                    break;
-                case "rom":
-                    icon = (this.icons as Record<string, Icon>).rom as Icon;
-                    break;
-                case "usb":
-                    icon = (this.icons as Record<string, Icon>).usb as Icon;
-                    break;
-                case "edex-theme":
-                    icon = this.edexIcons.theme as Icon;
-                    type = "eDEX-UI theme";
-                    break;
-                case "edex-kblayout":
-                    icon = this.edexIcons.kblayout as Icon;
-                    type = "eDEX-UI keyboard layout";
-                    break;
-                case "edex-settings":
-                case "edex-shortcuts":
-                    icon = this.edexIcons.settings as Icon;
-                    type = "eDEX-UI config file";
-                    break;
-                case "system":
-                    icon = this.edexIcons.settings as Icon;
-                    break;
-                case "edex-themesDir":
-                    icon = this.edexIcons.themesDir as Icon;
-                    type = "eDEX-UI themes folder";
-                    break;
-                case "edex-kblayoutsDir":
-                    icon = this.edexIcons.kblayoutsDir as Icon;
-                    type = "eDEX-UI keyboards folder";
-                    break;
-                default: {
-                    const iconName = iconNames[blockIndex];
-                    icon = (this.icons as Record<string, Icon>)[iconName as string] as Icon;
-                    if (typeof icon === "undefined") {
-                        if (e.type === "file") icon = (this.icons as Record<string, Icon>).file as Icon;
-                        if (e.type === "dir") {
-                            icon = (this.icons as Record<string, Icon>).dir as Icon;
-                            type = "folder";
-                        }
-                        if (typeof icon === "undefined") icon = (this.icons as Record<string, Icon>).other as Icon;
-                    } else if (e.category !== "dir") {
-                        type = (iconName as string).replace("icon-", "");
-                    } else {
-                        type = "special folder";
-                    }
-                    break;
-                }
-            }
-
-            // Final fallback: a registry miss at every level
-            // above (matched/file/dir/other) still renders.
-            icon = iconOrFallback(icon);
-            if (type === "") type = e.type;
-
-            // Handle displayable media (stamped onto cwd for
-            // openMedia; re-render derives it again from the icon).
-            if (type === "video" || type === "audio" || type === "image") {
-                e.type = type;
-                const cwdEntry = this.cwd[blockIndex];
-                if (cwdEntry && cwdEntry.path === e.path) cwdEntry.type = type;
-                action = "open-media";
-            }
-
-            const safeTypeClass = String(type).replace(/[^A-Za-z0-9_-]/g, "-");
-            const className = `fs_disp_${safeTypeClass}${hidden}`;
-            // Size/date stay raw here: formatting 20000 rows just
-            // to diff signatures cost ~10ms per refresh; only
-            // created/changed rows format, in the builder.
-            const baseKey = `${action}:${e.path || e.name}`;
-            const dupCount = seenRowKeys.get(baseKey) ?? 0;
-            seenRowKeys.set(baseKey, dupCount + 1);
-            rows[blockIndex] = {
-                // Identity across renders: action + path (name for path-less showDisks/up). Signature is the
-                // raw field tuple, not built HTML (which embeds the whole icon SVG).
-                key: dupCount === 0 ? baseKey : `${baseKey}#${dupCount}`,
-                html: `${className}\0${action}\0${e.name}\0${type}\0${e.size ?? ""}\0${e.mtimeMs ?? ""}\0${iconNames[blockIndex] || ""}\0${this.iconColor}`,
-                className,
-                action,
-                icon,
-                name: e.name,
-                type,
-                size: e.size,
-                mtimeMs: e.mtimeMs,
-                blockIndex,
-            };
-            if (++budget.sinceCheck >= 128) {
-                budget.sinceCheck = 0;
-                if (await budget.yield()) return null;
-            }
-        }
-
-        return rows;
     }
 
     // Diff/placement: rows left to reveal ([] when the DOM was
@@ -1538,6 +1365,7 @@ export class FilesystemState {
         this.fsBlock = null;
         setStaticHtml(this.spaceBar.text, "Calculating available space...");
         this.spaceBar.bar.removeAttribute("value");
+        this.spaceBar.bar.removeAttribute("aria-valuetext");
 
         window.si
             .fsSize()
@@ -1551,9 +1379,16 @@ export class FilesystemState {
             })
             .catch(() => {
                 if (token !== this._diskUsageToken) return;
-                setStaticHtml(this.spaceBar.text, "Could not calculate mountpoint usage.");
-                this.spaceBar.bar.value = 100;
+                this._diskUsageFailed();
             });
+    }
+
+    // Failure is an empty bar labelled Unavailable, never a
+    // full 100% bar (which read as a completely full disk).
+    private _diskUsageFailed(): void {
+        setStaticHtml(this.spaceBar.text, "Could not calculate mountpoint usage.");
+        this.spaceBar.bar.value = 0;
+        this.spaceBar.bar.setAttribute("aria-valuetext", "Unavailable");
     }
 
     async renderDiskUsage(fsBlock: FsBlock | null): Promise<void> {
@@ -1562,8 +1397,7 @@ export class FilesystemState {
         // fsSize fallback [] on a sysinfo failure — is the
         // failure display, not a stuck "Calculating...".
         if (fsBlock === null) {
-            setStaticHtml(this.spaceBar.text, "Could not calculate mountpoint usage.");
-            this.spaceBar.bar.value = 100;
+            this._diskUsageFailed();
             return;
         }
 
@@ -1580,6 +1414,7 @@ export class FilesystemState {
                 this.spaceBar.text,
                 `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${Math.round(fsBlock.use)}%</strong>`
             );
+            this.spaceBar.bar.removeAttribute("aria-valuetext");
             this.spaceBar.bar.value = Math.round(fsBlock.use);
         } else if (fsBlock.size > 0 && !isNaN((fsBlock.used / fsBlock.size) * 100)) {
             const usage = Math.round((fsBlock.used / fsBlock.size) * 100);
@@ -1588,10 +1423,10 @@ export class FilesystemState {
                 this.spaceBar.text,
                 `Mount <strong>${window._escapeHtml(displayMount)}</strong> used <strong>${usage}%</strong>`
             );
+            this.spaceBar.bar.removeAttribute("aria-valuetext");
             this.spaceBar.bar.value = usage;
         } else {
-            setStaticHtml(this.spaceBar.text, "Could not calculate mountpoint usage.");
-            this.spaceBar.bar.value = 100;
+            this._diskUsageFailed();
         }
     }
 

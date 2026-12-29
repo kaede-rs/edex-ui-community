@@ -2,6 +2,7 @@
     import { onDestroy, onMount, tick } from "svelte";
     import { loadScriptOnce } from "../../lib/lazyAssetLoader.js";
     import { pollWhileVisible, stopChartsWhenHidden, type PollHandle } from "../../lib/pollWhileVisible.js";
+    import { subscribeSecondTicker } from "../secondTicker.js";
     import {
         scheduleSmoothieChart,
         type ScheduledChart,
@@ -220,9 +221,9 @@
                 updateCPUspeed();
                 updatingCPUtasks = false;
                 updateCPUtasks();
-                loadUpdater = pollWhileVisible(() => {
+                loadUpdater = subscribeSecondTicker(() => {
                     updateCPUload();
-                }, 1000);
+                });
                 if (!isWin) {
                     tempUpdater = pollWhileVisible(() => {
                         updateCPUtemp();
@@ -264,4 +265,4 @@
 </script>
 
 <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
-<div id="mod_cpuinfo" role="region" aria-label="CPU usage" aria-busy={!ready}>{#if ready}<div id="mod_cpuinfo_innercontainer"><h1>CPU USAGE<i title={cpuName}>{cpuName}</i></h1><div><h1>{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h1><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div>{#if cores > divide}<div><h1>{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h1><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div>{/if}<div><div><h1>{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h1></div><div><h1>SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h1></div><div><h1>MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h1></div><div><h1>TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h1></div></div></div>{:else}<div id="mod_cpuinfo_innercontainer"><h1>CPU USAGE<i>--</i></h1><div role="status">--</div></div>{/if}</div>
+<div id="mod_cpuinfo" aria-busy={!ready}>{#if ready}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i title={cpuName}>{cpuName}</i></h2><div><h3>{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h3><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div>{#if cores > divide}<div><h3>{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h3><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div>{/if}<div><div><h3>{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h3></div><div><h3>SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h3></div><div><h3>MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h3></div><div><h3>TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h3></div></div></div>{:else}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i>--</i></h2><div role="status">--</div></div>{/if}</div>

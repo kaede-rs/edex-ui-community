@@ -65,9 +65,14 @@ function orderPanelCss(): void {
             if (link) head.insertBefore(link, anchor);
         }
     }
-    // Theme injectCSS is the final word, even if a retried panel
-    // sheet was appended after it.
-    if (theming && head.lastElementChild !== theming) head.appendChild(theming);
+    // Theme injectCSS is the final word over panel sheets, even
+    // if a retried sheet was appended after it — except the a11y
+    // sheet, which stays after the theme (see boot _loadTheme).
+    const a11y = head.querySelector("link[href$='assets/css/a11y.css']");
+    if (theming && head.lastElementChild !== theming && !(a11y && head.lastElementChild === a11y)) {
+        head.appendChild(theming);
+    }
+    if (a11y && head.lastElementChild !== a11y) head.appendChild(a11y);
 }
 export function loadPanelClasses(): Promise<boolean[]> {
     if (!panelClassesPromise) {
@@ -160,6 +165,10 @@ async function openSettingsReal(): Promise<void> {
 async function openSettingsModal(claim: object): Promise<void> {
     // Editor chunk loads in parallel with the option-list bridge calls.
     const editorChunk = import("./components/SettingsEditor.svelte");
+    // The bridge awaits / modal construction below can throw
+    // before editorChunk is awaited; keep its rejection handled
+    // meanwhile (awaiting the original still throws there).
+    editorChunk.catch(() => {});
     // Option lists exclude the current value; the component
     // renders it as first option.
     const keyboards = (await window.edex.assets.listKeyboards()).filter((kb) => kb !== window.settings.keyboard);

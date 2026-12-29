@@ -27,14 +27,14 @@ div#mod_netstat::after {
     height: 0.833vh;
 }
 
-div#mod_netstat_inner > h1:first-child {
+div#mod_netstat_inner > h2:first-child {
     font-size: max(1.48vh, 9px);
     margin: 0vh;
     width: 98%;
     padding-left: 2%;
 }
 
-div#mod_netstat_inner > h1:first-child > i {
+div#mod_netstat_inner > h2:first-child > i {
     font-style: normal;
     font-size: max(1.2vh, 9px);
     opacity: 0.5;
@@ -70,16 +70,21 @@ div#mod_netstat_innercontainer div:nth-child(2) {
     grid-column: 2 / 4;
 }
 
-div#mod_netstat_innercontainer h1 {
+div#mod_netstat_innercontainer h3 {
+    /* UA h1 size, kept after demotion to h3. */
+    font-size: 2em;
     margin: 0vh;
     opacity: 0.5;
 }
 
-div#mod_netstat_innercontainer h2 {
+div#mod_netstat_innercontainer p {
+    /* UA h2 size/weight, kept after demotion to p. */
+    font-size: 1.5em;
+    font-weight: bold;
     margin: 0vh;
 }
 
 /* Readout values (IPv4/ping/state) stay copyable. */
-div#mod_netstat_innercontainer h2 {
+div#mod_netstat_innercontainer p {
     user-select: text !important;
 }

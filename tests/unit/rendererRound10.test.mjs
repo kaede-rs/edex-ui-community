@@ -60,8 +60,8 @@ test("icons: built-in generic fallback behind every reference", () => {
         assert.doesNotMatch(src, /icons\['[a-z-]+'\]!/, `${file} must not dereference icons directly`);
         assert.match(src, /resolveIcon\(icons,/, file);
     }
-    const fsState = read("src/renderer/components/filesystemState.ts");
-    assert.match(fsState, /icon = iconOrFallback\(icon\);/);
+    const fsRows = read("src/renderer/components/filesystemRows.ts");
+    assert.match(fsRows, /icon = iconOrFallback\(icon\);/);
 });
 
 test("loading/failure states: empty width, media status, panel failures", () => {

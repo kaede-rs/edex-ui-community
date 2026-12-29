@@ -194,8 +194,8 @@ test("Toplist process modal does not reopen while open; sort refreshes at once",
 });
 
 test("disabled, sticky-header, overflow-wrap and aria-disabled styles exist", () => {
-    assert.match(readSource("src/assets/css/main.css"), /:disabled\s*\{[^}]*opacity/);
-    assert.match(readSource("src/assets/css/main.css"), /:disabled[^}]*cursor:\s*default/);
+    assert.match(readSource("src/assets/css/a11y.css"), /:disabled\s*\{[^}]*opacity/);
+    assert.match(readSource("src/assets/css/a11y.css"), /:disabled[^}]*cursor:\s*default/);
     assert.match(readSource("src/assets/css/modal.css"), /button:disabled:hover/);
     assert.match(readSource("src/assets/css/modal.css"), /overflow-wrap:\s*anywhere/);
     assert.match(readSource("src/assets/css/mod_processlist.css"), /position:\s*sticky/);

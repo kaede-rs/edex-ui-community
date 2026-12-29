@@ -722,10 +722,10 @@ test("long panel values ellipsize with titles; focus-visible and blink period st
         assert.match(css, /animation-duration:\s*0\.34s/, `${rel} blink period >= 0.34s`);
     }
     // Ellipsis rules for the long-value surfaces.
-    assert.match(readSource("src/assets/css/mod_cpuinfo.css"), /h1:first-child > i \{[^}]*text-overflow:\s*ellipsis/);
-    assert.match(readSource("src/assets/css/mod_hardwareInspector.css"), /h2 \{[^}]*text-overflow:\s*ellipsis/);
-    assert.match(readSource("src/assets/css/mod_netstat.css"), /h1:first-child > i \{[^}]*text-overflow:\s*ellipsis/);
-    assert.match(readSource("src/assets/css/mod_sysinfo.css"), /h2 \{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(readSource("src/assets/css/mod_cpuinfo.css"), /h2:first-child > i \{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(readSource("src/assets/css/mod_hardwareInspector.css"), /p \{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(readSource("src/assets/css/mod_netstat.css"), /h2:first-child > i \{[^}]*text-overflow:\s*ellipsis/);
+    assert.match(readSource("src/assets/css/mod_sysinfo.css"), /p \{[^}]*text-overflow:\s*ellipsis/);
     assert.match(
         readSource("src/assets/css/filesystem.css"),
         /list-view > div#fs_disp_container:not\(\.disks\) > div > h4 \{[^}]*white-space:\s*nowrap[^}]*text-overflow:\s*ellipsis/
@@ -748,7 +748,7 @@ test("long panel values ellipsize with titles; focus-visible and blink period st
     }
     const sys = mountInto(bundle.Sysinfo);
     try {
-        const values = [...sys.target.querySelectorAll("h2")];
+        const values = [...sys.target.querySelectorAll("p[title]")];
         assert.ok(
             values.every((el) => el.title.length > 0),
             "sysinfo values carry titles"
