@@ -155,6 +155,12 @@ test("sanitizeSvg strips active content however it is spelled", () => {
         '<path d="M0 0" style="fill:url&#40;https://example.invalid/x)"/>',
         '<path d="M0 0" fill="url&#40;https://example.invalid/paint)"/>',
         '<path d="M0 0" style="fill:&#117;rl(https://example.invalid/x)"/>',
+        // CodeQL js/bad-tag-filter + incomplete-multi-character
+        // shapes: whitespace inside the end tag, and removal
+        // that would re-form the dangerous token.
+        '<script>alert(1)</script\t\n bar><path d="M0 0"/>',
+        '<scr<script>ipt>alert(1)</scr</script>ipt><path d="M0 0"/>',
+        '<path d="M0 0" ononload="alert(1)"/>',
     ];
     for (const input of cases) {
         const out = sanitizeSvg(input);
