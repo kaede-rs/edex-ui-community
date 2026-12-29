@@ -434,3 +434,108 @@ test("PTY platform tests register a timeout covering their 30s waits", () => {
     const source = fs.readFileSync(path.join(root, "tests", "unit", "terminalPtyPlatform.test.mjs"), "utf8");
     assert.equal(source.match(/timeout: 120000/g)?.length, 2);
 });
+
+test("build-worker cache key: order-insensitive, any input/config change misses", async () => {
+    const { workerCacheKey } = await import("../../tools/build-worker.ts");
+    const inputs = { "src/main/siWorker.ts": "a".repeat(64), "src/lib/sysinfoViews.ts": "b".repeat(64) };
+    const reversed = Object.fromEntries(Object.entries(inputs).reverse());
+    assert.equal(workerCacheKey("f".repeat(64), inputs), workerCacheKey("f".repeat(64), reversed));
+    assert.notEqual(
+        workerCacheKey("f".repeat(64), inputs),
+        workerCacheKey("f".repeat(64), { ...inputs, "src/main/siWorker.ts": "c".repeat(64) })
+    );
+    assert.notEqual(workerCacheKey("f".repeat(64), inputs), workerCacheKey("e".repeat(64), inputs));
+    assert.notEqual(workerCacheKey("f".repeat(64), inputs), workerCacheKey("f".repeat(64), {}));
+});
+
+test("run-unit-tests.sh: coverage floor and skip budget gate, failures pass through", posixOnly, () => {
+    const dir = tmpDir("edex-run-unit-");
+    const bin = path.join(dir, "bin");
+    fs.mkdirSync(bin);
+    // Stub bun printing a fixture summary; env steers each case.
+    fs.writeFileSync(
+        path.join(bin, "bun"),
+        [
+            "#!/bin/sh",
+            'echo " 900 pass"',
+            'echo " ${STUB_SKIPS:-2} skip"',
+            'echo " 0 fail"',
+            'echo "All files | ${STUB_FUNCS:-80.99} | ${STUB_LINES:-82.61} |"',
+            'exit "${STUB_EXIT:-0}"',
+            "",
+        ].join("\n")
+    );
+    fs.chmodSync(path.join(bin, "bun"), 0o755);
+    const script = path.join(root, ".github", "scripts", "run-unit-tests.sh");
+    const run = (args, env) =>
+        spawnSync("/bin/bash", [script, ...args], {
+            cwd: root,
+            encoding: "utf8",
+            env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_STEP_SUMMARY: "", ...env },
+        });
+    const ok = run(["--coverage"], {});
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr);
+    assert.match(ok.stdout, /unit test skips: 2 \(budget 20/);
+    assert.match(ok.stdout, /coverage: funcs 80\.99% \(gate 78%\), lines 82\.61% \(gate 80%\)/);
+    const lowCoverage = run(["--coverage"], { STUB_FUNCS: "70" });
+    assert.equal(lowCoverage.status, 1);
+    assert.match(lowCoverage.stdout, /coverage below gate/);
+    const overSkip = run([], { STUB_SKIPS: "99" });
+    assert.equal(overSkip.status, 1);
+    assert.match(overSkip.stdout, /skips 99 exceed budget 20/);
+    // win32's POSIX-fixture skips fit its higher budget.
+    assert.equal(run([], { STUB_SKIPS: "60", RUNNER_OS: "Windows" }).status, 0);
+    // A failing suite keeps its own exit code, gates unjudged.
+    assert.equal(run(["--coverage"], { STUB_EXIT: "3", STUB_FUNCS: "1" }).status, 3);
+});
+
+test("verify-vendor-sha.sh: recorded hash passes, drift and missing record fail", posixOnly, () => {
+    const script = path.join(root, ".github", "scripts", "verify-vendor-sha.sh");
+    const real = spawnSync("/bin/bash", [script], { cwd: root, encoding: "utf8" });
+    assert.equal(real.status, 0, real.stdout + real.stderr);
+    assert.match(real.stdout, /vendor sha256 verified/);
+
+    const dir = tmpDir("edex-vendor-sha-");
+    const bundle = path.join(dir, "encom-globe.js");
+    fs.writeFileSync(bundle, "fake bundle\n");
+    const hash = createHash("sha256").update("fake bundle\n").digest("hex");
+    const readme = path.join(dir, "README.md");
+    const run = () => spawnSync("/bin/bash", [script, readme, bundle], { cwd: root, encoding: "utf8" });
+    fs.writeFileSync(readme, `## encom-globe.js\n\nCurrent copy sha256:\n\`${hash}\`\n`);
+    assert.equal(run().status, 0);
+    fs.writeFileSync(bundle, "tampered bundle\n");
+    const drift = run();
+    assert.equal(drift.status, 1);
+    assert.match(drift.stdout + drift.stderr, /does not match/);
+    fs.writeFileSync(readme, "## encom-globe.js\n\nno hash recorded\n");
+    assert.equal(run().status, 1);
+});
+
+test("CI: component cache, coverage gate, vendor sha and warned-green verdict are wired", () => {
+    // Source-string asserts kept on purpose: as above, ci.yml is
+    // declarative config with no local runtime; the scripts'
+    // behaviour is fixture-tested in the tests above.
+    const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
+    // Component cache in test-unit and the unit-test build legs,
+    // main-only save via the shared action, restore-keys a
+    // literal prefix of the key or the fallback never restores.
+    assert.equal(ci.match(/path: build\/component-test-cache/g)?.length, 2);
+    const componentKeys = [...ci.matchAll(/key: (.+-component-.+)/g)].map((match) => match[1]);
+    const componentRestores = [...ci.matchAll(/restore-keys: \|\n\s+(.+-component-)/g)].map((match) => match[1]);
+    assert.equal(componentKeys.length, 2);
+    assert.equal(componentRestores.length, 2);
+    for (const [index, key] of componentKeys.entries()) {
+        assert.ok(key.startsWith(componentRestores[index]), `restore-keys is not a prefix of ${key}`);
+    }
+    // Coverage gated once (linux-x64 test-unit); other legs run
+    // the same wrapper without --coverage (skip budget only).
+    assert.equal(ci.match(/run-unit-tests\.sh --coverage/g)?.length, 1);
+    assert.equal(ci.match(/run-unit-tests\.sh/g)?.length, 2);
+    assert.match(ci, /verify-vendor-sha\.sh/);
+    // A warned success is not a plain GREEN, and signing state
+    // is labelled observation-only where it is reported.
+    assert.match(ci, /GREEN WITH WARNINGS/);
+    assert.match(ci, /profile seed check: warn/);
+    assert.match(ci, /codesign_status=\$status is observation only \(unverified, not a gate\)/);
+    assert.match(ci, /authenticode_status=\$status is observation only \(unverified, not a gate\)/);
+});

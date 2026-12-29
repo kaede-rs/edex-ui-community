@@ -18,48 +18,28 @@ concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Stack notes:
-# - Bun (pinned in .bun-version, read by setup-project) is package
-#   manager / test runner; the app runs on Electrobun's bundled Bun.
-#   No Node setup: bun lint replaced ESLint, and the lint script
-#   runs svelte-check's bin on the Bun runtime explicitly (the
-#   bare bin would take its node shebang and silently depend on
-#   the runner's preinstalled Node).
-# - Hutch is installed per job via .github/actions/setup-hutch;
-#   hutch.config.ts pins the Electrobun version (single source)
-#   and `hutch electrobun sync` fetches the devkit into
-#   .hutch/devkit (tsconfig paths resolve 'electrobun/*' there;
-#   sync must follow bun install because it loads
-#   electrobun.config.ts). Hutch itself is pinned in
-#   setup-hutch's input defaults, installer sha256 verified
-#   before they run; bump version + both hashes together there.
-# - Electrobun builds only for the host OS, hence the matrix.
-#   Which legs are verified on real hardware is stated once, in
-#   README's Platform status; smoke gating/promotion/green is
-#   stated once, in CONTRIBUTING's Launch-smoke promotion
-#   section. Runner labels are pinned so a retired label fails
-#   loudly, not silently.
+# Stack constraints: Bun is pinned in .bun-version (setup-project
+# reads it); no Node setup (lint runs svelte-check's bin on Bun
+# explicitly, else its node shebang silently uses the runner's
+# Node). Hutch/Electrobun pins live in setup-hutch's defaults and
+# hutch.config.ts; sync must follow bun install (it loads
+# electrobun.config.ts). Electrobun builds only for the host OS,
+# hence the matrix; runner labels are pinned so a retired label
+# fails loudly. Real-hardware verification is stated in README's
+# Platform status; smoke gating/green in CONTRIBUTING's
+# Launch-smoke promotion section.
 jobs:
-    # Single source for the platform matrix (.github/ci-matrix.json),
-    # shared by build/attest/launch-smoke via fromJSON: GitHub
-    # Actions does not support YAML anchors, and three hand-copied
-    # include lists drift. Fields: os/label/slug name the leg
-    # (slug is the smoke-gating key; see CONTRIBUTING),
-    # unit-tests marks legs that run the suite themselves
-    # (linux-x64 already
-    # ran it in test-unit), artifact is the uploaded artifact name
-    # (Linux-installer is the existing name, kept for consumers),
-    # installer-glob/prefix/update are the exact names the verify
-    # step asserts (a misnamed/wrong-arch installer fails the leg
-    # instead of shipping), arch is the token `file`/`lipo -archs`
-    # must report.
+    # Single source for the platform matrix (ci-matrix.json),
+    # shared via fromJSON because Actions has no YAML anchors and
+    # hand-copied include lists drift. slug is the smoke-gating
+    # key; unit-tests marks legs running the suite themselves
+    # (linux-x64 ran it in test-unit); installer-glob/prefix/
+    # update/arch are the exact names/tokens the verify step
+    # asserts, so a misnamed or wrong-arch installer fails.
     matrix:
         name: CI matrix (single source)
-        # Bootstrap leg: this job produces the outputs the
-        # other jobs' runs-on read, so its own label cannot
-        # come from them. It only reads ci-matrix.json; every
-        # other ubuntu label below is host-os from that file
-        # (the linux-x64 leg), so bumping the leg bumps all.
+        # Bootstrap leg: its label cannot come from its own
+        # outputs; every other ubuntu label is host-os below.
         runs-on: ubuntu-24.04
         timeout-minutes: 5
         outputs:
@@ -84,21 +64,21 @@ jobs:
         steps:
             - uses: $/.github/actions/checkout
             - uses: ./.github/actions/setup-project
+            # The vendored globe bundle's only integrity record is
+            # the sha256 in its README; recompute it here so a
+            # bundle/README drift fails instead of shipping.
+            - name: Verify vendored encom-globe sha256 against its README
+              shell: bash
+              run: bash .github/scripts/verify-vendor-sha.sh
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
-            # lint = bun lint + bun check + svelte-check + fmt --check
-            # (package.json). TypeScript is pinned to ^6:
-            # svelte-check does not support TS 7 yet.
+            # TypeScript stays ^6: svelte-check rejects TS 7.
             - run: bun run lint
-            # ShellCheck over the CI shell scripts, pinned +
-            # hash-verified like Hutch (the runner image's
-            # preinstalled copy is Ubuntu's older package and
-            # moves with the image; diagnostics follow the
-            # version, so it is pinned here, bump version +
-            # sha256 together). This job is the linux-x64 leg,
-            # hence the linux.x86_64 asset. Upstream publishes
-            # no checksums file; the sha256 is the release
-            # asset digest, verified against a local download.
+            # ShellCheck pinned + hash-verified (the runner image's
+            # copy moves with the image and diagnostics follow the
+            # version; bump version + sha256 together). Upstream
+            # publishes no checksums file; the sha256 is the
+            # release asset digest, verified locally.
             - name: ShellCheck CI scripts (pinned, hash-verified)
               shell: bash
               env:
@@ -121,7 +101,25 @@ jobs:
         steps:
             - uses: $/.github/actions/checkout
             - uses: ./.github/actions/setup-project
-            - run: bun test tests/unit
+            # Component-test bundle cache: entries re-hash their
+            # recorded inputs before use, so a stale restore only
+            # costs a rebuild. Save is main-only inside
+            # cache-save-restore (the cached bundle is code the
+            # tests import, so PR code must not seed it).
+            - name: Component test cache
+              uses: ./.github/actions/cache-save-restore
+              with:
+                  path: build/component-test-cache
+                  key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-component-${{ hashFiles('src/renderer/**', 'src/lib/**', 'src/shared/**', 'tools/svelte-plugin.ts', 'tests/unit/componentMount.mjs', 'bun.lock', '.bun-version') }}
+                  restore-keys: |
+                      ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-component-
+                  cache-mode: save
+            # Coverage floor + skip budget live in the script;
+            # coverage is gated on this leg only (platform
+            # branches make other legs' percentages differ).
+            - name: Unit tests (coverage gate + skip budget)
+              shell: bash
+              run: bash .github/scripts/run-unit-tests.sh --coverage
 
     audit:
         name: Dependency audit (moderate+)
@@ -134,9 +132,8 @@ jobs:
               with:
                   cache-mode: none
                   install: "false"
-            # Gate on moderate+ advisories. bun audit reads bun.lock
-            # directly; no install step needed, but it errors
-            # out if bun.lock is missing (fail-closed).
+            # bun audit reads bun.lock directly and errors if it
+            # is missing (fail-closed); no install needed.
             - run: bun audit --audit-level=moderate
 
     build:
@@ -144,13 +141,10 @@ jobs:
         runs-on: ${{ matrix.os }}
         timeout-minutes: 45
         needs: [lint, test-unit, audit, matrix]
-        # No id-token here: this job runs PR code, so provenance
-        # attestation lives in the separate attest job below,
-        # which runs no repo code. Workflow-level contents: read
-        # is all this job gets.
+        # No id-token here: this job runs PR code, so attestation
+        # lives in the attest job, which runs no repo code.
         strategy:
-            # One platform failing must not cancel the others:
-            # each leg is diagnosed independently.
+            # Legs are diagnosed independently.
             fail-fast: false
             matrix:
                 include: ${{ fromJSON(needs.matrix.outputs.include) }}
@@ -162,28 +156,34 @@ jobs:
             - name: Install Linux build dependencies
               if: runner.os == 'Linux'
               run: . .github/scripts/ci-helpers.sh && install_linux_deps
-            - if: matrix.unit-tests
-              run: bun test tests/unit
+            # Same component cache as test-unit (main-only save;
+            # one saver per OS/arch, so saves never race).
+            - name: Component test cache
+              if: matrix.unit-tests
+              uses: ./.github/actions/cache-save-restore
+              with:
+                  path: build/component-test-cache
+                  key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-component-${{ hashFiles('src/renderer/**', 'src/lib/**', 'src/shared/**', 'tools/svelte-plugin.ts', 'tests/unit/componentMount.mjs', 'bun.lock', '.bun-version') }}
+                  restore-keys: |
+                      ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-component-
+                  cache-mode: save
+            - name: Unit tests (skip budget)
+              if: matrix.unit-tests
+              shell: bash
+              run: bash .github/scripts/run-unit-tests.sh
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
               with:
                   cache-mode: save
-            # View (Svelte via Bun.build) + sysinfo worker bundles,
-            # then `hutch electrobun build --env=stable` for the
-            # host OS/arch. Unsigned fork build; output is an
-            # installer in artifacts/ (tar.gz on Linux, zip on
-            # Windows, dmg on macOS; no AppImage anymore).
             - run: bun run build:stable
-            # Record signing state instead of assuming it (no
-            # certificate configured; ad-hoc signing unknown).
-            # Non-gating; the log ships in the artifact. The
-            # first line is a structured codesign_status= /
-            # authenticode_status= token so the observed value
-            # can be pinned as an expected-value assertion in
-            # one line once a CI run has shown the actual
-            # state (pending that run; not asserted yet, and
-            # the raw tool output follows for diagnosis).
-            - name: Report macOS code signature (non-gating)
+            # Signing state is OBSERVED ONLY below (unverified,
+            # non-gating): no certificate is configured and the
+            # actual adhoc/unsigned state is unknown until a CI
+            # run shows it, so no expected value is pinned yet.
+            # The structured *_status= token is what a future
+            # assertion will pin; until then a green leg proves
+            # nothing about signing.
+            - name: Report macOS code signature (observation only, unverified)
               if: runner.os == 'macOS'
               shell: bash
               run: |
@@ -204,8 +204,9 @@ jobs:
                       echo "app bundle: ${app:-<none found under build-output/>}"
                       printf '%s\n' "$report"
                   } | tee codesign.log
-                  echo "codesign_status=$status (observation only; expected-value assertion pending a CI run)" >> "$GITHUB_STEP_SUMMARY"
-            - name: Report Windows Authenticode signature (non-gating)
+                  echo "::warning::codesign_status=$status is observation only (unverified, not a gate); no expected value is pinned yet"
+                  echo "codesign_status=$status (OBSERVATION ONLY — unverified, non-gating; expected value unpinned pending a CI run)" >> "$GITHUB_STEP_SUMMARY"
+            - name: Report Windows Authenticode signature (observation only, unverified)
               if: runner.os == 'Windows'
               shell: bash
               run: |
@@ -237,18 +238,11 @@ jobs:
                       echo "installer zip: ${zip:-<none found under artifacts/>}"
                       printf '%s\n' "$detail"
                   } | tee authenticode.log
-                  echo "authenticode_status=$status (observation only; expected-value assertion pending a CI run)" >> "$GITHUB_STEP_SUMMARY"
-            # Exactly one installer + the exact stable-* set
-            # (this leg's update.json, tar.zst payload and
-            # checksum.json, nothing else), and the installer
-            # binary's arch must match the leg (`file`, or
-            # `lipo -archs` in the mounted dmg), as must the
-            # bundled bun/CEF/launcher inside the payload.
-            # SHA256SUMS must then cover exactly the uploaded
-            # installer + stable-* files. Fail-closed throughout: a
-            # missing arch tool or unexpected layout is a red,
-            # diagnosable leg, never a silently unverified
-            # artifact. Arrays + nullglob keep spaced names whole.
+                  echo "::warning::authenticode_status=$status is observation only (unverified, not a gate); no expected value is pinned yet"
+                  echo "authenticode_status=$status (OBSERVATION ONLY — unverified, non-gating; expected value unpinned pending a CI run)" >> "$GITHUB_STEP_SUMMARY"
+            # Exact installer/stable-* set, arch of installer and
+            # bundled bun/CEF/launcher, SHA256SUMS covering exactly
+            # the upload — fail-closed throughout (verify-artifacts.sh).
             - name: Verify installer artifact and write SHA256SUMS
               shell: bash
               run: >-
@@ -258,9 +252,7 @@ jobs:
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: ${{ matrix.artifact }}
-                  # stable-* = update.json + tar.zst payload +
-                  # checksum.json. compression-level 0: installer
-                  # and payload are already compressed.
+                  # compression-level 0: already compressed.
                   path: |
                       artifacts/${{ matrix.installer-glob }}
                       artifacts/stable-*
@@ -271,15 +263,11 @@ jobs:
                   compression-level: 0
                   retention-days: 7
 
-    # SLSA build provenance for the exact files the build job
-    # uploaded (installer + stable-*), so a downloader can
-    # `gh attestation verify` them against this workflow run;
-    # SHA256SUMS alone only detects corruption. Split from build
-    # so the OIDC token permission never coexists with PR code:
-    # this job checks out nothing and executes no repo code, it
-    # only downloads the build artifact and attests it. Fork PRs
-    # get reduced permissions and cannot attest, so they skip
-    # instead of reddening the run.
+    # SLSA provenance for the uploaded files (SHA256SUMS alone
+    # only detects corruption). Split from build so the OIDC
+    # token never coexists with PR code: this job checks out
+    # nothing and runs no repo code. Fork PRs cannot attest, so
+    # they skip instead of reddening the run.
     attest:
         name: Attest ${{ matrix.label }} provenance
         runs-on: ${{ needs.matrix.outputs.host-os }}
@@ -296,11 +284,8 @@ jobs:
             matrix:
                 include: ${{ fromJSON(needs.matrix.outputs.include) }}
         steps:
-            # Retry stays inline, deliberately not ci-helpers.sh
-            # retry3: sourcing it would execute repo code in this
-            # id-token job (see job comment). Same shape as
-            # retry3 (3 attempts, growing sleeps), minus the
-            # trailing sleep after the last failure.
+            # Retry stays inline: sourcing ci-helpers.sh would run
+            # repo code in this id-token job.
             - name: Download build artifact
               shell: bash
               env:
@@ -318,40 +303,30 @@ jobs:
                       shipped-artifact/${{ matrix.installer-glob }}
                       shipped-artifact/stable-*
 
-    # Launch smoke: boots the dev build and the stable installer
-    # on every leg (frontend connect + launcher alive + no
-    # renderer errors; .github/scripts/launch-smoke.sh). The
-    # stable installer smoked is the build job's uploaded
-    # artifact for this leg, downloaded below — never a rebuild,
-    # so what passes is what ships. Linux under Xvfb;
-    # Windows/macOS runners have a desktop session. Gating,
-    # green and promotion criteria are canonical in
-    # CONTRIBUTING's Launch-smoke promotion section; the
-    # continue-on-error line below is their only encoding here.
+    # Launch smoke: boots the dev build and the build job's
+    # uploaded stable installer (never a rebuild, so what passes
+    # is what ships). Gating/green/promotion are canonical in
+    # CONTRIBUTING's Launch-smoke promotion section.
     launch-smoke:
         name: Launch smoke ${{ matrix.label }}
         runs-on: ${{ matrix.os }}
         timeout-minutes: 45
-        # Needs the build job: the stable smoke runs its
-        # uploaded artifact. Matrix needs are whole-job, so
-        # without the if below one leg's build failure would
-        # skip every leg's smoke — including the Linux x64
-        # gate, silently. Running despite a build failure
-        # separates the legs in effect: a leg whose own build
-        # succeeded still smokes, and a leg whose build failed
-        # fails its artifact download (red on the gate leg,
-        # NOT GREEN in the summary on the others) instead of
-        # vanishing as skipped. A skipped build (lint/test/
-        # audit red) still skips the smoke: there is no
-        # artifact and the upstream red is the diagnosis.
+        # Matrix needs are whole-job: without the if, one leg's
+        # build failure would skip every leg's smoke (the Linux
+        # gate included). A leg whose build failed fails its
+        # artifact download instead of vanishing as skipped; a
+        # skipped build still skips (no artifact exists).
         needs: [build, matrix]
         if: ${{ !cancelled() && needs.build.result != 'skipped' }}
-        # actions: read is for `gh run download` of the build
-        # artifact; nothing here writes.
         permissions:
             contents: read
             actions: read
-        # Gating/promotion: CONTRIBUTING, Launch-smoke promotion.
+        # Only linux-x64 gates: it is the leg verified on real
+        # hardware. The other legs' layouts are inferred, so
+        # they stay continue-on-error until promoted per
+        # CONTRIBUTING's Launch-smoke promotion section — their
+        # job conclusion always reads success, so judge them by
+        # the summary verdict below, never the conclusion.
         continue-on-error: ${{ matrix.slug != 'linux-x64' }}
         strategy:
             fail-fast: false
@@ -366,17 +341,11 @@ jobs:
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
             - run: bun run build:dev
-            # Launcher discovery is find-based (only the Linux
-            # x64 layout is verified): prefer launcher/app-named
-            # binaries, never the bundled bun or a helper, log
-            # every fallback pick by its real name, and dump the
-            # build-output tree so a wrong guess is diagnosable.
+            # Launcher discovery is find-based (only the Linux x64
+            # layout is verified); fallback picks warn by real
+            # name and count against a clean verdict below.
             - name: Launch dev build, wait for frontend connection
               id: dev-smoke
-              # Explicit cap (script waits are bounded at ~95s;
-              # this only fires on a hang outside them). A
-              # cancel far below this cap is external, and the
-              # script's timestamped phase lines show where.
               timeout-minutes: 10
               shell: bash
               run: |
@@ -393,13 +362,8 @@ jobs:
                       exit 1
                   fi
                   bash .github/scripts/launch-smoke.sh launch.log "$LAUNCHER" launch-smoke.png
-            # The shipped stable artifact from the build job
-            # (this leg's installer + stable-* + SHA256SUMS),
-            # downloaded instead of rebuilt. !cancelled() so a
-            # failed dev smoke does not mask the stable result
-            # (both outcomes count toward green, see
-            # CONTRIBUTING). gh is preinstalled on every runner image
-            # here; retry transient network failures.
+            # !cancelled(): a failed dev smoke must not mask the
+            # stable result; both outcomes count toward green.
             - name: Download shipped stable artifact from build job
               if: ${{ !cancelled() }}
               shell: bash
@@ -408,39 +372,40 @@ jobs:
               run: |
                   . .github/scripts/ci-helpers.sh
                   retry3 "gh run download" gh run download "${{ github.run_id }}" --name "${{ matrix.artifact }}" --dir shipped-artifact
-            # Stable installer smoke via the script's installer
-            # mode: the self-extractor installs and auto-launches,
-            # so the script stops that instance and judges a fresh
-            # launch of the installed launcher. Discovery is
-            # glob/find-based with tree dumps; fallbacks never pick
-            # bun.exe/a helper and are logged by real name.
             - name: Launch stable installer, wait for frontend connection
               id: stable-smoke
               if: ${{ !cancelled() }}
-              # Explicit cap: extraction + installer wait +
-              # relaunch verdict fit well inside it; a cancel
-              # far below the cap is external, and the script's
-              # phase lines show where it died.
               timeout-minutes: 15
               shell: bash
               run: >-
                   bash .github/scripts/stable-smoke.sh
                   launch-stable.log shipped-artifact
                   launch-smoke-stable.png
-            # Print the verdict in CONTRIBUTING's terms, to the
-            # step summary as well as the log: a skipped smoke
-            # step must read NOT RUN there, never pass as an
-            # unremarked green job conclusion.
+            # Verdict in CONTRIBUTING's terms, in the summary as
+            # well as the log: a skipped step reads NOT RUN, and a
+            # success carrying a fallback-launcher or macOS seed
+            # warning reads GREEN WITH WARNINGS — never a plain
+            # GREEN a promotion count could mistake for clean.
             - name: Report smoke outcomes (green definition)
               if: always()
               shell: bash
               run: |
                   dev="${{ steps.dev-smoke.outcome }}"
                   stable="${{ steps.stable-smoke.outcome }}"
+                  warnings=0
+                  for log in launch.log launch-stable.log; do
+                      if [ -f "$log" ]; then
+                          count="$(grep -cE '::warning::|profile seed check: warn' "$log" || true)"
+                          warnings=$((warnings + count))
+                      fi
+                  done
                   echo "dev smoke outcome: $dev"
                   echo "stable smoke outcome: $stable"
-                  if [ "$dev" = "success" ] && [ "$stable" = "success" ]; then
-                      verdict="GREEN (both smoke steps succeeded)"
+                  echo "smoke warnings in logs: $warnings"
+                  if [ "$dev" = "success" ] && [ "$stable" = "success" ] && [ "$warnings" -eq 0 ]; then
+                      verdict="GREEN (both smoke steps succeeded, no fallback/seed warnings)"
+                  elif [ "$dev" = "success" ] && [ "$stable" = "success" ]; then
+                      verdict="GREEN WITH WARNINGS ($warnings fallback-launcher/seed warning(s) in the smoke logs; not a clean green, does not count toward promotion — see CONTRIBUTING)"
                   elif [ "$dev" = "skipped" ] || [ "$stable" = "skipped" ]; then
                       verdict="NOT RUN (a smoke step was skipped; this leg has no smoke result in this run)"
                   else
@@ -452,7 +417,9 @@ jobs:
                       echo ""
                       echo "- dev smoke outcome: $dev"
                       echo "- stable smoke outcome: $stable"
+                      echo "- smoke warnings in logs: $warnings"
                       echo "- smoke verdict: $verdict"
+                      grep -hE '::warning::|profile seed check: warn' launch.log launch-stable.log 2>/dev/null | head -n 20 | sed 's/^/- warning: /' || true
                   } >> "$GITHUB_STEP_SUMMARY"
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               if: always()

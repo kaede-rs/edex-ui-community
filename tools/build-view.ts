@@ -300,13 +300,21 @@ function cacheKey(kind: string, input: string, extra: string): string {
 // plain copy when reflinks are unsupported; the catch covers
 // runtimes that surface the error instead.
 export function copyTree(from: string, to: string): void {
+    copyTreeInto(from, to, true);
+}
+
+// Only the top-level file needs its parent created: a nested
+// file's parent is the directory branch above it, already made.
+// Re-running recursive mkdir per file was pure syscall overhead
+// on every warm staging (pdfjs cmaps/fonts, worst on win32).
+function copyTreeInto(from: string, to: string, topLevel: boolean): void {
     const stat = fs.statSync(from);
     if (stat.isDirectory()) {
         fs.mkdirSync(to, { recursive: true });
-        for (const name of fs.readdirSync(from)) copyTree(path.join(from, name), path.join(to, name));
+        for (const name of fs.readdirSync(from)) copyTreeInto(path.join(from, name), path.join(to, name), false);
         return;
     }
-    fs.mkdirSync(path.dirname(to), { recursive: true });
+    if (topLevel) fs.mkdirSync(path.dirname(to), { recursive: true });
     try {
         fs.copyFileSync(from, to, fs.constants.COPYFILE_FICLONE);
     } catch {
@@ -377,23 +385,33 @@ export function pruneViewCache(
         .filter((entry) => /^[0-9a-f]{64}$/.test(entry.name))
         .map((entry) => {
             const target = path.join(dir, entry.name);
-            return { name: entry.name, target, mtimeMs: fs.statSync(target).mtimeMs, bytes: sizeOf(target) };
+            return { name: entry.name, target, mtimeMs: fs.statSync(target).mtimeMs };
         });
-    let totalBytes = entries.reduce((sum, entry) => sum + entry.bytes, 0);
     const evicted: string[] = [];
     const evict = (entry: (typeof entries)[number]): void => {
         fs.rmSync(entry.target, { recursive: true, force: true });
-        totalBytes -= entry.bytes;
         evicted.push(entry.name);
     };
     const unreferenced = entries.filter((entry) => !referenced.has(entry.name)).sort((a, b) => a.mtimeMs - b.mtimeMs);
     for (const entry of unreferenced) {
         if (now - entry.mtimeMs > maxAgeMs) evict(entry);
     }
+    // Entry sizes are walked only when the byte cap can still
+    // evict something: the common warm build (nothing
+    // unreferenced left) skips stat-ing every cached file.
+    const remaining = unreferenced.filter(
+        (entry) => !evicted.includes(entry.name) && now - entry.mtimeMs > 60 * 60 * 1000
+    );
+    if (remaining.length === 0) return evicted;
+    const bytesOf = new Map(
+        entries.map((entry) => [entry.name, evicted.includes(entry.name) ? 0 : sizeOf(entry.target)])
+    );
+    let totalBytes = [...bytesOf.values()].reduce((sum, bytes) => sum + bytes, 0);
     for (const entry of unreferenced) {
         if (totalBytes <= maxBytes) break;
         if (evicted.includes(entry.name)) continue;
         if (now - entry.mtimeMs <= 60 * 60 * 1000) continue;
+        totalBytes -= bytesOf.get(entry.name) ?? 0;
         evict(entry);
     }
     return evicted;
