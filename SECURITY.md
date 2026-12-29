@@ -218,7 +218,13 @@ Within that model, these behaviours are deliberate and unconfirmed:
   GPU/driver and helper-process attack surface relative to a
   default Chromium. They are accepted for the globe/WebGL
   rendering the UI is built around; removing any of them is a
-  rendering-behaviour change, not a free hardening win.
+  rendering-behaviour change, not a free hardening win. Which
+  machines actually need the two GPU switches (versus rendering
+  identically without them) has not been re-verified on real
+  hardware per platform, and the stack-guard disable rests on
+  the original helper-abort observation against an earlier
+  devkit host; both stay until a real-machine check shows the
+  rendering/helpers survive without them.
 - **Connectivity ping**: the network panel measures latency
   with a TCP connect to `pingAddr` port 80 (default
   `1.1.1.1:80`), roughly every 4 seconds while the panel is
@@ -229,3 +235,50 @@ Within that model, these behaviours are deliberate and unconfirmed:
   separate off switch; `pingAddr` can be pointed at another
   host in `settings.json` (changing it from settings asks for
   confirmation).
+
+## Residual build-toolchain trust (accepted, not verified here)
+
+CI installs Hutch through `.github/actions/setup-hutch`: the
+installer script itself is pinned by SHA-256 in that action and
+verified before it runs, and the Electrobun version is pinned in
+`hutch.config.ts`. What this repository does **not** verify is
+the authenticity of what the installer and `hutch electrobun
+sync` then fetch — the Hutch binary and the Electrobun devkit
+artifacts (launcher, Bun runtime, CEF) are trusted as delivered
+by Hutch's distribution endpoint over HTTPS, with no
+repository-side hash or signature check of those artifacts. The
+CI cache of `~/.hutch` / `.hutch` inherits that trust (saving is
+restricted to `main`, but a cache hit skips the installer
+download entirely). The build-provenance attestation above
+therefore binds a release file to this repository's workflow
+run; it does not independently vouch for the toolchain that
+workflow ran. A compromised Hutch/devkit distribution would
+produce attested, checksummed builds containing whatever it
+shipped. This is recorded as residual trust in the upstream
+toolchain, the same position as trusting the Bun/CEF binaries
+themselves; closing it needs upstream-published artifact hashes
+or signatures to pin against, which are not currently consumed
+here.
+
+## Residual renderer risks, continued
+
+- **Loopback CSP is port-wildcarded**: the page CSP allows
+  `ws://127.0.0.1:*` (the terminal WebSocket, whose port is
+  chosen per launch) and `http://127.0.0.1:*` for the
+  media/font/byte ranges the main process serves. Renderer code
+  can therefore also open WebSocket/HTTP connections to _other_
+  loopback services on the machine, not only this app's — the
+  terminal socket itself still requires its per-launch token,
+  but a local service that trusts loopback origin alone is
+  reachable from renderer code. This follows from the renderer
+  being shell-equivalent (above); it is not a sandbox escape
+  beyond that model, and narrowing it needs a fixed port or a
+  per-launch CSP, neither currently implemented.
+- **Confirmation detail cap**: assembled confirm-dialog detail
+  is capped at 16,896 characters (16,384 + 512 framing) in the
+  confirm queue; a request past the cap is refused outright
+  rather than shown truncated, so Allow never approves text the
+  user could not see in full. The cap is unit-tested at the
+  queue layer; how each platform's native dialog renders a
+  near-cap detail (scrolling, truncation by the OS) has not
+  been verified on real Windows/macOS/Linux desktops.

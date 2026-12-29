@@ -6,13 +6,8 @@ import * as crypto from "node:crypto";
 import { confirmRefusalMessage } from "../lib/confirmQueue.js";
 import { sanitizeConfirmText } from "../lib/confirmText.js";
 import { mimeLookup, mimeCharset } from "../lib/mimeLookup.js";
-import {
-    canonicalRealpathSync,
-    canonicalUncPath,
-    darwinMountRoots,
-    displayOnlyEntries,
-    isUncShareRoot,
-} from "../lib/fsCapabilities.js";
+import { canonicalRealpathSync } from "../lib/fsCapabilities.js";
+import { canonicalUncPath, darwinMountRoots, displayOnlyEntries, isUncShareRoot } from "../lib/fsPathForms.js";
 import { registerInvoke } from "../main/rpcRegistry.js";
 import type { BootContext } from "../main/bootContext.js";
 import { registerFileBytes, registerMediaFile } from "../main/fileBytesServer.js";
@@ -285,7 +280,7 @@ function writeContentPreview(content: string): string {
     ].join("\n");
 }
 
-type FsWriteDeps = Pick<BootContext, "fsCaps" | "requireAbsolutePath" | "reject" | "confirmInMain">;
+type FsWriteDeps = Pick<BootContext, "fsCaps" | "requireAbsolutePath" | "reject" | "confirmInMain" | "log">;
 
 // Per-file save mutex: concurrent saves to one file serialize
 // their write phase (writeEditorFileLocked), so neither sees
@@ -446,7 +441,15 @@ async function writeEditorFileLocked(
                 await writeThroughHandle(handle, content);
                 await handle.chmod(recreateMode);
             } finally {
-                await handle.close();
+                // Close failure after the content landed must not
+                // report the save as failed (see closeHandle below).
+                await handle
+                    .close()
+                    .catch((err) =>
+                        deps.log.warn(
+                            `Editor save: closing recreated file failed: ${err instanceof Error ? err.message : String(err)}`
+                        )
+                    );
             }
         } finally {
             if (tmp) await fs.promises.unlink(tmp).catch(() => {});
@@ -459,10 +462,22 @@ async function writeEditorFileLocked(
         // Close the handle before renaming over the target: on Windows an open handle without
         // FILE_SHARE_DELETE makes rename-over fail with a sharing violation. Close exactly once.
         let handleClosed = false;
+        // Log-only: once the write/rename has landed, a close
+        // failure (NFS flush, dying fd) must not turn the save
+        // into a reported failure or skip the identity record
+        // below — the next save would then refuse the file this
+        // save just wrote. Before the rename, a still-open handle
+        // surfaces as the rename's own sharing error instead.
         const closeHandle = async (): Promise<void> => {
             if (handleClosed) return;
             handleClosed = true;
-            await handle.close();
+            await handle
+                .close()
+                .catch((err) =>
+                    deps.log.warn(
+                        `Editor save: closing file failed: ${err instanceof Error ? err.message : String(err)}`
+                    )
+                );
         };
         try {
             const stat = await handle.stat();

@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { ConfirmQueue } from "../../src/lib/confirmQueue.ts";
-import { FsCapabilities, isUncShareRoot } from "../../src/lib/fsCapabilities.ts";
+import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
+import { isUncShareRoot } from "../../src/lib/fsPathForms.ts";
 import { loadScriptOnce, loadCssOnce } from "../../src/lib/lazyAssetLoader.ts";
 import { registerFsBridge } from "../../src/bridge/fs.ts";
 import { registerAssetsBridge } from "../../src/bridge/assets.ts";
@@ -262,12 +263,13 @@ test("lazy loaders: hung script/CSS time out, evict, and retry on next call", as
         appended[1].onload(new Event("load"));
         await retried;
 
-        // CSS timeout resolves false (boot not gated), keeps the
-        // link (it may still apply) but evicts the cache entry.
+        // CSS timeout resolves false (boot not gated). Sheetless
+        // means it never applied, so the link is removed (retry
+        // must not stack duplicates) and the cache entry evicted.
         const cssHung = loadCssOnce("hang-test.css", 20);
         assert.equal(appended.length, 3);
         assert.equal(await cssHung, false);
-        assert.equal(appended[2].removed, false, "timed-out link stays, may still apply");
+        assert.equal(appended[2].removed, true, "sheetless timed-out link removed");
         const cssRetried = loadCssOnce("hang-test.css", 20);
         assert.equal(appended.length, 4, "timed-out CSS retries on next call");
         appended[3].onload();

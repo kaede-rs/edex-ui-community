@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { invoke } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
-import { canonicalUncPath, FsCapabilities, isUncShareRoot } from "../../src/lib/fsCapabilities.ts";
+import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
+import { canonicalUncPath, isUncShareRoot } from "../../src/lib/fsPathForms.ts";
 import { ConfirmQueue, MAX_CONFIRM_DETAIL_CHARS, confirmRefusalMessage } from "../../src/lib/confirmQueue.ts";
 import {
     appShortcutsConfirmationDetail,

@@ -18,7 +18,7 @@ interface ProcessRow {
     started?: string;
 }
 
-export const PROCESS_VIEW_TYPES = ["processesTop", "processesAggTop", "processesCount"] as const;
+const PROCESS_VIEW_TYPES = ["processesTop", "processesAggTop", "processesCount"] as const;
 
 export function isProcessViewType(type: string): boolean {
     return (PROCESS_VIEW_TYPES as readonly string[]).includes(type);
@@ -32,6 +32,13 @@ export function processViewsBundle(value: unknown): Record<string, unknown> {
         processesAggTop: transformSysinfoResult("processesAggTop", value),
         processesCount: transformSysinfoResult("processesCount", value),
     };
+}
+
+// Modal (full trimmed list) + poll views from one processes()
+// execution: the modal's enumeration seeds the views cache in
+// main, so opening the modal does not double the 2s enumeration.
+export function processFullBundle(value: unknown): Record<string, unknown> {
+    return { processes: transformSysinfoResult("processes", value), ...processViewsBundle(value) };
 }
 
 export function transformSysinfoResult(type: string, value: unknown): unknown {

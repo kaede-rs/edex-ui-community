@@ -285,7 +285,7 @@ test("invoke rate limit: normal burst passes, per-method flood is rejected", asy
 test("processes: argv-bearing fields dropped, display fields and counts kept", async () => {
     const svc = new SysinfoService(() => {}, {
         execute: async (type) => {
-            assert.equal(type, "processes");
+            assert.equal(type, "processesFull", "modal dispatch carries the poll views too");
             return {
                 all: 1,
                 running: 1,

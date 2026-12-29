@@ -7,6 +7,7 @@
 // confirmDetailed distinguishing a user Cancel from a queue refusal. No approval cache (the
 // detail is not the approved content) and no dialog timeout (the native dialog cannot be
 // withdrawn, so a late Allow could land on a stale request).
+import { createHash } from "node:crypto";
 
 interface ConfirmQueueOptions {
     now?: () => number;
@@ -134,8 +135,17 @@ export class ConfirmQueue {
         if (detail.length > MAX_CONFIRM_DETAIL_CHARS) {
             return Promise.resolve({ allowed: false, reason: "detail-too-large" });
         }
-        const detailKey = `${title}\0${detail}`;
-        const key = contentKey === undefined ? `\0unique\0${++this.pendingSeq}` : `${detailKey}\0${contentKey}`;
+        this.pruneRecentCancels();
+        // Hash, never the detail itself: pending/cooldown maps
+        // outlive the dialog, and a detail can carry secrets the
+        // queue has no reason to retain (length-prefixed parts so
+        // field boundaries cannot collide).
+        const hash = createHash("sha256");
+        for (const part of contentKey === undefined ? [title, detail] : [title, detail, contentKey]) {
+            hash.update(`${part.length}\0`).update(part);
+        }
+        const detailKey = hash.digest("hex");
+        const key = contentKey === undefined ? `\0unique\0${++this.pendingSeq}` : detailKey;
         if (contentKey !== undefined) {
             const existing = this.pending.get(key);
             if (existing) return existing;
@@ -183,13 +193,19 @@ export class ConfirmQueue {
             if (this.pending.get(key) === result) this.pending.delete(key);
             if (!outcome.allowed && outcome.reason === "cancelled") {
                 this.recentCancels.set(cooldownKey, this.now());
-                // Prune expired entries so the map stays bounded
-                // by distinct prompts inside one cooldown window.
-                for (const [otherKey, at] of this.recentCancels) {
-                    if (this.now() - at >= this.cancelCooldownMs) this.recentCancels.delete(otherKey);
-                }
+                this.pruneRecentCancels();
             }
         });
         return result;
+    }
+
+    // Expired cooldown entries are dropped on every enqueue and
+    // cancel, not only the next cancel: a queue that goes quiet
+    // after one Cancel must not retain its entry indefinitely.
+    private pruneRecentCancels(): void {
+        const now = this.now();
+        for (const [key, at] of this.recentCancels) {
+            if (now - at >= this.cancelCooldownMs) this.recentCancels.delete(key);
+        }
     }
 }

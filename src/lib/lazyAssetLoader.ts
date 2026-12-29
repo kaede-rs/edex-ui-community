@@ -60,11 +60,16 @@ export function loadCssOnce(href: string, timeoutMs: number = 1500): Promise<boo
                 resolve(ok);
             };
             // Stylesheet load events are unreliable for file:// in some Chromium builds (observed: never
-            // fired, initUI hung). CSS applies when it arrives; never gate boot on it. On timeout the
-            // link stays (it may still apply) but the cache entry goes, so a later call retries.
-            // A parsed sheet means it applied even if onload never
-            // fired; only a sheetless timeout counts as failure.
-            const timer = setTimeout(() => done(link.sheet !== null && link.sheet !== undefined), timeoutMs);
+            // fired, initUI hung). CSS applies when it arrives; never gate boot on it. A parsed sheet
+            // means it applied even if onload never fired. A sheetless timeout counts as failure:
+            // remove the link so the retry does not stack duplicate elements.
+            const timer = setTimeout(() => {
+                if (link.sheet !== null && link.sheet !== undefined) done(true);
+                else {
+                    link.remove();
+                    done(false);
+                }
+            }, timeoutMs);
             link.onload = () => done(true);
             link.onerror = () => {
                 link.remove();

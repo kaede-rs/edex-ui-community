@@ -5,6 +5,7 @@
 // result with status "failed") cools down for
 // failureCooldownMs before retrying, so a renderer loop cannot
 // burn a third-party rate limit.
+import { safeLog } from "./safeLog.js";
 
 interface CachedCallOptions<T> {
     successTtlMs: number;
@@ -31,7 +32,18 @@ export function createCachedCall<T>(fetchValue: () => Promise<T>, options: Cache
         inFlight = Promise.resolve()
             .then(fetchValue)
             .then((value) => {
-                const failed = options.isFailure?.(value) ?? false;
+                let failed: boolean;
+                try {
+                    failed = options.isFailure?.(value) ?? false;
+                } catch (err) {
+                    // A throwing classifier must not lose the
+                    // fetched value or cache it under either TTL:
+                    // return it uncached and let the next call retry.
+                    safeLog.warn(
+                        `cachedCall isFailure threw, returning value uncached: ${err instanceof Error ? err.message : String(err)}`
+                    );
+                    return value;
+                }
                 cached = {
                     at: now(),
                     ttlMs: failed ? options.failureCooldownMs : options.successTtlMs,

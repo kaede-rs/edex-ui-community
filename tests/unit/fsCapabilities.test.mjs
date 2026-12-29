@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { settingsError } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
-import { FsCapabilities, displayOnlyEntries } from "../../src/lib/fsCapabilities.ts";
+import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
+import { displayOnlyEntries } from "../../src/lib/fsPathForms.ts";
 
 import { settingsChangeConfirmation, shellShortcutsConfirmationDetail } from "../../src/lib/confirmPolicy.ts";
 import { quoteShellArg } from "../../src/lib/shellQuote.ts";

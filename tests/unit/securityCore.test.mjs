@@ -386,7 +386,7 @@ test("confirmQueue: global pending cap and rate limit auto-cancel excess", async
     assert.equal(calls, 4);
 });
 
-const { displayOnlyEntries } = require("../../src/lib/fsCapabilities.ts");
+const { displayOnlyEntries } = require("../../src/lib/fsPathForms.ts");
 const { registerAssetsBridge } = require("../../src/bridge/assets.ts");
 const { dispatchInvoke, resetRPCRegistry } = require("../../src/main/rpcRegistry.ts");
 

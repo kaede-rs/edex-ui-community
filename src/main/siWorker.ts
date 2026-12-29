@@ -3,7 +3,12 @@
 // {id,ok,result|error} out.
 import * as si from "systeminformation";
 import { safeParseSysinfoCall } from "../lib/sysinfoSchema.js";
-import { isProcessViewType, processViewsBundle, transformSysinfoResult } from "../lib/sysinfoViews.js";
+import {
+    isProcessViewType,
+    processFullBundle,
+    processViewsBundle,
+    transformSysinfoResult,
+} from "../lib/sysinfoViews.js";
 
 interface SiRequest {
     id?: unknown;
@@ -36,8 +41,9 @@ self.onmessage = async (event: MessageEvent<SiRequest>) => {
         // allowlist this name): one processes() execution, the
         // three trimmed views computed here so the full list
         // never crosses the clone boundary to main.
-        if (msg?.type === "processesViews") {
-            const result = processViewsBundle(await siCall("processes", []));
+        if (msg?.type === "processesViews" || msg?.type === "processesFull") {
+            const raw = await siCall("processes", []);
+            const result = msg.type === "processesFull" ? processFullBundle(raw) : processViewsBundle(raw);
             self.postMessage({ id: msg?.id, ok: true, result });
             return;
         }

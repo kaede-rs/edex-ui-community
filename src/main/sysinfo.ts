@@ -8,7 +8,12 @@ import * as os from "node:os";
 import { safeParseSysinfoCall } from "../lib/sysinfoSchema.js";
 import { createWorkerBackoff } from "../lib/workerBackoff.js";
 import { SI_POLL_SCHEDULE, duePollEntries, diffPushValue, hasCpuTemperature } from "../lib/siPollSchedule.js";
-import { isProcessViewType, processViewsBundle, transformSysinfoResult } from "../lib/sysinfoViews.js";
+import {
+    isProcessViewType,
+    processFullBundle,
+    processViewsBundle,
+    transformSysinfoResult,
+} from "../lib/sysinfoViews.js";
 
 type SysinfoPush = (channel: string, payload: unknown) => void;
 
@@ -17,7 +22,7 @@ type SysinfoLogger = Record<"info" | "warn" | "error", (...args: unknown[]) => v
 interface SysinfoServiceOptions {
     // Test seam: replaces worker dispatch entirely (cache, dedupe,
     // views and poller still run). Receives the dispatch type,
-    // including the internal "processesViews" bundle request; may
+    // including the internal "processesViews"/"processesFull" bundle requests; may
     // return the raw si shape, main transforms it fail-closed.
     // Production leaves it unset.
     execute?: (type: string, args: readonly unknown[]) => Promise<unknown>;
@@ -610,7 +615,8 @@ export class SysinfoService {
             // Fallback mirrors the worker: bundle/view requests
             // run processes() and trim here, so the cache holds
             // views, never the full list.
-            const siType = type === "processesViews" || isProcessViewType(type) ? "processes" : type;
+            const siType =
+                type === "processesViews" || type === "processesFull" || isProcessViewType(type) ? "processes" : type;
             const method = si[siType] as (...args: unknown[]) => Promise<unknown>;
             this.fallbackInFlight++;
             // Same bound as the worker path: a hung si call must
@@ -648,6 +654,7 @@ export class SysinfoService {
                     }),
                 ]);
                 if (type === "processesViews") return processViewsBundle(raw);
+                if (type === "processesFull") return processFullBundle(raw);
                 if (isProcessViewType(type) || type === "processes" || type === "networkConnections") {
                     return transformSysinfoResult(type, raw);
                 }
@@ -715,7 +722,10 @@ export class SysinfoService {
             }
             if (!views.has(type)) {
                 const record = value as Record<string, unknown>;
-                const inner = isProcessViewType(type) && type in record && !("list" in record) ? record[type] : value;
+                const inner =
+                    (isProcessViewType(type) || type === "processes") && type in record && !("list" in record)
+                        ? record[type]
+                        : value;
                 views.set(type, transformSysinfoResult(type, inner));
             }
             return views.get(type);
@@ -736,15 +746,28 @@ export class SysinfoService {
         }
         // Views share one bundle dispatch (one worker execution,
         // three trimmed views back), as they shared one
-        // processes() execution before the transform moved.
-        const siType = isProcessViewType(type) ? "processesViews" : type;
+        // processes() execution before the transform moved. The
+        // modal's full list dispatches the full bundle instead,
+        // which also carries the views: its result seeds the
+        // views cache below, and a views request reuses a fresh
+        // or in-flight full enumeration rather than paying a
+        // second processes() in the same 2s cadence. (The reverse
+        // cannot hold: trimmed views cannot rebuild the full list.)
+        const siType = isProcessViewType(type) ? "processesViews" : type === "processes" ? "processesFull" : type;
         const key = `${siType}:${JSON.stringify(normalizedArgs)}`;
         const ttl = SysinfoService.CACHE_TTL_MS[type];
         if (ttl !== undefined) {
             const hit = this.cache.get(key);
             if (hit && hit.expires > Date.now()) return Promise.resolve(this.transformResult(type, hit.value));
+            if (siType === "processesViews") {
+                const full = this.cache.get("processesFull:[]");
+                if (full && full.expires > Date.now()) {
+                    return Promise.resolve(this.transformResult(type, full.value));
+                }
+            }
         }
-        const existing = this.inflight.get(key);
+        const existing =
+            this.inflight.get(key) ?? (siType === "processesViews" ? this.inflight.get("processesFull:[]") : undefined);
         if (existing) return existing.then((v) => this.transformResult(type, v));
         const promise = this.dispatch(siType, normalizedArgs)
             .then((value) => {
@@ -762,10 +785,12 @@ export class SysinfoService {
                     // 4.9s TTL serve stale data to processesTop (1.9s).
                     const sharedCap =
                         siType === "processesViews" ? (SysinfoService.CACHE_TTL_MS.processes as number) : ttl;
-                    this.cache.set(key, {
-                        expires: Date.now() + Math.min(ttl, sharedCap),
-                        value,
-                    });
+                    const entry = { expires: Date.now() + Math.min(ttl, sharedCap), value };
+                    this.cache.set(key, entry);
+                    // Same expiry: views served from the modal's
+                    // enumeration are exactly as fresh as the
+                    // modal data itself (the 1.9s TTL both use).
+                    if (siType === "processesFull") this.cache.set("processesViews:[]", entry);
                 }
                 return value;
             })

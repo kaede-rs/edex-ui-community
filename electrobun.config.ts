@@ -206,7 +206,11 @@ const chromiumFlags = {
     // short-lived utility subprocesses abort with
     // "*** stack smashing detected ***" a few seconds after start
     // (app keeps running). Disable until Electrobun ships a host
-    // built for it.
+    // built for it. Removal condition: a devkit whose host binary
+    // is built NO_STACK_PROTECTOR (or CEF stops requiring it),
+    // re-verified on a real Linux launch with helpers surviving;
+    // that re-check has not been run against the current devkit,
+    // so the disable stays on the original observation.
     "change-stack-guard-on-fork": "disable",
 };
 
