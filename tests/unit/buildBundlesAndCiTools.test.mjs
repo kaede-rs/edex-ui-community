@@ -461,6 +461,12 @@ test("run-unit-tests.sh: coverage floor and skip budget gate, failures pass thro
             'echo " ${STUB_SKIPS:-2} skip"',
             'echo " 0 fail"',
             'echo "All files | ${STUB_FUNCS:-80.99} | ${STUB_LINES:-82.61} |"',
+            // Per-file floor rows; fsCapabilities is steerable,
+            // the rest sit at 100 so only the steered case trips.
+            '[ -z "$STUB_OMIT_FILE" ] && echo " src/lib/fsCapabilities.ts | 100.00 | ${STUB_FILE_LINES:-97.27} |"',
+            "for f in fsSensitivePaths confirmPolicy ipcGuard openPathPolicy settingsNormalize terminalAuth clipboardGate; do",
+            '    echo " src/lib/$f.ts | 100.00 | 100.00 |"',
+            "done",
             'exit "${STUB_EXIT:-0}"',
             "",
         ].join("\n")
@@ -480,6 +486,14 @@ test("run-unit-tests.sh: coverage floor and skip budget gate, failures pass thro
     const lowCoverage = run(["--coverage"], { STUB_FUNCS: "70" });
     assert.equal(lowCoverage.status, 1);
     assert.match(lowCoverage.stdout, /coverage below gate/);
+    // Per-file floor trips even when the total passes, and a
+    // missing row (renamed file) fails closed.
+    const lowFile = run(["--coverage"], { STUB_FILE_LINES: "50" });
+    assert.equal(lowFile.status, 1);
+    assert.match(lowFile.stdout, /coverage below per-file floor: src\/lib\/fsCapabilities\.ts lines 50% \(min 92%\)/);
+    const omittedFile = run(["--coverage"], { STUB_OMIT_FILE: "1" });
+    assert.equal(omittedFile.status, 1);
+    assert.match(omittedFile.stdout, /no coverage row for src\/lib\/fsCapabilities\.ts/);
     const overSkip = run([], { STUB_SKIPS: "99" });
     assert.equal(overSkip.status, 1);
     assert.match(overSkip.stdout, /skips 99 exceed budget 20/);
@@ -526,6 +540,27 @@ test("CI: component cache, coverage gate, vendor sha and warned-green verdict ar
     assert.equal(componentRestores.length, 2);
     for (const [index, key] of componentKeys.entries()) {
         assert.ok(key.startsWith(componentRestores[index]), `restore-keys is not a prefix of ${key}`);
+    }
+    // Bundle caches (view/worker) in build + launch-smoke, same
+    // prefix rule; exactly one saver per cache (build, main-only
+    // inside the shared action) and launch-smoke restore-only,
+    // so saves never race and PR code cannot seed shipped code.
+    for (const kind of ["view", "worker"]) {
+        assert.equal(ci.match(new RegExp(`path: build/${kind}-cache`, "g"))?.length, 2, kind);
+        const keys = [...ci.matchAll(new RegExp(`key: (.+-${kind}-.+)`, "g"))].map((match) => match[1]);
+        const restores = [...ci.matchAll(new RegExp(`restore-keys: \\|\\n\\s+(.+-${kind}-)`, "g"))].map(
+            (match) => match[1]
+        );
+        assert.equal(keys.length, 2, kind);
+        assert.equal(restores.length, 2, kind);
+        assert.equal(keys[0], keys[1], `${kind} key drifted between build and launch-smoke`);
+        for (const [index, key] of keys.entries()) {
+            assert.ok(key.startsWith(restores[index]), `restore-keys is not a prefix of ${key}`);
+        }
+        const modes = [...ci.matchAll(new RegExp(`path: build/${kind}-cache[\\s\\S]*?cache-mode: (\\w+)`, "g"))].map(
+            (match) => match[1]
+        );
+        assert.deepEqual(modes, ["save", "restore"], kind);
     }
     // Coverage gated once (linux-x64 test-unit); other legs run
     // the same wrapper without --coverage (skip budget only).

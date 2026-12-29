@@ -4,9 +4,13 @@
 # are expected, but their count must not grow unnoticed) and,
 # with --coverage, a coverage floor. Thresholds sit a few
 # points under the measured values (linux-x64, Bun 1.5.0:
-# 80.99% funcs / 82.61% lines, 2 skips) so ordinary churn
+# 80.31% funcs / 81.89% lines, 2 skips) so ordinary churn
 # passes and a real drop fails; raise them as coverage rises,
 # never lower them to make a red leg green without saying so.
+# The total floor alone lets a security-boundary file rot
+# while unrelated coverage compensates, so the files below
+# also carry per-file line floors (same few-points-under
+# rule against the 2026-12-29 measurement).
 # Coverage is gated only where --coverage is passed (the
 # linux-x64 test-unit job): platform branches make the other
 # legs' percentages legitimately different.
@@ -85,6 +89,34 @@ if [ "$coverage" = "1" ]; then
         echo "::error::coverage below gate: funcs $funcs% (min $min_funcs%), lines $lines% (min $min_lines%)"
         status=1
     fi
+    # Per-file line floors for the security-boundary lib files:
+    # a missing row fails
+    # closed, so renaming a listed file must update this list
+    # in the same change instead of silently dropping its gate.
+    while read -r file floor; do
+        file_lines="$(awk -F'|' -v file="$file" '
+            { name = $1; gsub(/^[[:space:]]+|[[:space:]]+$/, "", name) }
+            name == file { value = $3; gsub(/[[:space:]]/, "", value) }
+            END { print value }' "$log")"
+        if [ -z "$file_lines" ]; then
+            echo "::error::no coverage row for $file; per-file floor cannot be checked (fail-closed)"
+            status=1
+        elif ! awk -v l="$file_lines" -v ml="$floor" 'BEGIN { exit !(l >= ml) }'; then
+            echo "::error::coverage below per-file floor: $file lines $file_lines% (min $floor%)"
+            status=1
+        else
+            summary "coverage: $file lines $file_lines% (gate $floor%)"
+        fi
+    done <<'EOF'
+src/lib/fsCapabilities.ts 92
+src/lib/fsSensitivePaths.ts 95
+src/lib/confirmPolicy.ts 94
+src/lib/ipcGuard.ts 84
+src/lib/openPathPolicy.ts 93
+src/lib/settingsNormalize.ts 94
+src/lib/terminalAuth.ts 95
+src/lib/clipboardGate.ts 95
+EOF
 fi
 
 exit "$status"

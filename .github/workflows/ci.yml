@@ -171,6 +171,30 @@ jobs:
               if: matrix.unit-tests
               shell: bash
               run: bash .github/scripts/run-unit-tests.sh
+            # Bundle caches: entries re-hash their recorded inputs
+            # before use (tools/build-view.ts / build-worker.ts),
+            # so a stale restore only costs a rebuild — but the
+            # cached output is code the installer ships, so save
+            # stays main-only inside cache-save-restore (PR code
+            # must not seed it) and this job is the one saver per
+            # OS/arch; launch-smoke restores read-only. Keys hash
+            # the same input sets the bundle fingerprints cover.
+            - name: View bundle cache
+              uses: ./.github/actions/cache-save-restore
+              with:
+                  path: build/view-cache
+                  key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-view-${{ hashFiles('src/renderer/**', 'src/assets/**', 'src/lib/**', 'src/shared/**', 'tools/build-view.ts', 'tools/svelte-plugin.ts', 'package.json', 'bun.lock', 'bunfig.toml', 'tsconfig.json', 'hutch.config.ts', '.bun-version') }}
+                  restore-keys: |
+                      ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-view-
+                  cache-mode: save
+            - name: Worker bundle cache
+              uses: ./.github/actions/cache-save-restore
+              with:
+                  path: build/worker-cache
+                  key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-worker-${{ hashFiles('src/main/siWorker.ts', 'src/lib/**', 'tools/build-worker.ts', 'package.json', 'bun.lock', '.bun-version') }}
+                  restore-keys: |
+                      ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-worker-
+                  cache-mode: save
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
               with:
@@ -338,6 +362,27 @@ jobs:
             - name: Install Xvfb + Linux runtime libraries
               if: runner.os == 'Linux'
               run: . .github/scripts/ci-helpers.sh && install_linux_deps xvfb imagemagick
+            # Same bundle caches as build, restore-only: build is
+            # the one saver per OS/arch (main-only there), so
+            # saves never race and PR code cannot seed them. The
+            # dev/prod manifests inside are per-mode, so restoring
+            # the stable build's cache cannot serve a dev bundle.
+            - name: View bundle cache
+              uses: ./.github/actions/cache-save-restore
+              with:
+                  path: build/view-cache
+                  key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-view-${{ hashFiles('src/renderer/**', 'src/assets/**', 'src/lib/**', 'src/shared/**', 'tools/build-view.ts', 'tools/svelte-plugin.ts', 'package.json', 'bun.lock', 'bunfig.toml', 'tsconfig.json', 'hutch.config.ts', '.bun-version') }}
+                  restore-keys: |
+                      ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-view-
+                  cache-mode: restore
+            - name: Worker bundle cache
+              uses: ./.github/actions/cache-save-restore
+              with:
+                  path: build/worker-cache
+                  key: ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-worker-${{ hashFiles('src/main/siWorker.ts', 'src/lib/**', 'tools/build-worker.ts', 'package.json', 'bun.lock', '.bun-version') }}
+                  restore-keys: |
+                      ${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}-${{ env.ImageVersion }}-worker-
+                  cache-mode: restore
             - name: Install Hutch (pinned, hash-verified) + Electrobun devkit
               uses: ./.github/actions/setup-hutch
             - run: bun run build:dev

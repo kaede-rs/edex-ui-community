@@ -179,7 +179,7 @@ test("foregroundProcessName: pipeline leader named, background job ignored", asy
     // ps -g <session> last-line would name the background job.
     // The tpgid-leader fast path names sleep (first pipeline
     // command), not cat: the pinned accuracy tradeoff for
-    // skipping the /proc scan (see mainBridgeRound9).
+    // skipping the /proc scan (see mainBridgeSecurityAndLockTails).
     const io = fakeProc({
         100: statLine(100, "bash", 100, 100, 110),
         110: statLine(110, "sleep", 110, 100, 110),

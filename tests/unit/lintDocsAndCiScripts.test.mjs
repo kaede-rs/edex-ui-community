@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyTree, indexHtml } from "../../tools/build-view.ts";
-import { lintSteps, runLintSteps } from "../../tools/lint.ts";
+import { assertLintBunVersion, lintSteps, runLintSteps } from "../../tools/lint.ts";
 import { posixOnlyOptions, root } from "./ciTestHelpers.mjs";
 
 const posixOnly = posixOnlyOptions("win32: bash script fixtures; CI legs exercise them");
@@ -29,6 +29,26 @@ test("build-view staging copies from the cache: editing staged output cannot cor
 
 test("build-view index.html declares its language", () => {
     assert.match(indexHtml(), /<html lang="en">/);
+});
+
+test("lint version guard: Bun < 1.5 fails instead of recursing into the lint script", () => {
+    // Pre-1.5 Bun reads `bun lint` as the package.json script
+    // name, so the first lint step re-spawned `bun run lint`
+    // without bound; the guard must reject those versions and
+    // name the floor, and the entry point must call it before
+    // any step spawns (source pin: the guard is only reachable
+    // through import.meta.main, which tests cannot enter).
+    assert.throws(() => assertLintBunVersion("1.4.4"), /lint requires Bun >= 1\.5\.0 \(running 1\.4\.4\)/);
+    assert.throws(() => assertLintBunVersion("1.4.99"), /Bun >= 1\.5\.0/);
+    assert.throws(() => assertLintBunVersion("0.9.0"), /Bun >= 1\.5\.0/);
+    assert.doesNotThrow(() => assertLintBunVersion("1.5.0"));
+    assert.doesNotThrow(() => assertLintBunVersion("2.0.0"));
+    assert.doesNotThrow(() => assertLintBunVersion());
+    const lint = fs.readFileSync(path.join(root, "tools", "lint.ts"), "utf8");
+    assert.ok(
+        lint.indexOf("assertLintBunVersion();") < lint.indexOf("runLintSteps(lintSteps"),
+        "version guard runs before the lint steps spawn"
+    );
 });
 
 test("lint steps are the four independent checks", () => {

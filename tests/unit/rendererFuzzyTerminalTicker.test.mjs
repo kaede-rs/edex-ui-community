@@ -123,8 +123,8 @@ test("modal: arrow keys move focus, editable targets keep native arrows", () => 
 test("keyboard: shortcut dispatch goes through handleShortcutTrigger", () => {
     const kb = read("src/renderer/components/Keyboard.svelte");
     assert.match(kb, /import \{ handleShortcutTrigger \} from "\.\.\/appShortcut\.js";/);
-    assert.match(kb, /handleShortcutTrigger\(cut, \(action\) => w\.useAppShortcut\(action\)\);/);
-    assert.doesNotMatch(kb, /w\.term\[w\.currentTerm\]\?\.\[fn\]\(cut\.action\)/);
+    assert.match(kb, /handleShortcutTrigger\(shortcut, \(action\) => w\.useAppShortcut\(action\)\);/);
+    assert.doesNotMatch(kb, /w\.term\[w\.currentTerm\]\?\.\[fn\]\(shortcut\.action\)/);
 });
 
 test("1s polls ride the shared ticker", () => {
