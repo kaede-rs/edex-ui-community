@@ -358,11 +358,12 @@ test("logging: env key length capped, defaults sanitize forged lines", async () 
     }
 });
 
-test("shortcuts registerAll logs one counts-only line", async () => {
+test("shortcuts registerAll logs counts plus the failed trigger names", async () => {
     const infos = [];
+    const warns = [];
     const ctx = fakeCtx({
         readJsonFile: () => [],
-        log: { info: (message) => infos.push(message) },
+        log: { info: (message) => infos.push(message), warn: (message) => warns.push(message) },
         registerGlobalShortcut: (accel) => accel !== "Ctrl+Alt+B",
     });
     registerShortcutsBridge(ctx);
@@ -375,6 +376,9 @@ test("shortcuts registerAll logs one counts-only line", async () => {
     assert.equal(result.registered.length, 1);
     assert.equal(result.failed.length, 1);
     assert.deepEqual(infos, ["Global shortcuts registered: 1 (failed: 1)"]);
+    // A platform-only refusal must be diagnosable from the main
+    // log alone (the renderer console line never reaches it).
+    assert.deepEqual(warns, ["Global shortcut registration failed: Ctrl+Alt+B"]);
 });
 
 test("bridge path bounds: requireAbsolutePath/requireName reject NUL and overlong", async () => {

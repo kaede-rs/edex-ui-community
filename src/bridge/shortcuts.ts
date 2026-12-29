@@ -206,9 +206,15 @@ export function registerShortcutsBridge(ctx: BootContext): void {
                 }
             }
         }
-        // Counts only: triggers are renderer-supplied and the
-        // result already names failures to the renderer.
         log.info(`Global shortcuts registered: ${registered.length} (failed: ${failed.length})`);
+        // Name the failures: the renderer console line naming
+        // them never reaches the main log, so a platform-only
+        // refusal (macOS CI: 29 registered, 1 failed) was
+        // undiagnosable from the log. Triggers only, never
+        // actions; the logger sanitizes renderer-supplied text.
+        if (failed.length > 0) {
+            log.warn(`Global shortcut registration failed: ${failed.join(", ")}`);
+        }
         return { registered, failed };
     });
     registerInvoke("shortcuts", "unregisterAll", () => {
