@@ -16,6 +16,9 @@ test("modal: close inerts the element and handlers guard on closed", () => {
     // undo it during the 100ms blink before removal.
     assert.match(modal, /closingEl\.inert = true/);
     assert.match(modal, /blink/);
+    // Late dispose after the document global is gone must not
+    // throw (CI: unhandled ReferenceError between tests).
+    assert.match(modal, /typeof document === "undefined"\) return;/);
     // click / keydown / drag entry points bail once closed.
     assert.match(modal, /addEventListener\("click", \(e\) => \{\s*if \(closed\) return;/);
     assert.match(modal, /addEventListener\("keydown", \(e\) => \{\s*if \(closed\) return;/);

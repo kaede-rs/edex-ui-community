@@ -16,7 +16,9 @@
     const blockingModals: HTMLElement[] = [];
     export function syncBackgroundInert(): void {
         const top = blockingModals[blockingModals.length - 1];
-        // Teardown can run after the document body is gone.
+        // Teardown can run after the document itself is gone
+        // (test harness global teardown, late dispose timer).
+        if (typeof document === "undefined") return;
         for (const child of document.body?.children ?? []) {
             const el = child as HTMLElement;
             if (el.classList?.contains("modal_popup") && el !== top && !blockingModals.includes(el)) {
