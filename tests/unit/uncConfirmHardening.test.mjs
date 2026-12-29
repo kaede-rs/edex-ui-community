@@ -133,7 +133,9 @@ test("confirm detail total cap: combined sections refused, normal diffs pass", a
 });
 
 test("hardlink write: name gained during the dialog refuses the write", async (t) => {
-    if (process.platform === "win32") return t.skip("hardlink setup is POSIX here");
+    // Runs on win32 too: NTFS hardlinks need no privilege
+    // and stat reports nlink there; the Windows CI leg is
+    // the real exercise (not run locally).
     const home = tmpDir("edex-hardlink-nlink-");
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const note = path.join(home, "note.txt");
@@ -385,7 +387,9 @@ test("listDir: sensitive symlink displays as a link and records nothing", async 
 });
 
 test("hardlink read: name gained during the dialog refuses read/bytes/media", async (t) => {
-    if (process.platform === "win32") return t.skip("hardlink setup is POSIX here");
+    // Runs on win32 too: NTFS hardlinks need no privilege
+    // and stat reports nlink there; the Windows CI leg is
+    // the real exercise (not run locally).
     const home = tmpDir("edex-hardlink-read-");
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     for (const [name, method] of [
@@ -418,7 +422,9 @@ test("hardlink read: name gained during the dialog refuses read/bytes/media", as
 });
 
 test("hardlink read confirm key carries inode identity", async (t) => {
-    if (process.platform === "win32") return t.skip("hardlink setup is POSIX here");
+    // Runs on win32 too: NTFS hardlinks need no privilege
+    // and stat reports nlink there; the Windows CI leg is
+    // the real exercise (not run locally).
     const home = tmpDir("edex-hardlink-key-");
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const note = path.join(home, "note.txt");
@@ -461,7 +467,9 @@ test("hardlink read confirm key carries inode identity", async (t) => {
 });
 
 test("bytes/media serving refuses a hardlink name gained after registration", async (t) => {
-    if (process.platform === "win32") return t.skip("hardlink setup is POSIX here");
+    // Runs on win32 too: NTFS hardlinks need no privilege
+    // and stat reports nlink there; the Windows CI leg is
+    // the real exercise (not run locally).
     const home = tmpDir("edex-serve-nlink-");
     t.after(() => fs.rmSync(home, { recursive: true, force: true }));
     const file = path.join(home, "doc.pdf");

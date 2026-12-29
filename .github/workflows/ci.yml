@@ -36,15 +36,15 @@ concurrency:
 # - Electrobun builds only for the host OS, hence the matrix.
 #   Which legs are verified on real hardware is stated once, in
 #   README's Platform status; smoke gating/promotion/green is
-#   stated once, in the launch-smoke job comment below. Runner
-#   labels are pinned so a retired label fails loudly, not
-#   silently.
+#   stated once, in CONTRIBUTING's Launch-smoke promotion
+#   section. Runner labels are pinned so a retired label fails
+#   loudly, not silently.
 jobs:
     # Single source for the platform matrix (.github/ci-matrix.json),
     # shared by build/attest/launch-smoke via fromJSON: GitHub
     # Actions does not support YAML anchors, and three hand-copied
     # include lists drift. Fields: os/label/slug name the leg
-    # (slug is the smoke-gating key; see launch-smoke comment),
+    # (slug is the smoke-gating key; see CONTRIBUTING),
     # unit-tests marks legs that run the suite themselves
     # (linux-x64 already
     # ran it in test-unit), artifact is the uploaded artifact name
@@ -171,9 +171,9 @@ jobs:
             # checksum.json, nothing else), and the installer
             # binary's arch must match the leg (`file`, or
             # `lipo -archs` in the mounted dmg), as must the
-            # bundled bun/CEF inside the payload. SHA256SUMS must
-            # then cover exactly the uploaded installer + stable-*
-            # files. Fail-closed throughout: a
+            # bundled bun/CEF/launcher inside the payload.
+            # SHA256SUMS must then cover exactly the uploaded
+            # installer + stable-* files. Fail-closed throughout: a
             # missing arch tool or unexpected layout is a red,
             # diagnosable leg, never a silently unverified
             # artifact. Arrays + nullglob keep spaced names whole.
@@ -250,37 +250,35 @@ jobs:
     # renderer errors; .github/scripts/launch-smoke.sh). The
     # stable installer smoked is the build job's uploaded
     # artifact for this leg, downloaded below — never a rebuild,
-    # so what passes is what ships. Linux
-    # under Xvfb; Windows/macOS runners have a desktop session.
-    # Gating (canonical statement; other comments in this file
-    # only point here): Linux x64 is a PR gate; the other legs
-    # stay continue-on-error until promoted. Promotion, per
-    # leg, in the PR that flips its continue-on-error: cite 3
-    # consecutive green runs of that leg on main (run URLs +
-    # dates), with no fallback-launcher warning in those logs
-    # and screenshot evidence in the artifacts: both screenshots
-    # present on Linux/macOS; on Windows the capture is
-    # best-effort (PowerShell CopyFromScreen against the runner
-    # desktop session), so a missing/blank Windows screenshot
-    # does not block promotion if the PR says so and the logs
-    # are cited instead. Green =
-    # both smoke STEP outcomes success in one run, not the job
-    # conclusion (always "success" under continue-on-error).
+    # so what passes is what ships. Linux under Xvfb;
+    # Windows/macOS runners have a desktop session. Gating,
+    # green and promotion criteria are canonical in
+    # CONTRIBUTING's Launch-smoke promotion section; the
+    # continue-on-error line below is their only encoding here.
     launch-smoke:
         name: Launch smoke ${{ matrix.label }}
         runs-on: ${{ matrix.os }}
         timeout-minutes: 45
         # Needs the build job: the stable smoke runs its
-        # uploaded artifact. (Matrix needs are whole-job, so a
-        # failing build leg skips the smokes; the build failure
-        # is the diagnosable red either way.)
+        # uploaded artifact. Matrix needs are whole-job, so
+        # without the if below one leg's build failure would
+        # skip every leg's smoke — including the Linux x64
+        # gate, silently. Running despite a build failure
+        # separates the legs in effect: a leg whose own build
+        # succeeded still smokes, and a leg whose build failed
+        # fails its artifact download (red on the gate leg,
+        # NOT GREEN in the summary on the others) instead of
+        # vanishing as skipped. A skipped build (lint/test/
+        # audit red) still skips the smoke: there is no
+        # artifact and the upstream red is the diagnosis.
         needs: [build, matrix]
+        if: ${{ !cancelled() && needs.build.result != 'skipped' }}
         # actions: read is for `gh run download` of the build
         # artifact; nothing here writes.
         permissions:
             contents: read
             actions: read
-        # Gating/promotion: see job comment above.
+        # Gating/promotion: CONTRIBUTING, Launch-smoke promotion.
         continue-on-error: ${{ matrix.slug != 'linux-x64' }}
         strategy:
             fail-fast: false
@@ -326,8 +324,8 @@ jobs:
             # (this leg's installer + stable-* + SHA256SUMS),
             # downloaded instead of rebuilt. !cancelled() so a
             # failed dev smoke does not mask the stable result
-            # (both outcomes count toward green, see job
-            # comment). gh is preinstalled on every runner image
+            # (both outcomes count toward green, see
+            # CONTRIBUTING). gh is preinstalled on every runner image
             # here; retry transient network failures.
             - name: Download shipped stable artifact from build job
               if: ${{ !cancelled() }}
@@ -356,18 +354,33 @@ jobs:
                   bash .github/scripts/stable-smoke.sh
                   launch-stable.log shipped-artifact
                   launch-smoke-stable.png
-            # Print the verdict in the job comment's terms.
+            # Print the verdict in CONTRIBUTING's terms, to the
+            # step summary as well as the log: a skipped smoke
+            # step must read NOT RUN there, never pass as an
+            # unremarked green job conclusion.
             - name: Report smoke outcomes (green definition)
               if: always()
               shell: bash
               run: |
-                  echo "dev smoke outcome: ${{ steps.dev-smoke.outcome }}"
-                  echo "stable smoke outcome: ${{ steps.stable-smoke.outcome }}"
-                  if [ "${{ steps.dev-smoke.outcome }}" = "success" ] && [ "${{ steps.stable-smoke.outcome }}" = "success" ]; then
-                      echo "smoke verdict: GREEN (both smoke steps succeeded)"
+                  dev="${{ steps.dev-smoke.outcome }}"
+                  stable="${{ steps.stable-smoke.outcome }}"
+                  echo "dev smoke outcome: $dev"
+                  echo "stable smoke outcome: $stable"
+                  if [ "$dev" = "success" ] && [ "$stable" = "success" ]; then
+                      verdict="GREEN (both smoke steps succeeded)"
+                  elif [ "$dev" = "skipped" ] || [ "$stable" = "skipped" ]; then
+                      verdict="NOT RUN (a smoke step was skipped; this leg has no smoke result in this run)"
                   else
-                      echo "smoke verdict: NOT GREEN (on continue-on-error legs the job conclusion still reads success; do not use it)"
+                      verdict="NOT GREEN (on continue-on-error legs the job conclusion still reads success; do not use it)"
                   fi
+                  echo "smoke verdict: $verdict"
+                  {
+                      echo "### Launch smoke ${{ matrix.slug }}"
+                      echo ""
+                      echo "- dev smoke outcome: $dev"
+                      echo "- stable smoke outcome: $stable"
+                      echo "- smoke verdict: $verdict"
+                  } >> "$GITHUB_STEP_SUMMARY"
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               if: always()
               with:

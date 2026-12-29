@@ -10,15 +10,10 @@ import { bundleSteps, runBundleSteps } from "../../tools/build-bundles.ts";
 import { runLintSteps } from "../../tools/lint.ts";
 import { assertIconDimensions, collectFileIcons } from "../../tools/file-icons-generator.js";
 import { writeIconset } from "../../tools/generate-iconset.js";
+import { posixOnlyOptions, root } from "./ciTestHelpers.mjs";
+import { tmpDir } from "./fsHelpers.mjs";
 
-const root = path.join(import.meta.dirname, "..", "..");
-const posixOnly = {
-    skip: process.platform === "win32" ? "win32: bash script fixtures; CI legs exercise them" : false,
-};
-
-function tmpDir(prefix) {
-    return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-}
+const posixOnly = posixOnlyOptions("win32: bash script fixtures; CI legs exercise them");
 
 test("build-view CSP: no script unsafe-inline/eval, loopback narrowed by path", () => {
     const directives = Object.fromEntries(
@@ -333,6 +328,7 @@ test("verify-artifacts.sh fails on wrong SHA256SUMS hash values", posixOnly, (t)
     fs.mkdirSync(path.join(stage, "bin", "cef"), { recursive: true });
     fs.writeFileSync(path.join(stage, "installer"), "fake installer\n");
     fs.writeFileSync(path.join(stage, "bin", "bun"), "fake bun\n");
+    fs.writeFileSync(path.join(stage, "bin", "launcher"), "fake launcher\n");
     fs.writeFileSync(path.join(stage, "bin", "cef", "libcef.so"), "fake cef\n");
     execFileSync("tar", ["-czf", path.join(artifacts, "linux-x64-eDEX-Setup.tar.gz"), "-C", stage, "./installer"]);
     const payloadTar = execFileSync("tar", ["-cf", "-", "-C", stage, "bin"]);
@@ -397,9 +393,20 @@ test("CI: smoke needs build artifact, attestation split from PR-code build job",
     const ci = fs.readFileSync(path.join(root, ".github", "workflows", "ci.yml"), "utf8");
     const smoke = ci.slice(ci.indexOf("    launch-smoke:"));
     assert.match(smoke, /needs: \[build, matrix\]/);
+    // Leg separation despite whole-matrix needs: a build
+    // failure must not skip every leg's smoke (the Linux gate
+    // included); a skipped build still skips it.
+    assert.match(smoke, /if: \$\{\{ !cancelled\(\) && needs\.build\.result != 'skipped' \}\}/);
+    // Verdict lands in the step summary, NOT RUN explicit.
+    assert.match(smoke, /GITHUB_STEP_SUMMARY/);
+    assert.match(smoke, /NOT RUN \(a smoke step was skipped/);
     assert.match(smoke, /gh run download/);
     assert.match(smoke, /continue-on-error: \$\{\{ matrix\.slug != 'linux-x64' \}\}/);
     assert.doesNotMatch(smoke, /bun run build:stable/);
+    // Promotion criteria are canonical in CONTRIBUTING;
+    // ci.yml points there instead of restating them.
+    assert.match(ci, /CONTRIBUTING's Launch-smoke promotion/);
+    assert.doesNotMatch(ci, /3 consecutive green/);
     assert.match(ci, /actions\/attest-build-provenance@[0-9a-f]{40} # v/);
     // id-token/attestations write appear once, on the attest job
     // (which runs no repo code), never on the build job that runs

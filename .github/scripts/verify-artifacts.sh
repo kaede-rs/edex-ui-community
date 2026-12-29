@@ -189,21 +189,22 @@ if [ "$RUNNER_OS" = "macOS" ]; then
     hdiutil detach "$arch_tmp/mnt" || true
 fi
 rm -rf "$arch_tmp"
-# Bundled bun/CEF arch: the installer is only a
-# self-extractor; the shipped bun + libcef live
-# in the update payload. Extract just those
+# Bundled bun/CEF/launcher arch: the installer is
+# only a self-extractor; the shipped bun + libcef
+# + launcher (the binary the OS actually starts)
+# live in the update payload. Extract just those
 # members (exact names from the listing, so GNU
 # and BSD tar behave alike; file -L follows the
 # bin/libcef.so symlink) and judge them like
 # the installer above. Member names are verified
-# on the Linux payload (bin/bun,
+# on the Linux payload (bin/bun, bin/launcher,
 # bin/cef/libcef.so) and inferred for the other
-# legs (bun.exe/libcef.dll; .app bun + CEF
-# framework binary): a leg whose layout differs
-# fails here with the candidate listing, never
-# silently unverified.
+# legs (bun.exe/launcher.exe/libcef.dll; .app bun
+# + launcher + CEF framework binary): a leg whose
+# layout differs fails here with the candidate
+# listing, never silently unverified.
 if ! command -v zstd > /dev/null 2>&1; then
-    echo "::error::zstd not found on this runner; bundled bun/CEF arch cannot be verified (fail-closed)"
+    echo "::error::zstd not found on this runner; bundled bun/CEF/launcher arch cannot be verified (fail-closed)"
     echo "runner diagnostics: RUNNER_OS=$RUNNER_OS RUNNER_ARCH=${RUNNER_ARCH:-<unset>} uname=$(uname -a 2>/dev/null || echo unknown)"
     echo "PATH=$PATH"
     command -v zstd tar file lipo || true
@@ -215,22 +216,24 @@ set -o pipefail
 payload_members="$(zstd -dc "artifacts/$payload_base" | tar -tf -)"
 bun_members=()
 cef_members=()
+launcher_members=()
 while IFS= read -r member; do
     case "/$member" in
         */bun|*/bun.exe) bun_members+=("$member") ;;
         */libcef.so|*/libcef.dll|*/libcef.dylib|*/"Chromium Embedded Framework") cef_members+=("$member") ;;
+        */launcher|*/launcher.exe) launcher_members+=("$member") ;;
     esac
 done <<< "$payload_members"
-if [ "${#bun_members[@]}" -eq 0 ] || [ "${#cef_members[@]}" -eq 0 ]; then
-    echo "::error::payload $payload_base has no bundled bun (${#bun_members[@]} member(s)) or CEF (${#cef_members[@]} member(s)) to arch-check"
-    echo "$payload_members" | grep -iE 'bun|cef' || true
+if [ "${#bun_members[@]}" -eq 0 ] || [ "${#cef_members[@]}" -eq 0 ] || [ "${#launcher_members[@]}" -eq 0 ]; then
+    echo "::error::payload $payload_base has no bundled bun (${#bun_members[@]} member(s)), CEF (${#cef_members[@]} member(s)) or launcher (${#launcher_members[@]} member(s)) to arch-check"
+    echo "$payload_members" | grep -iE 'bun|cef|launcher' || true
     exit 1
 fi
 # RUNNER_TEMP, not /tmp: bun + libcef extract
 # to ~580MB and /tmp can be a small tmpfs.
 payload_tmp="$(mktemp -d "${RUNNER_TEMP:-/tmp}/edex-payload.XXXXXX")"
-zstd -dc "artifacts/$payload_base" | tar -xf - -C "$payload_tmp" "${bun_members[@]}" "${cef_members[@]}"
-for bundled in "${bun_members[@]}" "${cef_members[@]}"; do
+zstd -dc "artifacts/$payload_base" | tar -xf - -C "$payload_tmp" "${bun_members[@]}" "${cef_members[@]}" "${launcher_members[@]}"
+for bundled in "${bun_members[@]}" "${cef_members[@]}" "${launcher_members[@]}"; do
     if [ "$RUNNER_OS" = "macOS" ]; then
         bundled_report="$(lipo -archs "$payload_tmp/$bundled" 2>&1 || true)"
     else

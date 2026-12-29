@@ -26,20 +26,13 @@ prefer-const = "error"
 # One setting covers both: the core rule runs on .js and the
 # typescript-eslint version on .ts.
 no-unused-vars = "error"
-# New renderer state goes on window.edexState, not on fresh
-# window.* globals. This selector is a tripwire, not proof: it
-# only catches literal `window.x =` in linted .ts/.js/.mjs
-# (.svelte is svelte-check's scope, not linted here). It does
-# NOT catch the `w.x =` alias (the renderer .svelte spelling;
-# a `w` selector would also flood the hundreds of test stubs
-# that assign through `const w = dom.window`), publish() /
-# Object.assign(window, ...) (the one typed site in
-# src/renderer/windowGlobals.ts, whose key must exist on the
-# Window interface in src/types/globals.d.ts — that type is
-# the real gate for new globals), globalThis.window.x, or
-# `(window as T).x`. A new literal site still warns and fails
-# maxWarnings = 0. The innerHTML gate is the XSS guard:
-# string-HTML assembly must justify itself per site.
+# Tripwires, not proof: the window selector catches only
+# literal `window.x =` in linted .ts/.js/.mjs — not the `w.x`
+# alias, publish()/Object.assign, globalThis, or casts (the
+# Window interface in src/types/globals.d.ts, via the typed
+# publish() site, is the real gate for new globals; new state
+# goes on window.edexState). The innerHTML selector is the XSS
+# guard: string-HTML assembly justifies itself per site.
 no-restricted-syntax = [
     "warn",
     { selector = "AssignmentExpression[left.object.name='window']", message = "Do not add new window.* globals; put new shared renderer state on window.edexState." },

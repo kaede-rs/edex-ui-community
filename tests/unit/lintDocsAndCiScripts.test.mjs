@@ -6,11 +6,9 @@ import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyTree, indexHtml } from "../../tools/build-view.ts";
 import { lintSteps, runLintSteps } from "../../tools/lint.ts";
+import { posixOnlyOptions, root } from "./ciTestHelpers.mjs";
 
-const root = path.join(import.meta.dirname, "..", "..");
-const posixOnly = {
-    skip: process.platform === "win32" ? "win32: bash script fixtures; CI legs exercise them" : false,
-};
+const posixOnly = posixOnlyOptions("win32: bash script fixtures; CI legs exercise them");
 
 test("build-view staging copies from the cache: editing staged output cannot corrupt it", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "edex-copytree-"));
@@ -91,6 +89,16 @@ test("CONTRIBUTING.md documents the pin policy in one place", () => {
     assert.match(contributing, /mime-types.*pretty-bytes|parity oracles/s);
     assert.match(contributing, /@types\/bun.*\.bun-version/s);
     assert.match(contributing, /engines\.bun/);
+    // Promotion criteria live here, not in ci.yml (pinned from
+    // the ci.yml side in buildBundlesAndCiTools).
+    assert.match(contributing, /### Launch-smoke promotion/);
+    assert.match(contributing, /3 consecutive green runs/);
+    assert.match(contributing, /Launch-smoke promotion tracking: <slug>/);
+    assert.match(contributing, /unrecorded is uncounted/);
+    // Sizes/versions are approximate or referenced to their
+    // pin files, never exact literals that rot in place.
+    assert.doesNotMatch(contributing, /198,563,462/);
+    assert.doesNotMatch(contributing, /Electrobun 2\.0\.8/);
 });
 
 test("launch-smoke.sh without arguments is a usage error, not an unbound variable", posixOnly, () => {
@@ -103,14 +111,54 @@ test("launch-smoke.sh without arguments is a usage error, not an unbound variabl
 
 // Fake launcher for the launch-smoke verdicts beyond frontend
 // connect: first boot seeds the profile and logs the shell /
-// terminal lines; a second boot against the same profile is
-// refused by the single-instance lock, as main does.
-function smokeFixture({ terminalLine = true } = {}) {
+// terminal / process-shape / sysinfo / shortcut lines main
+// logs; a second boot against the same profile is refused by
+// the single-instance lock, as main does. Options remove or
+// corrupt one verdict input at a time. seedMode "real-home"
+// simulates macOS ignoring the $HOME redirect: seed files land
+// under the real home's Application Support instead (the
+// fixture passes that home via EDEX_FIXTURE_REAL_HOME, since
+// the script has already replaced $HOME by launch time);
+// "stale-real-home" pre-seeds them with an old mtime and the
+// launcher seeds nothing.
+function smokeFixture({
+    terminalLine = true,
+    shape = "bun-entry",
+    sysinfoLine = true,
+    shortcutLine = "Global shortcuts registered: 12 (failed: 0)",
+    seedMode = "profile",
+    runnerOs = "Linux",
+} = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-launch-smoke-"));
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, "Xvfb"), "#!/bin/sh\nexit 0\n");
     fs.chmodSync(path.join(bin, "Xvfb"), 0o755);
+    const realHome = path.join(dir, "real-home");
+    const realSeedDir = path.join(realHome, "Library", "Application Support", "edex-fixture");
+    if (seedMode === "stale-real-home") {
+        fs.mkdirSync(realSeedDir, { recursive: true });
+        for (const name of ["settings.json", "shortcuts.json"]) {
+            const file = path.join(realSeedDir, name);
+            fs.writeFileSync(file, "{}");
+            const old = new Date(Date.now() - 60 * 60 * 1000);
+            fs.utimesSync(file, old, old);
+        }
+    }
+    const seedLines =
+        seedMode === "profile"
+            ? [
+                  'mkdir -p "$HOME/userData"',
+                  'echo "{}" > "$HOME/userData/settings.json"',
+                  'echo "[]" > "$HOME/userData/shortcuts.json"',
+              ]
+            : seedMode === "real-home"
+              ? [
+                    'mkdir -p "$EDEX_FIXTURE_REAL_HOME/Library/Application Support/edex-fixture"',
+                    'echo "{}" > "$EDEX_FIXTURE_REAL_HOME/Library/Application Support/edex-fixture/settings.json"',
+                    'echo "[]" > "$EDEX_FIXTURE_REAL_HOME/Library/Application Support/edex-fixture/shortcuts.json"',
+                ]
+              : [];
     const launcher = path.join(dir, "launcher");
     fs.writeFileSync(
         launcher,
@@ -121,11 +169,12 @@ function smokeFixture({ terminalLine = true } = {}) {
             "    exit 1",
             "fi",
             'touch "$HOME/.smoke-booted"',
-            'mkdir -p "$HOME/userData"',
-            'echo "{}" > "$HOME/userData/settings.json"',
-            'echo "[]" > "$HOME/userData/shortcuts.json"',
+            ...seedLines,
+            `echo "[info] Process: shape=${shape} exec=bun argv=[--nointro]"`,
             'echo "[info] Shell found at /bin/bash"',
             ...(terminalLine ? ['echo "[success] Terminal back-end initialized!"'] : []),
+            ...(sysinfoLine ? ['echo "[info] systeminformation worker first response 42ms after spawn"'] : []),
+            ...(shortcutLine ? [`echo "[info] ${shortcutLine}"`] : []),
             'echo "[success] Connected to frontend!"',
             "exec sleep 30",
             "",
@@ -140,20 +189,30 @@ function smokeFixture({ terminalLine = true } = {}) {
         env: {
             ...process.env,
             PATH: `${bin}:${process.env.PATH}`,
-            RUNNER_OS: "Linux",
+            HOME: realHome,
+            RUNNER_OS: runnerOs,
             EDEX_SMOKE_HOME: profile,
+            EDEX_FIXTURE_REAL_HOME: realHome,
+            // Shrink the log-line waits: the fixture logs at
+            // boot or never, so the CI caps only slow the test.
+            EDEX_SMOKE_SYSINFO_WAIT: "2",
+            EDEX_SMOKE_SHORTCUT_WAIT: "1",
         },
     });
 }
 
 test(
-    "launch-smoke.sh: shell/terminal logs, second-instance refusal and profile seeding pass",
+    "launch-smoke.sh: shell/terminal/shape/sysinfo/shortcut logs, second-instance refusal and profile seeding pass",
     { ...posixOnly, timeout: 60000 },
     () => {
         const result = smokeFixture();
         assert.equal(result.status, 0, result.stdout + result.stderr);
         assert.match(result.stdout, /second-instance check: pass/);
-        assert.match(result.stdout, /profile seed check: pass/);
+        assert.match(
+            result.stdout,
+            /profile seed check: pass \(found: settings\.json:profile shortcuts\.json:profile\)/
+        );
+        assert.doesNotMatch(result.stdout, /no 'Global shortcuts registered' line/);
     }
 );
 
@@ -162,6 +221,46 @@ test("launch-smoke.sh: connected frontend without terminal back-end fails", { ..
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stdout, /terminal back-end never initialized/);
 });
+
+test("launch-smoke.sh: unrelaunchable shape and silent sysinfo worker fail", { ...posixOnly, timeout: 60000 }, () => {
+    // launcher-with-entry must not match the launcher prefix.
+    const result = smokeFixture({ shape: "launcher-with-entry", sysinfoLine: false });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /process shape is not bun-entry\/launcher/);
+    assert.match(result.stdout, /sysinfo worker never answered/);
+});
+
+test(
+    "launch-smoke.sh: shortcut line gates failed=0, absent line only warns (old builds)",
+    { ...posixOnly, timeout: 60000 },
+    () => {
+        const failed = smokeFixture({ shortcutLine: "Global shortcuts registered: 10 (failed: 2)" });
+        assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+        assert.match(failed.stdout, /global shortcut registration failed for 2 shortcut\(s\)/);
+
+        const absent = smokeFixture({ shortcutLine: null });
+        assert.equal(absent.status, 0, absent.stdout + absent.stderr);
+        assert.match(absent.stdout, /::warning::no 'Global shortcuts registered' line/);
+    }
+);
+
+test(
+    "launch-smoke.sh: macOS seed files in the real home count, stale ones do not",
+    { ...posixOnly, timeout: 60000 },
+    () => {
+        const fresh = smokeFixture({ runnerOs: "macOS", seedMode: "real-home" });
+        assert.equal(fresh.status, 0, fresh.stdout + fresh.stderr);
+        assert.match(
+            fresh.stdout,
+            /profile seed check: pass \(found: settings\.json:real-home shortcuts\.json:real-home\)/
+        );
+
+        const stale = smokeFixture({ runnerOs: "macOS", seedMode: "stale-real-home" });
+        assert.equal(stale.status, 0, stale.stdout + stale.stderr);
+        assert.match(stale.stdout, /profile seed check: warn/);
+        assert.match(stale.stdout, /seed files not found under the smoke profile or fresh in the real home/);
+    }
+);
 
 test("verify-artifacts.sh fails closed on an empty arch report", posixOnly, (t) => {
     if (spawnSync("tar", ["--version"], { encoding: "utf8" }).error) return t.skip("tar not available");

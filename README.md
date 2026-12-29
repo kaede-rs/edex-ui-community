@@ -110,7 +110,9 @@ runs under `continue-on-error`, so a green job conclusion there
 does not mean the smoke steps passed, and the exact
 bundle/launcher layout on Windows/macOS is still discovered by
 search in CI rather than pinned and verified (see "Starting
-from source" below). Only the Linux x64 smoke gates. Expect
+from source" below). Only the Linux x64 smoke gates; what a
+leg needs to become a gate is stated in CONTRIBUTING's
+Launch-smoke promotion section. Expect
 rough edges on the other three and please report what breaks. Every build
 bundles the CEF/Chromium runtime, so installers are large
 (~189MiB on Linux x64).

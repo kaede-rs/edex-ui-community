@@ -11,7 +11,7 @@ here instead of duplicating it.
 git clone https://github.com/kaede-rs/edex-ui-community.git
 cd edex-ui-community
 bun install --frozen-lockfile
-hutch electrobun sync        # pinned Electrobun 2.0.8 devkit (hutch.config.ts)
+hutch electrobun sync        # pinned Electrobun devkit (hutch.config.ts)
 bun run build:dev            # Svelte view (Bun.build) + worker + Electrobun dev build
 build-output/dev-linux-x64/eDEX-UICommunity-dev/bin/launcher --nointro
 ```
@@ -36,10 +36,10 @@ No secrets, tokens, or signing certificates are needed to build, run, or test an
 Notes:
 
 - No submodule checkout is needed: the file-icon assets are committed as plain files (`src/assets/icons/file-icons.json`). `tools/file-icons-generator.js` regenerates those assets (needs the upstream file-icons repos cloned alongside; see its header). The macOS icon set (`media/icon.iconset/`) is likewise committed; regenerate it from `media/logo.svg` with `bun --install=fallback tools/generate-iconset.js` (sharp is fetched into Bun's cache only, never a project dependency; CI does not run this).
-- Stack: Electrobun 2.0.8 shell with a Bun main process (`src/bun/index.ts`, `src/main/`), Svelte 5 renderer (`src/renderer/`) bundled by Bun.build (`tools/build-view.ts` + `tools/svelte-plugin.ts` — no Vite anywhere), terminal on Bun's built-in `Bun.Terminal` (no node-pty, no native-module rebuild), CEF bundled on all platforms so rendering stays Chromium. Global CSS files under `src/assets/css/` are copied byte-identical and components use no scoped `<style>` blocks; both are load-bearing for the unchanged look.
+- Stack: Electrobun shell (version pinned in `hutch.config.ts`) with a Bun main process (`src/bun/index.ts`, `src/main/`), Svelte 5 renderer (`src/renderer/`) bundled by Bun.build (`tools/build-view.ts` + `tools/svelte-plugin.ts` — no Vite anywhere), terminal on Bun's built-in `Bun.Terminal` (no node-pty, no native-module rebuild), CEF bundled on all platforms so rendering stays Chromium. Global CSS files under `src/assets/css/` are copied byte-identical and components use no scoped `<style>` blocks; both are load-bearing for the unchanged look.
 - Bun is pinned (`.bun-version`) for installs, tests and build tooling, and the app itself runs on Electrobun's bundled Bun — Bun APIs are fair game in main-process code. The renderer runs in CEF and gets no Bun/Node access (see PR rules).
 - Arch/Omarchy equivalents of the Ubuntu CI packages are untested; the README says so honestly instead of guessing `pacman` commands. Note CEF runs through XWayland on Wayland compositors.
-- Disk weight: the installer is large, mostly bundled CEF (size in the README's Platform status; measured 198,563,462 bytes for `linux-x64-eDEX-UICommunity-Setup.tar.gz`). `build-output/` and `artifacts/` are build products, not committed. `bun run checksum` writes `artifacts/SHA256SUMS` for a local stable build, covering the same files CI sums.
+- Disk weight: the installer is large, mostly bundled CEF (size in the README's Platform status; roughly 189 MiB for the Linux x64 installer). `build-output/` and `artifacts/` are build products, not committed. `bun run checksum` writes `artifacts/SHA256SUMS` for a local stable build, covering the same files CI sums.
 
 ## Dependency and toolchain pins
 
@@ -61,10 +61,10 @@ and plain fact in the rest:
   Dependabot proposes minor/patch bumps weekly as one grouped PR;
   majors stay separate PRs. `typescript` is `"6"` (major-only)
   because svelte-check does not support TypeScript 7 yet.
-- Bun itself: `engines.bun` (`>=1.5.0`) is the floor the code
-  requires (the view build's vendor minify is only correct on
-  Bun >= 1.5 and asserts it), while `.bun-version` (`1.5.0`) is
-  the exact version CI installs and `@types/bun` matches. A newer
+- Bun itself: `engines.bun` in `package.json` is the floor the
+  code requires (the view build's vendor minify is only correct
+  at or above it and asserts it), while `.bun-version` is the
+  exact version CI installs and `@types/bun` matches. A newer
   local Bun satisfies `engines`; CI still runs the pinned one
   until `.bun-version` and `@types/bun` are bumped together. The
   weekly pin-check workflow reports when the Bun/Electrobun/Hutch
@@ -74,12 +74,18 @@ and plain fact in the rest:
 
 CI runs on every push and PR to `main`, and can be started manually (`workflow_dispatch`) (`.github/workflows/ci.yml`):
 
-1. `bun run lint` — `bun lint` (Bun >= 1.5, rules in `bunfig.toml`), `bun check`, `svelte-check` and `bun fmt --check`, run concurrently by `tools/lint.ts` (each step's output printed whole under its header; any step failing fails the run). Zero errors **and zero warnings**. `no-unused-vars` is an error. New `window.*` globals and new `innerHTML` assignments warn (`no-restricted-syntax`): put new shared renderer state on `window.edexState`, and build DOM with `textContent`/DOM APIs (or escape every interpolation and justify the site with a per-site disable); pre-existing sites carry per-site disables with reasons and must not be copied.
+1. `bun run lint` — `bun lint` (pinned Bun, see `.bun-version`; rules in `bunfig.toml`), `bun check`, `svelte-check` and `bun fmt --check`, run concurrently by `tools/lint.ts` (each step's output printed whole under its header; any step failing fails the run). Zero errors **and zero warnings**. `no-unused-vars` is an error. New `window.*` globals and new `innerHTML` assignments warn (`no-restricted-syntax`): put new shared renderer state on `window.edexState`, and build DOM with `textContent`/DOM APIs (or escape every interpolation and justify the site with a per-site disable); pre-existing sites carry per-site disables with reasons and must not be copied.
 2. `bun run test:unit` — `bun test` over `tests/unit/`. `bun run test:coverage` adds Bun's coverage report; coverage is lib-heavy by design, so read it as a map of what is _not_ covered.
 3. `bun audit --audit-level=moderate`.
-4. Installer builds (`bun run build:stable`: view + worker bundles, then `hutch electrobun build --env=stable`, unsigned) as a matrix over Linux x64/arm64, Windows x64 and macOS arm64 — the non-Linux-x64 legs also run the unit tests on their own OS (Linux x64's run in the dedicated `test-unit` job above, which the build job depends on), and each leg uploads its installer with its `stable-*` update files (update.json, tar.zst payload, checksum.json) and a `SHA256SUMS` covering exactly those files (the macOS leg also uploads a `codesign.log` recording the bundle's signature state; reporting only, never a gate). Which legs are verified on real hardware is stated once, in the README's [Platform status](README.md#how-do-i-get-it). The verify step also arch-checks the bundled bun/CEF inside the update payload, not just the installer. Plus a launch smoke on the same four legs (gating on Linux x64, non-gating on the other legs until promoted per the criteria in `ci.yml`), which needs the installer-build job and downloads that leg's uploaded stable artifact instead of rebuilding it: it builds the dev app, boots both the dev build and the shipped stable installer (Xvfb on Linux), waits for the frontend to connect, and uploads the launch logs either way.
+4. Installer builds (`bun run build:stable`: view + worker bundles, then `hutch electrobun build --env=stable`, unsigned) as a matrix over Linux x64/arm64, Windows x64 and macOS arm64 — the non-Linux-x64 legs also run the unit tests on their own OS (Linux x64's run in the dedicated `test-unit` job above, which the build job depends on), and each leg uploads its installer with its `stable-*` update files (update.json, tar.zst payload, checksum.json) and a `SHA256SUMS` covering exactly those files (the macOS leg also uploads a `codesign.log` recording the bundle's signature state; reporting only, never a gate). Which legs are verified on real hardware is stated once, in the README's [Platform status](README.md#how-do-i-get-it). The verify step also arch-checks the bundled bun/CEF/launcher inside the update payload, not just the installer. Plus a launch smoke on the same four legs (gating on Linux x64, non-gating on the other legs until promoted per [Launch-smoke promotion](#launch-smoke-promotion) below), which needs the installer-build job and downloads that leg's uploaded stable artifact instead of rebuilding it: it builds the dev app, boots both the dev build and the shipped stable installer (Xvfb on Linux), waits for the frontend to connect, and uploads the launch logs either way.
 
 Run all of these locally before pushing. **Any PR that changes the UI must include before/after screenshots** (compare against the current release UI).
+
+### Launch-smoke promotion
+
+This section is the canonical statement of smoke gating, green and promotion; `ci.yml` only encodes it (the launch-smoke job's `continue-on-error`) and points here. Linux x64 is a PR gate. The other legs stay `continue-on-error` until promoted, per leg, in the PR that flips that leg's gating. Promotion requires citing **3 consecutive green runs of that leg on `main`** (run URLs + dates), with no fallback-launcher warning in those logs and screenshot evidence in the artifacts: both screenshots present on Linux/macOS; on Windows the capture is best-effort (PowerShell CopyFromScreen against the runner desktop session), so a missing/blank Windows screenshot does not block promotion if the PR says so and the logs are cited instead. **Green** means both smoke step outcomes are `success` in one run (the job's step summary prints `smoke verdict: GREEN`), not the job conclusion, which always reads success under `continue-on-error`. A run whose verdict is `NOT GREEN` or `NOT RUN` (a smoke step skipped) breaks the consecutive count for that leg.
+
+Until a leg is promoted, its green-run count is tracked in one GitHub issue per leg (title: `Launch-smoke promotion tracking: <slug>`), because the count otherwise lives nowhere durable. After each `main` run, comment on that leg's issue with: run URL, date, dev/stable smoke outcomes, the summary verdict, any fallback-launcher warning, and whether both screenshots are in the artifacts. The current count is the number of consecutive `GREEN` comments since the last `NOT GREEN`/`NOT RUN` one; the promotion PR cites the issue and the 3 runs. Do not promote a leg on fewer recorded runs because the missing ones were probably green — unrecorded is uncounted.
 
 ## PR rules
 

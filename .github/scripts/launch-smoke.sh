@@ -7,16 +7,21 @@
 # exactly that way once. Patterns stay narrow so warn logs do
 # not flake it. Also judged, from main-process logs/profile
 # only (no UI automation on the runners): the terminal
-# back-end and resolved shell logged their startup lines, a
-# second launch against the same profile is refused by the
+# back-end and resolved shell logged their startup lines, the
+# process shape is a relaunchable one (shape=bun-entry or
+# shape=launcher, never bun-without-entry/launcher-with-entry/
+# unknown), the sysinfo worker answered its first call
+# (EDEX_SI_STATS=1 below turns that log line on), a second
+# launch against the same profile is refused by the
 # single-instance lock, and first-run seeding wrote
-# settings.json/shortcuts.json into the profile. Not judged
-# here: relaunch and filesystem listing are renderer-RPC-only
-# with no main log line to grep, and global-shortcut success
-# has no positive log either (the renderer only warns on
-# failure, and whether renderer console reaches this log is
-# unverified) — a shortcut failure line therefore warns
-# instead of gating until main logs the registration result.
+# settings.json/shortcuts.json into the profile (macOS: or
+# into the real home's Application Support, see seed check).
+# Global shortcuts: main logs "Global shortcuts registered:
+# N (failed: M)"; when that line is present failed must be 0.
+# Its absence only warns — builds predating the line must not
+# fail this smoke for lacking it. Not judged here: relaunch
+# and filesystem listing are renderer-RPC-only with no main
+# log line to grep.
 #
 # Installer mode (EDEX_SMOKE_INSTALLER=1): the executable is
 # the self-extracting installer. It installs under the
@@ -34,7 +39,10 @@
 # Usage: launch-smoke.sh <log-file> <executable> [screenshot]
 # Env: RUNNER_OS, EDEX_SMOKE_HOME (profile root to reuse;
 #      default fresh temp), EDEX_SMOKE_ARGS (default
-#      --nointro), EDEX_SMOKE_INSTALLER (1 = installer mode).
+#      --nointro), EDEX_SMOKE_INSTALLER (1 = installer mode),
+#      EDEX_SMOKE_SYSINFO_WAIT / EDEX_SMOKE_SHORTCUT_WAIT
+#      (seconds to wait for those log lines; fixture tests
+#      shrink them, CI uses the defaults).
 set -u
 
 if [ "$#" -lt 2 ]; then
@@ -78,6 +86,15 @@ phase "start: launcher=$LAUNCHER runner_os=${RUNNER_OS:-<unset>} installer_mode=
 # the install records land under the real home instead of
 # the smoke profile, and the dump must show both.
 ORIGINAL_HOME="${HOME:-}"
+# Sysinfo worker first-response line is stats-gated in main;
+# turn it on for every launch this script makes (installer
+# auto-launch included) so the verdict can assert it.
+export EDEX_SI_STATS=1
+# Seed-check marker: on macOS the seed files may land in the
+# real home (below), where a previous smoke's files must not
+# count as this launch's seeding — only files newer than
+# this marker do.
+SEED_MARKER="$(mktemp)"
 # The executable as handed in (installer mode: the
 # self-extractor). On macOS this same path is the installed
 # launcher after in-place expansion, so keep it before
@@ -353,6 +370,37 @@ alive=1
 if ! kill -0 "$APP_PID" 2>/dev/null; then
     alive=0
 fi
+# Sysinfo/shortcut log wait, while the app is alive: the
+# worker's first answer and shortcut registration both trail
+# the frontend connect (panels mount, renderer registers),
+# and a slow runner (Windows PowerShell worker) can take
+# well past the 5s survival window. Bounded polls; the
+# verdict greps below judge what arrived. The shortcut line
+# gets only a short grace after sysinfo answers: its absence
+# is a warning (old builds), so waiting the full sysinfo cap
+# for it would tax every pre-line build.
+if [ "$alive" = "1" ]; then
+    sysinfo_wait="${EDEX_SMOKE_SYSINFO_WAIT:-30}"
+    waited=0
+    while [ "$waited" -lt "$sysinfo_wait" ] && ! grep_launch -q "systeminformation worker first response"; do
+        kill -0 "$APP_PID" 2>/dev/null || break
+        sleep 1
+        waited=$((waited + 1))
+    done
+    shortcut_wait="${EDEX_SMOKE_SHORTCUT_WAIT:-5}"
+    waited=0
+    while [ "$waited" -lt "$shortcut_wait" ] && ! grep_launch -qE "Global shortcuts registered: [0-9]+ \(failed: [0-9]+\)"; do
+        kill -0 "$APP_PID" 2>/dev/null || break
+        sleep 1
+        waited=$((waited + 1))
+    done
+    # Re-judge survival after the wait: dying during it is
+    # the same failure as dying in the survival window.
+    if ! kill -0 "$APP_PID" 2>/dev/null; then
+        alive=0
+    fi
+    phase "sysinfo/shortcut log wait done (alive=$alive)"
+fi
 # Screenshot for the promotion evidence (see ci.yml): best
 # effort on every OS, never a smoke failure — a missing/black
 # capture is judged by a human at promotion time, the log
@@ -425,14 +473,23 @@ fi
 # window opens, so a connected app must have left both in the
 # profile (the closest filesystem proof available without UI
 # automation; a real directory listing is renderer-RPC-only).
-# macOS only warns: the $HOME redirect is best-effort there
-# (NSHomeDirectory may ignore it), so an empty profile proves
-# nothing about seeding on that leg.
+# macOS: the $HOME redirect is best-effort there
+# (NSHomeDirectory may ignore it), so also search the real
+# home's Application Support — but only for files newer than
+# SEED_MARKER, so an earlier smoke's seeding there cannot
+# pass this launch. Still missing on macOS only warns: the
+# userData root itself is inferred on that leg.
 seed_status="skipped"
 if [ "$alive" = "1" ]; then
     seed_missing=""
+    seed_found_in=""
     for seed_name in settings.json shortcuts.json; do
-        if [ -z "$(find "$PROFILE_DIR" -name "$seed_name" 2>/dev/null | head -n 1)" ]; then
+        if [ -n "$(find "$PROFILE_DIR" -name "$seed_name" 2>/dev/null | head -n 1)" ]; then
+            seed_found_in="$seed_found_in $seed_name:profile"
+        elif [ "$RUNNER_OS" = "macOS" ] && [ -n "$ORIGINAL_HOME" ] && [ "$ORIGINAL_HOME" != "$PROFILE_DIR" ] &&
+            [ -n "$(find "$ORIGINAL_HOME/Library/Application Support" -maxdepth 6 -name "$seed_name" -newer "$SEED_MARKER" 2>/dev/null | head -n 1)" ]; then
+            seed_found_in="$seed_found_in $seed_name:real-home"
+        else
             seed_missing="$seed_missing $seed_name"
         fi
     done
@@ -443,7 +500,7 @@ if [ "$alive" = "1" ]; then
     else
         seed_status="fail"
     fi
-    phase "profile seed check: $seed_status${seed_missing:+ (missing:$seed_missing under $PROFILE_DIR)}"
+    phase "profile seed check: $seed_status${seed_found_in:+ (found:$seed_found_in)}${seed_missing:+ (missing:$seed_missing under $PROFILE_DIR)}"
 fi
 # Best effort: on Windows this kills the Git Bash job, which
 # may or may not take the app's child processes with it; the
@@ -481,10 +538,37 @@ if ! grep_launch -q "Shell found at"; then
     echo "::error::shell never resolved (no 'Shell found at' in $LOG)"
     status=1
 fi
-# Shortcut registration: warn-only (see header) — there is no
-# positive main log to assert success from yet.
+# Process shape: main logs it unconditionally at boot, and
+# only bun-entry/launcher can relaunch. The trailing-space
+# anchor keeps launcher-with-entry/bun-without-entry from
+# matching the good prefix.
+if ! grep_launch -qE "Process: shape=(bun-entry|launcher)([[:space:]]|$)"; then
+    echo "::error::process shape is not bun-entry/launcher (see 'Process: shape=' line in $LOG)"
+    status=1
+fi
+# Sysinfo worker: first answered call, logged under
+# EDEX_SI_STATS (exported above). A connected frontend whose
+# worker never answered means the panels' data path is dead
+# behind a live window.
+if ! grep_launch -qE "systeminformation worker first response [0-9]+ms after spawn"; then
+    echo "::error::sysinfo worker never answered (no 'systeminformation worker first response' in $LOG)"
+    status=1
+fi
+# Shortcut registration: the main log line, when present,
+# must report zero failures (last line wins — it is the
+# current registration state). Absent line warns only: builds
+# predating it must not fail for lacking it (see header).
+shortcut_failed="$(grep_launch -oE "Global shortcuts registered: [0-9]+ \(failed: [0-9]+\)" | tail -n 1 | sed -E 's/.*\(failed: ([0-9]+)\)/\1/' || true)"
+if [ -n "$shortcut_failed" ]; then
+    if [ "$shortcut_failed" != "0" ]; then
+        echo "::error::global shortcut registration failed for $shortcut_failed shortcut(s) (see 'Global shortcuts registered' in $LOG)"
+        status=1
+    fi
+else
+    echo "::warning::no 'Global shortcuts registered' line in $LOG (pre-line build, or registration never ran; not a smoke failure)"
+fi
 if grep_launch -qE "Failed to register shortcuts|Could not register shortcuts"; then
-    echo "::warning::global shortcut registration reported failure in $LOG (non-gating until main logs the registration result)"
+    echo "::warning::global shortcut registration reported failure in $LOG (renderer-side line; the main log line above is the gate)"
 fi
 if [ "$second_instance" = "fail" ]; then
     echo "::error::second launch was not refused by the single-instance lock (see second-instance log in $LOG)"
@@ -494,7 +578,7 @@ if [ "$seed_status" = "fail" ]; then
     echo "::error::first-run seeding did not write settings.json/shortcuts.json into the profile (see profile seed check in $LOG)"
     status=1
 elif [ "$seed_status" = "warn" ]; then
-    echo "::warning::profile seed files not found under the smoke profile (macOS HOME redirect is best-effort; not a smoke failure)"
+    echo "::warning::profile seed files not found under the smoke profile or fresh in the real home's Application Support (macOS HOME redirect is best-effort; not a smoke failure)"
 fi
 # After the verdict greps: dump text must not feed them.
 if [ "$status" -ne 0 ] && [ "$RUNNER_OS" = "macOS" ] && [ "${EDEX_SMOKE_INSTALLER:-}" = "1" ]; then

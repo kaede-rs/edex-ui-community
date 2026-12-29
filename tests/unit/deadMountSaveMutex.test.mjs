@@ -56,12 +56,11 @@ test("mount roots: refresh keys spelled roots only, never sync-realpaths a mount
     assert.equal(caps.isKnownMount("/mnt/other"), false);
 });
 
-test("editor save: concurrent saves to one file serialize, next save still works", async (t) => {
-    // win32: rename-over needs the pinned handle closed first
-    // (sharing violation otherwise) and identity is dev/ino/nlink
-    // as NTFS reports it; that interleaving is not yet exercised
-    // on the Windows leg, so this asserts the POSIX shape only.
-    if (process.platform === "win32") return t.skip("POSIX rename semantics");
+test("editor save: concurrent saves to one file serialize, next save still works", async () => {
+    // Runs on win32 too: the write path closes the pinned
+    // handle before rename-over (sharing violation otherwise)
+    // and identity is dev/ino/nlink as NTFS reports it. The
+    // Windows CI leg is the real exercise; not run locally.
     const home = tmpDir("edex-save-mutex-");
     const target = path.join(home, "note.txt");
     fs.writeFileSync(target, "orig");
@@ -86,11 +85,10 @@ test("editor save: concurrent saves to one file serialize, next save still works
     }
 });
 
-test("editor save: concurrent save-after-delete both land", async (t) => {
-    // win32: recreation is temp + link() failing EEXIST if the
-    // file reappeared; NTFS hardlinks work, but the link/unlink
-    // race against a just-recreated file is unverified there.
-    if (process.platform === "win32") return t.skip("POSIX link semantics");
+test("editor save: concurrent save-after-delete both land", async () => {
+    // Runs on win32 too: recreation is temp + link() failing
+    // EEXIST if the file reappeared, and NTFS hardlinks need
+    // no privilege. Windows CI leg exercises it for real.
     const home = tmpDir("edex-save-recreate-");
     const target = path.join(home, "note.txt");
     fs.writeFileSync(target, "orig");
@@ -110,12 +108,11 @@ test("editor save: concurrent save-after-delete both land", async (t) => {
     assert.equal(fs.readFileSync(target, "utf-8"), "after");
 });
 
-test("editor save: a held confirm for one file does not block saving another", async (t) => {
-    // win32: the .bashrc config target is judged under case-folded
-    // path matching (and possible 8.3 spellings); per-file
-    // serialization itself is platform-neutral, the confirm
-    // routing for this fixture is not yet verified there.
-    if (process.platform === "win32") return t.skip("POSIX path semantics");
+test("editor save: a held confirm for one file does not block saving another", async () => {
+    // Runs on win32 too: .bashrc is a dot-segment config
+    // target under case-folded matching there as well, and
+    // per-file serialization is platform-neutral. Windows CI
+    // leg exercises the confirm routing for real.
     const home = tmpDir("edex-save-parallel-");
     const config = path.join(home, ".bashrc");
     const note = path.join(home, "note.txt");

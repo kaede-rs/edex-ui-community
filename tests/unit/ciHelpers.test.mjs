@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { posixOnlyOptions, root } from "./ciTestHelpers.mjs";
 
 // .github/scripts/ci-helpers.sh: candidate discovery extracted from
 // ci.yml. Fallback picks must warn with the real name; bun/helper
@@ -12,11 +14,8 @@ import { execFileSync, spawnSync } from "node:child_process";
 // themselves exercise these helpers for real, which substitutes
 // for the fixture tests. The CI config pins at the bottom are
 // plain string asserts and run on win32 too.
-const root = path.join(import.meta.dirname, "..", "..");
 const helpers = path.join(root, ".github", "scripts", "ci-helpers.sh");
-const posixOnly = {
-    skip: process.platform === "win32" ? "win32: ci-helpers.sh needs /bin/bash + POSIX exec bits; CI実走で代替" : false,
-};
+const posixOnly = posixOnlyOptions("win32: ci-helpers.sh needs /bin/bash + POSIX exec bits; CI実走で代替");
 
 function run(script, env = {}) {
     return execFileSync("/bin/bash", ["-c", `. ${JSON.stringify(helpers)}\n${script}`], {
@@ -143,6 +142,7 @@ test("verify-artifacts.sh: exact set + arch passes; prefix/arch/extra-stable/SHA
     fs.mkdirSync(path.join(stage, "bin", "cef"), { recursive: true });
     fs.writeFileSync(path.join(stage, "installer"), "fake installer\n");
     fs.writeFileSync(path.join(stage, "bin", "bun"), "fake bun\n");
+    fs.writeFileSync(path.join(stage, "bin", "launcher"), "fake launcher\n");
     fs.writeFileSync(path.join(stage, "bin", "cef", "libcef.so"), "fake cef\n");
     execFileSync("tar", ["-czf", path.join(artifacts, "linux-x64-eDEX-Setup.tar.gz"), "-C", stage, "./installer"]);
     const payloadTar = execFileSync("tar", ["-cf", "-", "-C", stage, "bin"]);
@@ -186,6 +186,23 @@ test("verify-artifacts.sh: exact set + arch passes; prefix/arch/extra-stable/SHA
     assert.match(ok.stdout, /installer arch report: .*ASCII/);
     assert.match(ok.stdout, /bundled binary arch-checked: bin\/bun/);
     assert.match(ok.stdout, /bundled binary arch-checked: bin\/cef\/libcef\.so/);
+    assert.match(ok.stdout, /bundled binary arch-checked: bin\/launcher/);
+
+    // Payload without a launcher: the binary the OS starts is
+    // arch-checked too, so its absence fails closed.
+    fs.rmSync(path.join(stage, "bin", "launcher"));
+    const noLauncherTar = execFileSync("tar", ["-cf", "-", "-C", stage, "bin"]);
+    execFileSync("zstd", ["-q", "-f", "-o", path.join(artifacts, "stable-linux-x64-v1.tar.zst")], {
+        input: noLauncherTar,
+    });
+    const noLauncher = runVerify(good);
+    assert.equal(noLauncher.status, 1, noLauncher.stdout + noLauncher.stderr);
+    assert.match(noLauncher.stdout, /or launcher \(0 member\(s\)\) to arch-check/);
+    fs.writeFileSync(path.join(stage, "bin", "launcher"), "fake launcher\n");
+    const restoredTar = execFileSync("tar", ["-cf", "-", "-C", stage, "bin"]);
+    execFileSync("zstd", ["-q", "-f", "-o", path.join(artifacts, "stable-linux-x64-v1.tar.zst")], {
+        input: restoredTar,
+    });
 
     const badPrefix = runVerify([good[0], "win-x64-", good[2], good[3]]);
     assert.equal(badPrefix.status, 1);
@@ -437,6 +454,39 @@ test("verify-bun-binary.sh: matrix platform without a pin fails closed, others w
     const other = runVerify("macOS", "X64");
     assert.equal(other.status, 0, other.stdout + other.stderr);
     assert.match(other.stdout, /::warning::no pinned bun binary sha256 for darwin-x64/);
+
+    // Hash before execution: a fake bun whose --version would
+    // leave a marker must not run at all when its hash does
+    // not match the pin (or the pin is missing on a matrix
+    // platform); with the correct pin it runs and the version
+    // check is what fails.
+    const marker = path.join(dir, "bun-executed");
+    const fakeBun = path.join(dir, "fake-bun");
+    fs.writeFileSync(fakeBun, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\necho 9.9.9\n`);
+    fs.chmodSync(fakeBun, 0o755);
+    const runFake = () =>
+        spawnSync("/bin/bash", [".github/scripts/verify-bun-binary.sh"], {
+            cwd: dir,
+            encoding: "utf8",
+            env: { ...process.env, BUN_BIN: fakeBun, RUNNER_OS: "Linux", RUNNER_ARCH: "X64" },
+        });
+    const noPin = runFake();
+    assert.equal(noPin.status, 1, noPin.stdout + noPin.stderr);
+    assert.match(noPin.stdout, /no pinned bun binary sha256 for matrix platform linux-x64/);
+    assert.equal(fs.existsSync(marker), false, "unpinned matrix bun never executed");
+
+    fs.writeFileSync(path.join(dir, ".github", "bun-binary-sha256.txt"), `linux-x64 ${"0".repeat(64)}\n`);
+    const badHash = runFake();
+    assert.equal(badHash.status, 1, badHash.stdout + badHash.stderr);
+    assert.match(badHash.stdout, /bun binary sha256 mismatch for linux-x64/);
+    assert.equal(fs.existsSync(marker), false, "hash-mismatched bun never executed, not even --version");
+
+    const fakeHash = createHash("sha256").update(fs.readFileSync(fakeBun)).digest("hex");
+    fs.writeFileSync(path.join(dir, ".github", "bun-binary-sha256.txt"), `linux-x64 ${fakeHash}\n`);
+    const badVersion = runFake();
+    assert.equal(badVersion.status, 1, badVersion.stdout + badVersion.stderr);
+    assert.match(badVersion.stdout, /bun version is 9\.9\.9/);
+    assert.equal(fs.existsSync(marker), true, "hash-verified bun is executed for the version check");
 });
 
 test("CI matrix is defined once; cache restore-keys prefix-matches its key", () => {
