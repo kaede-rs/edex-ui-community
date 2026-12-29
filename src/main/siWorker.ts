@@ -52,14 +52,14 @@ self.onmessage = async (event: MessageEvent<SiRequest>) => {
         const parsed = safeParseSysinfoCall(msg?.type, msg?.args === undefined ? [] : msg.args);
         if (!parsed.success) throw new Error(parsed.issues[0].message);
         const { type, args } = parsed.output;
-        // Process views and the trimmed full-list/connection
-        // shapes are computed worker-side for the same clone
-        // reason; main re-transforms idempotently, fail-closed.
+        // Every result is trimmed worker-side (process views,
+        // connection rows, and the per-type consumer fields in
+        // lib/sysinfoViews) so identity fields like serial/UUID
+        // never cross the clone boundary; main re-transforms
+        // idempotently, fail-closed.
         const result = isProcessViewType(type)
             ? transformSysinfoResult(type, await siCall("processes", []))
-            : type === "processes" || type === "networkConnections"
-              ? transformSysinfoResult(type, await siCall(type, args))
-              : await siCall(type, args);
+            : transformSysinfoResult(type, await siCall(type, args));
         self.postMessage({ id: msg?.id, ok: true, result });
     } catch (err) {
         if (msg && msg.id !== undefined) {

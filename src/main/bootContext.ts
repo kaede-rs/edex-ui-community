@@ -30,6 +30,7 @@ export interface BootSettings {
     env: Record<string, string>;
     pingAddr: string;
     externalIpLookup: boolean;
+    connectivityPing: boolean;
     geoIpLookup: boolean;
     updateCheck: boolean;
     maxmindAccountId: string;
@@ -170,8 +171,9 @@ export interface BootContext {
     writeFileAtomicSync: (file: string, data: string, options?: { mode?: number }) => void;
     fsCaps: FsCapabilities;
     // Main -> renderer push over the RPC registry; false when no
-    // window/RPC exists yet (callers treat it as a no-op).
-    pushToRenderer: (channel: string, ...args: unknown[]) => boolean;
+    // window/RPC exists yet (callers treat it as a no-op), or a
+    // promise resolving false when delivery fails asynchronously.
+    pushToRenderer: (channel: string, ...args: unknown[]) => boolean | Promise<boolean>;
     getAllDisplays: () => DisplayInfo[];
     getPrimaryDisplay: () => DisplayInfo;
     // OS-global shortcut registration for the shortcuts bridge;

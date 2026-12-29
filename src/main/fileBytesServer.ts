@@ -225,14 +225,40 @@ function ensureServer(): number {
                 }
                 const fontPath = path.join(fontsDir, fontMatch[2] as string);
                 // A symlink swapped into the fonts dir must not
-                // serve files outside it.
+                // serve files outside it. realpath-then-open alone
+                // races: a swap between the two redirects the open.
+                // Pin like the bytes/media routes — stat the
+                // resolved path, open, and require the handle's
+                // dev/ino to match — then re-resolve: a swap
+                // between realpath and stat makes the stat follow
+                // the new target, so only the second resolution
+                // proving the pinned inode still resolves inside
+                // the fonts dir closes the window.
                 const real = await fs.promises.realpath(fontPath).catch(() => null);
                 const realDir = await fs.promises.realpath(fontsDir).catch(() => null);
                 if (!real || !realDir || path.dirname(real) !== realDir) {
                     return textResponse("not found", 404);
                 }
-                const opened = await openChecked(real);
+                const resolvedStat = await fs.promises.stat(real).catch(() => null);
+                if (!resolvedStat) return textResponse("not found", 404);
+                const opened = await openChecked(real, {
+                    dev: resolvedStat.dev,
+                    ino: resolvedStat.ino,
+                    nlink: resolvedStat.nlink,
+                });
                 if (!opened) return textResponse("not found", 404);
+                const reverified = await fs.promises.realpath(fontPath).catch(() => null);
+                const reverifiedStat = reverified ? await fs.promises.stat(reverified).catch(() => null) : null;
+                if (
+                    !reverified ||
+                    path.dirname(reverified) !== realDir ||
+                    !reverifiedStat ||
+                    reverifiedStat.dev !== opened.stat.dev ||
+                    reverifiedStat.ino !== opened.stat.ino
+                ) {
+                    await opened.handle.close().catch(() => {});
+                    return textResponse("not found", 404);
+                }
                 return streamResponse(req, opened, 0, opened.stat.size, {
                     ...SECURITY_HEADERS,
                     "content-type": "font/woff2",

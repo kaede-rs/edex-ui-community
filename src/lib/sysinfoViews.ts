@@ -41,7 +41,70 @@ export function processFullBundle(value: unknown): Record<string, unknown> {
     return { processes: transformSysinfoResult("processes", value), ...processViewsBundle(value) };
 }
 
+// Consumer fields per type, from the renderer call sites
+// (src/types/globals.d.ts SiProxy shapes): everything else si
+// returns — serial/UUID/assetTag on system/chassis/battery/
+// blockDevices, MAC-adjacent ip6/dhcp on interfaces, argv-adjacent
+// extras — never reaches the renderer or main's cache. Adding a
+// renderer field means adding it here, or it reads undefined.
+const OBJECT_FIELDS: Record<string, readonly string[]> = {
+    system: ["manufacturer", "model"],
+    chassis: ["type"],
+    cpu: ["manufacturer", "brand", "cores"],
+    battery: ["hasBattery", "isCharging", "acConnected", "percent"],
+    mem: ["total", "free", "used", "active", "available", "swapused", "swaptotal"],
+    cpuCurrentSpeed: ["avg", "max"],
+    // main rides along for main's sensorless detection
+    // (hasCpuTemperature); the renderer reads max only.
+    cpuTemperature: ["main", "max"],
+};
+
+const ROW_FIELDS: Record<string, readonly string[]> = {
+    networkStats: ["tx_sec", "rx_sec", "tx_bytes", "rx_bytes"],
+    fsSize: ["mount", "use", "size", "used"],
+    blockDevices: ["mount", "type", "removable", "label", "name"],
+};
+
+// Pick present keys only: an absent si field must stay absent
+// (renderer undefined checks), not become an explicit undefined.
+function pickFields(value: unknown, fields: readonly string[]): Record<string, unknown> {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+    const record = value as Record<string, unknown>;
+    const picked: Record<string, unknown> = {};
+    for (const field of fields) {
+        if (Object.hasOwn(record, field)) picked[field] = record[field];
+    }
+    return picked;
+}
+
+function trimObjectResult(type: string, value: unknown): unknown {
+    if (type === "currentLoad") {
+        const cpus = (value as { cpus?: unknown } | null)?.cpus;
+        if (!Array.isArray(cpus)) return {};
+        return { cpus: cpus.map((cpu) => pickFields(cpu, ["load"])) };
+    }
+    return pickFields(value, OBJECT_FIELDS[type] as readonly string[]);
+}
+
+function trimRowResult(type: string, value: unknown): unknown {
+    if (!Array.isArray(value)) return [];
+    if (type === "networkInterfaces") {
+        // Netstat reads mac only as present/absent when picking an
+        // interface; the address itself is a stable identifier the
+        // renderer never displays, so ship the presence bit in its
+        // place (same string shape, emptiness semantics kept).
+        return value.map((row) => {
+            const picked = pickFields(row, ["iface", "operstate", "internal", "ip4", "mac"]);
+            if (typeof picked.mac === "string" && picked.mac !== "") picked.mac = "present";
+            return picked;
+        });
+    }
+    return value.map((row) => pickFields(row, ROW_FIELDS[type] as readonly string[]));
+}
+
 export function transformSysinfoResult(type: string, value: unknown): unknown {
+    if (type === "currentLoad" || type in OBJECT_FIELDS) return trimObjectResult(type, value);
+    if (type === "networkInterfaces" || type in ROW_FIELDS) return trimRowResult(type, value);
     if (type === "networkConnections") {
         // Sole consumer (LocationGlobe) reads peeraddress+state
         // of ESTABLISHED rows; si rows also carry local

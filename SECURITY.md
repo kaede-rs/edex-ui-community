@@ -231,10 +231,13 @@ Within that model, these behaviours are deliberate and unconfirmed:
   polling. It sends no payload beyond the TCP handshake, and
   the bridge refuses any target other than the configured
   `pingAddr` (or the `1.1.1.1` default) and any port other
-  than 80, so it cannot be used as a LAN probe. There is no
-  separate off switch; `pingAddr` can be pointed at another
-  host in `settings.json` (changing it from settings asks for
-  confirmation).
+  than 80, so it cannot be used as a LAN probe. Set
+  `"connectivityPing": false` in `settings.json` to disable it
+  entirely (the bridge then refuses ping calls; re-enabling it
+  from settings asks for confirmation, and saving settings
+  without the key preserves a stored opt-out). `pingAddr` can
+  also be pointed at another host in `settings.json` (changing
+  it from settings asks for confirmation).
 
 ## Residual build-toolchain trust (accepted, not verified here)
 

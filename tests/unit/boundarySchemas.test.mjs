@@ -106,8 +106,8 @@ test("settingsSchema verdicts over the case table", () => {
     }
 });
 
-test("settingsSchema covers all 33 settings keys", () => {
-    assert.equal(Object.keys(settingSchemas).length, 33);
+test("settingsSchema covers all 34 settings keys", () => {
+    assert.equal(Object.keys(settingSchemas).length, 34);
 });
 
 test("settingsSchema normalizes env and shellArgs like loadSettings", () => {

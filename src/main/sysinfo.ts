@@ -15,7 +15,11 @@ import {
     transformSysinfoResult,
 } from "../lib/sysinfoViews.js";
 
-type SysinfoPush = (channel: string, payload: unknown) => void;
+// False (or a promise resolving false) = delivery failed; the
+// poller resends the diff instead of waiting for the heartbeat.
+type SysinfoPush = (channel: string, payload: unknown) => boolean | Promise<boolean> | void;
+
+type SysinfoUpdate = { value: unknown; intervalMs: number };
 
 type SysinfoLogger = Record<"info" | "warn" | "error", (...args: unknown[]) => void>;
 
@@ -181,6 +185,9 @@ export class SysinfoService {
         lastPushedValue: new Map<string, unknown>(),
         lastPushedAt: new Map<string, number>(),
         ticking: false,
+        pushRetryTimer: null as NodeJS.Timeout | null,
+        pushRetryPayload: null as Record<string, SysinfoUpdate> | null,
+        pushRetryAttempt: 0,
     };
 
     constructor(push: SysinfoPush, options: SysinfoServiceOptions = {}) {
@@ -247,6 +254,7 @@ export class SysinfoService {
         // Fresh values immediately, not at the next panel poll.
         this.poller.lastRunAt.clear();
         this.poller.lastPushedValue.clear();
+        this.cancelPushRetry();
         this.setPollerActive(this.poller.active);
         void this.pollTick();
     }
@@ -655,10 +663,9 @@ export class SysinfoService {
                 ]);
                 if (type === "processesViews") return processViewsBundle(raw);
                 if (type === "processesFull") return processFullBundle(raw);
-                if (isProcessViewType(type) || type === "processes" || type === "networkConnections") {
-                    return transformSysinfoResult(type, raw);
-                }
-                return raw;
+                // Fallback mirrors the worker trim for every type,
+                // so main's cache never holds serial/UUID fields.
+                return transformSysinfoResult(type, raw);
             } finally {
                 clearTimeout(timer);
                 if (rejectPending) this.fallbackPending.delete(rejectPending);
@@ -706,15 +713,12 @@ export class SysinfoService {
 
     // Trimmed views are computed worker-side (lib/sysinfoViews)
     // so the full list never clones into main; this re-transform
-    // is the fail-closed check on what arrived (idempotent on
-    // trimmed views, and the path raw execute-seam results take).
-    // A bundle value unwraps to the requested view first.
+    // is the fail-closed check on what arrived, for every type
+    // (idempotent on trimmed views, and the path raw
+    // execute-seam results take). A bundle value unwraps to the
+    // requested view first.
     private transformResult(type: string, value: unknown): unknown {
-        if (
-            (type === "processes" || isProcessViewType(type) || type === "networkConnections") &&
-            value !== null &&
-            typeof value === "object"
-        ) {
+        if (value !== null && typeof value === "object") {
             let views = this.transformMemo.get(value);
             if (!views) {
                 views = new Map();
@@ -730,7 +734,7 @@ export class SysinfoService {
             }
             return views.get(type);
         }
-        return value;
+        return transformSysinfoResult(type, value);
     }
 
     // One cached/deduped sysinfo call, shared by call() and the
@@ -870,26 +874,114 @@ export class SysinfoService {
             // untouched so reactivation diffs against what the
             // renderer actually saw.
             if (this.disposed || !poller.subscribed || !poller.active) return;
-            const changed: Record<string, { value: unknown; intervalMs: number }> = {};
-            for (const [key, update] of Object.entries(updates)) {
-                const diff = diffPushValue(poller.lastPushedValue.get(key), update.value);
-                // Heartbeat: unchanged values re-push at most every 30s so renderer staleness expiry (fallback
-                // to call() if poller dies) does not fire for legitimately static data.
-                const heartbeat = Date.now() - (poller.lastPushedAt.get(key) || 0) >= 30000;
-                if (diff.changed || heartbeat) {
-                    poller.lastPushedValue.set(key, diff.value);
-                    poller.lastPushedAt.set(key, Date.now());
-                    changed[key] = update;
-                }
-            }
-            if (Object.keys(changed).length) {
-                this.siPushes++;
-                this.push("edex:sysinfo:update", changed);
-            }
+            this.pushChangedUpdates(updates);
         } finally {
             poller.ticking = false;
             this.schedulePollTimer();
         }
+    }
+
+    // Diff-gate one tick's updates and push the changed subset.
+    // lastPushed* is recorded before delivery so a concurrent tick
+    // diffs against the newest value; a failed delivery rewinds
+    // lastPushedAt (heartbeat resends on the next due tick) and
+    // retries the same payload shortly, because a static entry
+    // (1h interval) would otherwise wait for the 30s heartbeat —
+    // or its next poll — with the renderer missing the update.
+    private pushChangedUpdates(updates: Record<string, SysinfoUpdate>): void {
+        const poller = this.poller;
+        const changed: Record<string, SysinfoUpdate> = {};
+        for (const [key, update] of Object.entries(updates)) {
+            const diff = diffPushValue(poller.lastPushedValue.get(key), update.value);
+            // Heartbeat: unchanged values re-push at most every 30s so renderer staleness expiry (fallback
+            // to call() if poller dies) does not fire for legitimately static data.
+            const heartbeat = Date.now() - (poller.lastPushedAt.get(key) || 0) >= 30000;
+            if (diff.changed || heartbeat) {
+                poller.lastPushedValue.set(key, diff.value);
+                poller.lastPushedAt.set(key, Date.now());
+                changed[key] = update;
+            }
+        }
+        if (Object.keys(changed).length) this.deliverPush(changed, 0);
+    }
+
+    private deliverPush(payload: Record<string, SysinfoUpdate>, attempt: number): void {
+        this.siPushes++;
+        let result: boolean | Promise<boolean> | void;
+        try {
+            result = this.push("edex:sysinfo:update", payload);
+        } catch {
+            this.onPushFailed(payload, attempt);
+            return;
+        }
+        if (result && typeof (result as Promise<boolean>).then === "function") {
+            void Promise.resolve(result).then(
+                (delivered) => {
+                    if (delivered === false) this.onPushFailed(payload, attempt);
+                    else this.onPushDelivered(payload);
+                },
+                () => this.onPushFailed(payload, attempt)
+            );
+        } else if (result === false) {
+            this.onPushFailed(payload, attempt);
+        } else {
+            this.onPushDelivered(payload);
+        }
+    }
+
+    private onPushDelivered(payload: Record<string, SysinfoUpdate>): void {
+        // Only keys still holding this payload's value: a newer
+        // tick may have superseded some while delivery settled.
+        for (const [key, update] of Object.entries(payload)) {
+            if (this.poller.lastPushedValue.get(key) === update.value) {
+                this.poller.lastPushedAt.set(key, Date.now());
+            }
+        }
+    }
+
+    private onPushFailed(payload: Record<string, SysinfoUpdate>, attempt: number): void {
+        for (const [key, update] of Object.entries(payload)) {
+            if (this.poller.lastPushedValue.get(key) === update.value) {
+                this.poller.lastPushedAt.delete(key);
+            }
+        }
+        // Bounded retry: a permanently gone renderer must not be
+        // pushed at forever; after the retries the rewound
+        // lastPushedAt lets the next due tick/heartbeat resend,
+        // and the renderer's staleness fallback covers static keys.
+        if (attempt >= 3 || this.disposed || !this.poller.subscribed || !this.poller.active) return;
+        // Merge into the pending retry (newer keys win): a second
+        // failed payload must not evict the first one's static
+        // keys, which have no near due tick to resend them.
+        this.poller.pushRetryPayload = { ...this.poller.pushRetryPayload, ...payload };
+        this.poller.pushRetryAttempt = Math.max(this.poller.pushRetryAttempt, attempt);
+        if (this.poller.pushRetryTimer) return;
+        this.poller.pushRetryTimer = setTimeout(() => {
+            this.poller.pushRetryTimer = null;
+            const pending = this.poller.pushRetryPayload;
+            const pendingAttempt = this.poller.pushRetryAttempt;
+            this.poller.pushRetryPayload = null;
+            this.poller.pushRetryAttempt = 0;
+            if (!pending || this.disposed || !this.poller.subscribed || !this.poller.active) return;
+            // Drop keys a newer push superseded; resending the
+            // stale value would regress the renderer.
+            const current = Object.entries(pending).filter(
+                ([key, update]) => this.poller.lastPushedValue.get(key) === update.value
+            );
+            if (!current.length) return;
+            this.deliverPush(
+                current.length === Object.keys(pending).length ? pending : Object.fromEntries(current),
+                pendingAttempt + 1
+            );
+        }, 500);
+        this.poller.pushRetryTimer.unref();
+    }
+
+    private cancelPushRetry(): void {
+        if (this.poller.pushRetryTimer) clearTimeout(this.poller.pushRetryTimer);
+        this.poller.pushRetryTimer = null;
+        this.poller.pushRetryPayload = null;
+        this.poller.pushRetryAttempt = 0;
     }
 
     // Wake at next due entry, not every 250ms: whole-second grid makes due times exact. Recomputed
@@ -933,9 +1025,14 @@ export class SysinfoService {
         this.poller.active = active;
         if (active && this.poller.subscribed) {
             void this.pollTick();
-        } else if (!active && this.poller.timer) {
-            clearTimeout(this.poller.timer);
-            this.poller.timer = null;
+        } else if (!active) {
+            // Hidden/disposed: no retry pushes; the rewound
+            // lastPushedAt resends via heartbeat on reactivation.
+            this.cancelPushRetry();
+            if (this.poller.timer) {
+                clearTimeout(this.poller.timer);
+                this.poller.timer = null;
+            }
         }
     }
 }

@@ -84,10 +84,10 @@ test("poller pushes changed values once, diff-gated, exact payload shape", async
     const svc = fakeService(async (type) => {
         if (type === "currentLoad") {
             loadExecutions++;
-            return { currentLoad: load };
+            return { currentLoad: load, cpus: [{ load }] };
         }
         if (type === "processesViews") return { all: 0, list: [] };
-        if (type === "networkStats") return [{ iface: "eth0" }];
+        if (type === "networkStats") return [{ iface: "eth0", tx_sec: 1, rx_sec: 2, tx_bytes: 3, rx_bytes: 4 }];
         return {};
     }, pushes);
     try {
@@ -104,8 +104,11 @@ test("poller pushes changed values once, diff-gated, exact payload shape", async
         );
         for (const { channel } of pushes) assert.equal(channel, "edex:sysinfo:update");
         const first = Object.assign({}, ...pushes.map((p) => p.payload));
-        assert.deepEqual(first.currentLoad, { value: { currentLoad: 1 }, intervalMs: 1000 });
-        assert.deepEqual(first["networkStats:eth0"], { value: [{ iface: "eth0" }], intervalMs: 1000 });
+        assert.deepEqual(first.currentLoad, { value: { cpus: [{ load: 1 }] }, intervalMs: 1000 });
+        assert.deepEqual(first["networkStats:eth0"], {
+            value: [{ tx_sec: 1, rx_sec: 2, tx_bytes: 3, rx_bytes: 4 }],
+            intervalMs: 1000,
+        });
         assert.deepEqual(first.processesCount, { value: { all: 0 }, intervalMs: 2000 });
 
         // Next 1s tick runs but unchanged values are not
@@ -121,7 +124,7 @@ test("poller pushes changed values once, diff-gated, exact payload shape", async
         load = 2;
         await timers.advance(1000);
         const later = Object.assign({}, ...pushes.slice(before).map((p) => p.payload));
-        assert.deepEqual(later.currentLoad, { value: { currentLoad: 2 }, intervalMs: 1000 });
+        assert.deepEqual(later.currentLoad, { value: { cpus: [{ load: 2 }] }, intervalMs: 1000 });
     } finally {
         svc.dispose();
         timers.restore();

@@ -617,6 +617,17 @@ async function showMessageBoxWithTimeout(title: string, message: string): Promis
     await Promise.race([dialog, timeout]);
 }
 
+// A stray rejection is logged, not fatal: the operation that
+// rejected already failed in isolation (a best-effort push, poll
+// or watcher the caller did not await), and unlike an uncaught
+// synchronous throw it does not leave shared state mid-mutation.
+// Killing the app for it turned any missed .catch in a background
+// path into a full crash with dialog. Boot-critical failures are
+// awaited inside boot()'s own try/catch and stay fatal there.
+export function logUnhandledRejection(err: unknown, logger: Pick<BootLogger, "error"> = log): void {
+    logger.error("Unhandled promise rejection (continuing):", err);
+}
+
 function installFatalHandlers(shutdown: () => Promise<void>, lock: InstanceLock): void {
     // Crash path: log, tell user, tear down, exit — exactly once, never a black window with dead main.
     let uncaughtHandled = false;
@@ -636,9 +647,7 @@ function installFatalHandlers(shutdown: () => Promise<void>, lock: InstanceLock)
         });
     };
     process.on("uncaughtException", fatalExit);
-    // A stray rejected promise must take the same teardown path
-    // instead of Bun's bare exit without lock/shutdown cleanup.
-    process.on("unhandledRejection", fatalExit);
+    process.on("unhandledRejection", (err) => logUnhandledRejection(err));
     process.on("exit", () => lock.release());
 }
 

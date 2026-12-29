@@ -73,9 +73,25 @@ interface LockRecord {
     createdAt: number;
 }
 
+function legacyLockRecord(pid: unknown): LockRecord | null {
+    // pid must be a plausible process id: kill(-1, 0) probes the
+    // whole process group and a fractional/huge pid is not a holder.
+    if (typeof pid === "number" && Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff) {
+        return { pid, token: "", startTime: null, createdAt: 0 };
+    }
+    return null;
+}
+
 function parseLockRecord(raw: string): LockRecord | null {
     try {
-        const parsed = JSON.parse(raw) as Partial<LockRecord>;
+        const parsed = JSON.parse(raw) as Partial<LockRecord> | number | string | null;
+        // Legacy plain-pid lockfile (pre-identity format): "1234"
+        // is valid JSON, so it parses as a number and never reaches
+        // the catch below. A bare number (or a quoted one) is the
+        // legacy pid, not a malformed record.
+        if (typeof parsed === "number") return legacyLockRecord(parsed);
+        if (typeof parsed === "string") return legacyLockRecord(Number(parsed.trim()));
+        if (!parsed || typeof parsed !== "object") return null;
         // pid must be a plausible process id: kill(-1, 0) probes the
         // whole process group and a fractional/huge pid is not a holder.
         if (
@@ -93,10 +109,9 @@ function parseLockRecord(raw: string): LockRecord | null {
             };
         }
     } catch {
-        // Legacy plain-pid lockfile (pre-identity format).
-        const pid = Number.parseInt(raw.trim(), 10);
-        if (Number.isInteger(pid) && pid > 0 && pid <= 0x7fffffff)
-            return { pid, token: "", startTime: null, createdAt: 0 };
+        // Not JSON at all (e.g. a leading-zero pid): same legacy
+        // plain-pid interpretation.
+        return legacyLockRecord(Number.parseInt(raw.trim(), 10));
     }
     return null;
 }

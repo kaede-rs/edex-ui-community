@@ -105,6 +105,8 @@ test("createMainRPC wires envelopes and pushToRenderer", async () => {
     // matching the old ipcGuard `on` behavior
     lastConfig.handlers.messages.edexSend({ ns: "nope", method: "nope", args: [] });
 
-    assert.equal(pushToRenderer("terminal_channel-3000", "New cwd", "/home"), true);
+    // Electrobun's send settles asynchronously; the verdict is a
+    // promise resolving true on delivery.
+    assert.equal(await pushToRenderer("terminal_channel-3000", "New cwd", "/home"), true);
     assert.deepEqual(sentPushes, [{ channel: "terminal_channel-3000", args: ["New cwd", "/home"] }]);
 });

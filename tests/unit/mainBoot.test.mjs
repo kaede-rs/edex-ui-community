@@ -121,3 +121,12 @@ test("clipboard read and write are both capped at 1 MiB", async () => {
     assert.equal(await invoke("clipboard", "writeText", ["hello"]), true);
     assert.deepEqual(clipboardWrites, ["hello"]);
 });
+
+test("unhandled rejection logs and continues; only uncaught exceptions are fatal", () => {
+    const errors = [];
+    const err = new Error("stray background failure");
+    boot.logUnhandledRejection(err, { error: (...args) => errors.push(args) });
+    assert.equal(errors.length, 1);
+    assert.match(String(errors[0][0]), /continuing/);
+    assert.equal(errors[0][1], err);
+});

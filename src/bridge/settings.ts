@@ -61,23 +61,31 @@ export function registerSettingsBridge(ctx: BootContext): void {
         // against each fresh baseline below, so a credential
         // rotated while the dialog was open stays "unchanged".
         const sentinelKeys: string[] = [];
+        // connectivityPing has no settings-editor row yet, so an
+        // editor draft omits it; omission preserves the stored
+        // opt-out instead of resetting to the true default.
+        let pingOmitted = false;
         if (settings && typeof settings === "object") {
             const record = settings as Record<string, unknown>;
             for (const key of ["maxmindAccountId", "maxmindLicenseKey"]) {
                 if (record[key] === MAXMIND_UNCHANGED) sentinelKeys.push(key);
             }
+            pingOmitted = record.connectivityPing === undefined;
         }
         const restoreSentinels = (baseline: unknown): void => {
-            if (!sentinelKeys.length || !settings || typeof settings !== "object") return;
+            if ((!sentinelKeys.length && !pingOmitted) || !settings || typeof settings !== "object") return;
             // Sentinel means "keep the stored credential": if the
             // stored file cannot be read, restoring "" would silently
             // wipe it. Refuse the save instead.
-            if (baselineUnreadable) {
+            if (baselineUnreadable && sentinelKeys.length) {
                 reject("settings save denied: current settings could not be read, credentials left unchanged");
             }
             const record = settings as Record<string, unknown>;
             const stored = (baseline ?? {}) as Record<string, unknown>;
             for (const key of sentinelKeys) record[key] = stored[key] ?? "";
+            if (pingOmitted && typeof stored.connectivityPing === "boolean") {
+                record.connectivityPing = stored.connectivityPing;
+            }
         };
         restoreSentinels(onDisk);
         // Denylisted env keys are dropped at save, not persisted:

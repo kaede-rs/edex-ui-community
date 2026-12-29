@@ -386,6 +386,18 @@ export function loginFlagForShell(shell: string): "--login" | "-l" | null {
     return null;
 }
 
+// Spawn env from the caller's environment: non-string values
+// dropped, denylisted keys sanitized, TERM defaulted for the PTY.
+export function buildTerminalSpawnEnv(source: Record<string, string | undefined> | undefined): Record<string, string> {
+    const rawEnv: Record<string, string> = {};
+    for (const [key, value] of Object.entries(source || process.env)) {
+        if (typeof value === "string") rawEnv[key] = value;
+    }
+    const env = sanitizeTerminalEnv(rawEnv);
+    env.TERM = env.TERM || "xterm-256color";
+    return env;
+}
+
 export class TerminalServer {
     port: number;
     token: string;
@@ -488,13 +500,7 @@ export class TerminalServer {
         this.port = opts.port ?? 3000;
         this.token = generateTerminalToken();
 
-        const rawEnv: Record<string, string> = {};
-        for (const [k, v] of Object.entries(opts.env || process.env)) {
-            if (typeof v === "string") rawEnv[k] = v;
-        }
-        const env = sanitizeTerminalEnv(rawEnv);
-        env.TERM = env.TERM || "xterm-256color";
-        this._spawnEnv = env;
+        this._spawnEnv = buildTerminalSpawnEnv(opts.env);
         this._spawnCwd = terminalSpawnCwd(opts.cwd, this._platform, process.env.PWD, opts.home ?? homedir());
 
         this._unregisterTick = _registerTerminalTicker(() => this._tick());

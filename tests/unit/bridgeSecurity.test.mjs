@@ -28,6 +28,10 @@ test("navigation rules are wired into the window; fatal handlers installed", () 
     const boot = fs.readFileSync(new URL("../../src/main/boot.ts", import.meta.url), "utf-8");
     assert.match(boot, /navigationRules: NAVIGATION_RULES/);
     assert.match(boot, /unhandledRejection/);
+    // Stray rejections log and continue; fatalExit is only for
+    // uncaught synchronous exceptions.
+    assert.doesNotMatch(boot, /unhandledRejection", fatalExit/);
+    assert.match(boot, /uncaughtException", fatalExit/);
 });
 
 test("getSettings redacts MaxMind credentials; sentinel save keeps them", async () => {

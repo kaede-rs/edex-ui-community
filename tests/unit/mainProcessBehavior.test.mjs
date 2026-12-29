@@ -40,7 +40,9 @@ test("rpc push: a rejecting edexPush does not become an unhandled rejection", as
         createMainRPC(() => ({
             send: { edexPush: () => Promise.reject(new Error("renderer gone")) },
         }));
-        assert.equal(pushToRenderer("chan", 1), true);
+        // Async failure resolves false for resending callers; the
+        // promise never rejects, so ignoring it stays safe too.
+        assert.equal(await pushToRenderer("chan", 1), false);
         await new Promise((resolve) => setTimeout(resolve, 30));
         assert.equal(unhandled, null);
     } finally {

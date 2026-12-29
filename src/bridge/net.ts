@@ -132,6 +132,9 @@ export function registerNetBridge(ctx: BootContext): void {
         });
     });
     registerInvoke("net", "ping", async (target, port, localAddress) => {
+        if (readSettingsSync().connectivityPing === false) {
+            reject("connectivity ping disabled in settings");
+        }
         const configured = readSettingsSync().pingAddr || "1.1.1.1";
         if (target !== configured && target !== "1.1.1.1") {
             reject("ping target must be the configured pingAddr");

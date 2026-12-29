@@ -17,6 +17,7 @@ interface ConfirmSettings {
     theme?: unknown;
     geoIpLookup?: unknown;
     externalIpLookup?: unknown;
+    connectivityPing?: unknown;
     updateCheck?: unknown;
     port?: unknown;
     maxmindAccountId?: unknown;
@@ -209,9 +210,13 @@ export function settingsChangeConfirmation(current: unknown, next: unknown): { r
     // which resets to the true default) prompts like GeoIP;
     // disabling never does. No baseline: true is the boot
     // default, not an enabling.
-    for (const key of ["externalIpLookup", "updateCheck"] as const) {
+    for (const key of ["externalIpLookup", "updateCheck", "connectivityPing"] as const) {
         const before = baseline ? baseline[key] !== false : true;
-        const after = nextSettings[key] === undefined ? true : nextSettings[key] === true;
+        // connectivityPing omission preserves the stored value on
+        // save (bridge/settings: the editor has no row for it yet),
+        // so only an explicit true re-enables it.
+        const after =
+            nextSettings[key] === undefined ? (key === "connectivityPing" ? before : true) : nextSettings[key] === true;
         if (after && !before) {
             changes.push(key);
             lines.push(`${key}: ${baseline ? before : "(unset)"} -> true`);

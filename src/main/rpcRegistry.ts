@@ -8,7 +8,10 @@ import type { AppRPC, EdexEnvelope } from "../shared/rpcSchema.js";
 
 type InvokeHandler = (...args: unknown[]) => unknown;
 type SendHandler = (...args: unknown[]) => void;
-type PushHandler = (channel: string, args: unknown[]) => void;
+// A push handler may settle asynchronously (Electrobun's send
+// returns a promise): the boolean/promise result is how a failed
+// delivery reaches callers that resend (sysinfo diff push).
+type PushHandler = (channel: string, args: unknown[]) => boolean | Promise<boolean> | void;
 
 const invokeHandlers = new Map<string, InvokeHandler>();
 const sendHandlers = new Map<string, SendHandler>();
@@ -196,16 +199,28 @@ export function setPushHandler(handler: PushHandler | null): void {
     pushHandler = handler;
 }
 
-export function pushToRenderer(channel: string, ...args: unknown[]): boolean {
+// True/false when delivery settles synchronously; a promise
+// resolving false when the handler settles asynchronously and
+// fails. The promise never rejects, so fire-and-forget callers
+// ignoring the result cannot produce an unhandled rejection,
+// while callers that resend (sysinfo) can await the verdict.
+export function pushToRenderer(channel: string, ...args: unknown[]): boolean | Promise<boolean> {
     if (!pushHandler) return false;
+    let result: boolean | Promise<boolean> | void;
     try {
-        pushHandler(channel, args);
+        result = pushHandler(channel, args);
     } catch {
         // Window/RPC died mid-push: callers already treat false as
         // a no-op, and a throw here escapes into pollers/timers.
         return false;
     }
-    return true;
+    if (result && typeof (result as Promise<boolean>).then === "function") {
+        return Promise.resolve(result).then(
+            (delivered) => delivered !== false,
+            () => false
+        );
+    }
+    return result !== false;
 }
 
 // defineRPC is injected by boot (the only electrobun/main
@@ -234,11 +249,12 @@ export function createMainRPC(defineRPC: typeof BrowserView.defineRPC) {
             },
         },
     });
-    setPushHandler((channel, args) => {
-        // A rejected push (renderer gone) must not reach the
-        // unhandledRejection fatal path; the next push either
-        // lands or the window-close teardown is already running.
-        void Promise.resolve(rpc.send.edexPush({ channel, args })).catch(() => {});
-    });
+    setPushHandler((channel, args) =>
+        // Surface the async verdict: a rejected push (renderer
+        // gone) resolves false for resending callers instead of
+        // being swallowed as success. pushToRenderer maps the
+        // rejection, so it never reaches unhandledRejection.
+        Promise.resolve(rpc.send.edexPush({ channel, args })).then(() => true)
+    );
     return rpc;
 }

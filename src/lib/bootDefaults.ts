@@ -26,6 +26,7 @@ interface DefaultSettings {
     experimentalGlobeFeatures: boolean;
     experimentalFeatures: boolean;
     externalIpLookup: boolean;
+    connectivityPing: boolean;
     geoIpLookup: boolean;
     updateCheck: boolean;
     maxmindAccountId: string;
@@ -119,6 +120,8 @@ export function defaultSettings(
         experimentalGlobeFeatures: false,
         experimentalFeatures: false,
         externalIpLookup: true,
+        // Connectivity ping opt-out: on unless the user disables it.
+        connectivityPing: true,
         // GeoIP is opt-in: the database is downloaded
         // from MaxMind with the user's own account ID + license
         // key; the fork does not redistribute it.

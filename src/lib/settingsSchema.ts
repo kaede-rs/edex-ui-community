@@ -152,6 +152,7 @@ export const settingSchemas = {
     experimentalGlobeFeatures: booleanSetting("experimentalGlobeFeatures"),
     experimentalFeatures: booleanSetting("experimentalFeatures"),
     externalIpLookup: booleanSetting("externalIpLookup"),
+    connectivityPing: booleanSetting("connectivityPing"),
     geoIpLookup: booleanSetting("geoIpLookup"),
     updateCheck: booleanSetting("updateCheck"),
     // MaxMind account IDs are numeric; empty = unset.
@@ -215,6 +216,7 @@ export const settingsSchema = v.pipe(
             experimentalGlobeFeatures: v.exactOptional(settingSchemas.experimentalGlobeFeatures),
             experimentalFeatures: v.exactOptional(settingSchemas.experimentalFeatures),
             externalIpLookup: v.exactOptional(settingSchemas.externalIpLookup),
+            connectivityPing: v.exactOptional(settingSchemas.connectivityPing),
             geoIpLookup: v.exactOptional(settingSchemas.geoIpLookup),
             updateCheck: v.exactOptional(settingSchemas.updateCheck),
             maxmindAccountId: v.exactOptional(settingSchemas.maxmindAccountId),
