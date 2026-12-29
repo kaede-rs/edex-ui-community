@@ -610,6 +610,11 @@ test("globe degrades frame rate when ticks are slow", { timeout: 15000 }, async 
     }
     w.ENCOM = { Globe: SlowGlobe };
     w.mods = { netstat: { offline: true, ipinfo: null, geoLookup: async () => null } };
+    // SlowGlobe needs a WebGL context to exist: happy-dom
+    // returns null, which now (correctly) disables the globe.
+    const canvasProto = w.HTMLCanvasElement.prototype;
+    const realGetContext = canvasProto.getContext;
+    canvasProto.getContext = () => ({ getExtension: () => ({ loseContext() {} }) });
     const timers = clampLongTimers(2000, 4000);
     const mounted = mountInto(bundle.LocationGlobe);
     try {
@@ -647,6 +652,7 @@ test("globe degrades frame rate when ticks are slow", { timeout: 15000 }, async 
         }
     } finally {
         timers.restore();
+        canvasProto.getContext = realGetContext;
         await unmountInto(mounted);
         w.mods = previousMods;
         if (previousEncom === undefined) delete w.ENCOM;

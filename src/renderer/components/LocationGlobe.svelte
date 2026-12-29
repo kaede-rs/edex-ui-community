@@ -409,11 +409,42 @@
         document.addEventListener("visibilitychange", onVisibilityChange);
         reducedMotion?.addEventListener?.("change", onReducedMotionChange);
 
-        // Globe construction can throw when WebGL is unavailable
-        // (ENCOM dereferences a null context): log through the
-        // bridge and retry once in case the GPU process was
-        // still starting, instead of a silent blank panel.
+        // ENCOM/THREE dereferences a null WebGL context
+        // (getExtension on null) instead of failing cleanly, so
+        // probe the context types it requests before building;
+        // release the probe context so it does not count
+        // against the browser's live-context cap.
+        const webglAvailable = (): boolean => {
+            try {
+                for (const type of ["webgl", "experimental-webgl"] as const) {
+                    const gl = document.createElement("canvas").getContext(type) as WebGLRenderingContext | null;
+                    if (gl) {
+                        gl.getExtension("WEBGL_lose_context")?.loseContext();
+                        return true;
+                    }
+                }
+            } catch {
+                // Context creation itself threw: same unavailable.
+            }
+            return false;
+        };
+        // No WebGL is a degraded panel, not an error: warn once
+        // per attempt, retry once in case the GPU process was
+        // still starting, then the existing unavailable fallback.
+        const globeUnavailable = (attempt: number): void => {
+            console.warn("LocationGlobe: WebGL unavailable; world view disabled");
+            w.edex.log.log("warn", `LocationGlobe: WebGL unavailable (attempt ${attempt}); world view disabled`);
+            if (attempt < 2 && !destroyed && placeholder.isConnected) {
+                buildTimer = setTimeout(() => requestBuild(attempt + 1), 3000);
+            } else if (!destroyed) {
+                placeholder.querySelector("span")?.replaceChildren("WORLD VIEW UNAVAILABLE");
+            }
+        };
         const buildGlobe = async (attempt: number): Promise<void> => {
+            if (!webglAvailable()) {
+                globeUnavailable(attempt);
+                return;
+            }
             let geodata;
             try {
                 await loadEncom();
@@ -513,6 +544,14 @@
                 partial?.domElement.remove();
                 if (!placeholder.isConnected) {
                     container.insertBefore(placeholder, container.querySelector("p"));
+                }
+                // Probe passed but the context still came back
+                // null (GPU process died / context cap between
+                // probe and build): same degraded fallback, not
+                // a renderer error.
+                if (/getExtension|WebGL context/i.test(String(e))) {
+                    globeUnavailable(attempt);
+                    return;
                 }
                 console.warn("LocationGlobe: globe construction failed", e);
                 w.edex.log.log("error", `LocationGlobe: globe construction failed (attempt ${attempt}): ${String(e)}`);

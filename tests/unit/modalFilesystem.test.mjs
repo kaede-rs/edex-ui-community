@@ -636,6 +636,11 @@ test("globe: encom load failure retries; offline during lookup/list revives no p
     };
     const target = document.createElement("div");
     document.body.appendChild(target);
+    // FakeGlobe needs a WebGL context to exist: happy-dom
+    // returns null, which now (correctly) disables the globe.
+    const canvasProto = w.HTMLCanvasElement.prototype;
+    const realGetContext = canvasProto.getContext;
+    canvasProto.getContext = () => ({ getExtension: () => ({ loseContext() {} }) });
     // Build (2000ms), retry (3000ms) and updater (4000ms)
     // delays are asserted as scheduled, not waited out; the
     // 10s script-load timeout and poll intervals stay real.
@@ -693,6 +698,7 @@ test("globe: encom load failure retries; offline during lookup/list revives no p
         await assertStays(() => pinCount === 0, "rejection handled, no pins", 50);
     } finally {
         timers.restore();
+        canvasProto.getContext = realGetContext;
         head.appendChild = realAppend;
         await bundle.unmount(globe);
         target.remove();
@@ -700,6 +706,97 @@ test("globe: encom load failure retries; offline during lookup/list revives no p
         w.theme = previousTheme;
         w.settings.geoIpLookup = previousGeoIpLookup;
         w.si = previousSi;
+        globalThis.fetch = previousFetch;
+        if (previousEncom === undefined) delete w.ENCOM;
+        else w.ENCOM = previousEncom;
+    }
+});
+
+test("globe: no WebGL context degrades to WORLD VIEW UNAVAILABLE, never an error log", async () => {
+    const w = dom.window;
+    const previousMods = w.mods;
+    const previousTheme = w.theme;
+    const previousEncom = w.ENCOM;
+    const previousFetch = globalThis.fetch;
+    const previousLog = w.edex.log;
+    w.theme = { ...previousTheme, colors: { light_black: "#000" }, globe: {}, cssvars: { font_main: "monospace" } };
+    w.mods = { netstat: { offline: true, ipinfo: null } };
+    const canvasProto = w.HTMLCanvasElement.prototype;
+    const realGetContext = canvasProto.getContext;
+    // Windows CI: CEF WebGL context creation returns null and
+    // ENCOM dereferenced it (getExtension on null), failing
+    // smoke as a renderer error. Both the probe-null path and
+    // a constructor still hitting the null context must land
+    // on the unavailable fallback with warn logs only.
+    const scenarios = [
+        {
+            webgl: false,
+            globeClass: class {
+                constructor() {
+                    throw new Error("must not construct");
+                }
+            },
+        },
+        {
+            webgl: true,
+            globeClass: class {
+                constructor() {
+                    throw new TypeError("Cannot read properties of null (reading 'getExtension')");
+                }
+            },
+        },
+    ];
+    try {
+        for (const { webgl, globeClass } of scenarios) {
+            const logs = [];
+            w.edex.log = { log: (type, message) => logs.push([type, message]) };
+            let constructions = 0;
+            w.ENCOM = {
+                Globe: class extends globeClass {
+                    constructor(...args) {
+                        constructions++;
+                        super(...args);
+                    }
+                },
+            };
+            let fetches = 0;
+            globalThis.fetch = async () => {
+                fetches++;
+                return { json: async () => ({ tiles: [] }) };
+            };
+            canvasProto.getContext = webgl ? () => ({ getExtension: () => ({ loseContext() {} }) }) : () => null;
+            const target = document.createElement("div");
+            document.body.appendChild(target);
+            const timers = clampLongTimers(2000, 4000);
+            const globe = bundle.flushSync(() => bundle.mount(bundle.LocationGlobe, { target }));
+            try {
+                await waitFor(
+                    () =>
+                        target.querySelector("#mod_globe_canvas_placeholder span")?.textContent ===
+                        "WORLD VIEW UNAVAILABLE",
+                    "unavailable fallback after retry"
+                );
+                assert.equal(w.mods.globe.globe, undefined, "no globe built without WebGL");
+                if (!webgl) {
+                    assert.equal(constructions, 0, "ENCOM never constructed without a context");
+                    assert.equal(fetches, 0, "grid.json not fetched without a context");
+                }
+                assert.ok(logs.length > 0, "unavailability is logged");
+                for (const [type, message] of logs) {
+                    assert.equal(type, "warn", `warn only, got ${type}: ${message}`);
+                    assert.doesNotMatch(message, /TypeError|getExtension/, "no renderer-error text in the log");
+                }
+            } finally {
+                timers.restore();
+                await bundle.unmount(globe);
+                target.remove();
+            }
+        }
+    } finally {
+        canvasProto.getContext = realGetContext;
+        w.edex.log = previousLog;
+        w.mods = previousMods;
+        w.theme = previousTheme;
         globalThis.fetch = previousFetch;
         if (previousEncom === undefined) delete w.ENCOM;
         else w.ENCOM = previousEncom;
