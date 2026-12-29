@@ -24,7 +24,7 @@ screenshot="$3"
 
 . .github/scripts/ci-helpers.sh
 : > "$log"
-ls -la "$shipped"/ >> "$log" 2>&1 || true
+find "$shipped" -maxdepth 2 >> "$log" 2>&1 || true
 shopt -s nullglob
 case "$RUNNER_OS" in
     Linux) installers=( "$shipped"/*-Setup.tar.gz ) ;;

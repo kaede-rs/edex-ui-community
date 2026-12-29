@@ -346,6 +346,20 @@ test("CI config pins: installer hashes in hutch cache key, main-only save, paylo
     // never awk's second field, which truncates at the first space.
     assert.doesNotMatch(verify, /awk '\{print \$2\}'/);
     assert.doesNotMatch(ci, /Expand-Archive|apt-get/);
+    // Installer artifact layout is flat (attest subject-path and
+    // stable-smoke.sh read shipped-artifact/<installer>): every
+    // upload path must share the artifacts/ ancestor, or
+    // upload-artifact roots the artifact at the repo root and
+    // nests the payload under artifacts/ inside it.
+    const uploadPaths = ci
+        .match(/name: \$\{\{ matrix\.artifact \}\}[\s\S]*?path: \|\n([\s\S]*?)\n\s+if-no-files-found:/)?.[1]
+        .split("\n")
+        .map((line) => line.trim())
+        .filter(Boolean);
+    assert.ok(uploadPaths?.length > 0, "installer upload path block not found");
+    for (const uploadPath of uploadPaths) {
+        assert.ok(uploadPath.startsWith("artifacts/"), `upload path escapes artifacts/: ${uploadPath}`);
+    }
 });
 
 test("ci-helpers sha256_of/sha256_check roundtrip and retry3 attempts", posixOnly, () => {

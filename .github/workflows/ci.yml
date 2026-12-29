@@ -211,6 +211,7 @@ jobs:
               if: runner.os == 'macOS'
               shell: bash
               run: |
+                  mkdir -p artifacts
                   app="$(find build-output -maxdepth 2 -name '*.app' -type d | head -n 1)"
                   status="app-not-found"
                   report=""
@@ -227,13 +228,14 @@ jobs:
                       echo "codesign_status=$status"
                       echo "app bundle: ${app:-<none found under build-output/>}"
                       printf '%s\n' "$report"
-                  } | tee codesign.log
+                  } | tee artifacts/codesign.log
                   echo "::warning::codesign_status=$status is observation only (unverified, not a gate); no expected value is pinned yet"
                   echo "codesign_status=$status (OBSERVATION ONLY — unverified, non-gating; expected value unpinned pending a CI run)" >> "$GITHUB_STEP_SUMMARY"
             - name: Report Windows Authenticode signature (observation only, unverified)
               if: runner.os == 'Windows'
               shell: bash
               run: |
+                  mkdir -p artifacts
                   . .github/scripts/ci-helpers.sh
                   status="installer-zip-not-found"
                   detail=""
@@ -261,7 +263,7 @@ jobs:
                       echo "authenticode_status=$status"
                       echo "installer zip: ${zip:-<none found under artifacts/>}"
                       printf '%s\n' "$detail"
-                  } | tee authenticode.log
+                  } | tee artifacts/authenticode.log
                   echo "::warning::authenticode_status=$status is observation only (unverified, not a gate); no expected value is pinned yet"
                   echo "authenticode_status=$status (OBSERVATION ONLY — unverified, non-gating; expected value unpinned pending a CI run)" >> "$GITHUB_STEP_SUMMARY"
             # Exact installer/stable-* set, arch of installer and
@@ -276,13 +278,19 @@ jobs:
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: ${{ matrix.artifact }}
+                  # Every path stays under artifacts/: upload-artifact
+                  # roots the artifact at the paths' least common
+                  # ancestor, so one repo-root path (the signature
+                  # logs) nested everything under artifacts/ inside
+                  # the artifact and the flat consumers (attest
+                  # subject-path, stable-smoke.sh) found no installer.
                   # compression-level 0: already compressed.
                   path: |
                       artifacts/${{ matrix.installer-glob }}
                       artifacts/stable-*
                       artifacts/SHA256SUMS
-                      codesign.log
-                      authenticode.log
+                      artifacts/codesign.log
+                      artifacts/authenticode.log
                   if-no-files-found: error
                   compression-level: 0
                   retention-days: 7
