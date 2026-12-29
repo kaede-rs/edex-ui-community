@@ -211,7 +211,9 @@ export class FsCapabilities {
         // Windows is case-insensitive and APFS is by default (case-sensitive volume is rare opt-in):
         // treat darwin as insensitive too, the safe side for protected/sensitive matching. Linux stays
         // sensitive. Sensitive-name matching is always insensitive (".SSH" is not safe either way).
-        this.caseInsensitivePaths = pathImpl.sep === "\\" || platform === "darwin";
+        // Platform decides, not the host pathImpl: an injected linux instance on a Windows host
+        // must stay byte-exact (NFC/NFD distinct), not inherit the host's folding.
+        this.caseInsensitivePaths = platform === "win32" || platform === "darwin";
         // cwd grants in grant order, capped (see grantRoot); seed roots exempt. Known mounts are NOT
         // grants — a mount becomes a root via grantMount() after main-side confirmation.
         this.knownMounts = this._mountKeySet(mountRoots);
@@ -440,7 +442,13 @@ export class FsCapabilities {
     // the parent swapped for a ~/.ssh symlink must not slip through on
     // the spelled path alone.
     isSensitive(p: string): boolean {
-        return this._isSensitiveCandidates(this._normalize(p), this._realOrParent(p));
+        const normalized = this._normalize(p);
+        // Spelled verdict first: it is a pure string scan and the
+        // OR verdict cannot change, while the realpath walk of a
+        // missing path can stall (macOS /home/<name> hits the
+        // automounter, ~50ms+ per check in CI).
+        if (this._isSensitivePath(normalized)) return true;
+        return this._isSensitiveCandidates(normalized, this._realOrParent(p));
     }
 
     // Segment/pair/triple/basename scan of one candidate spelling
@@ -499,7 +507,10 @@ export class FsCapabilities {
     }
 
     isProtected(p: string): boolean {
-        return this._isProtectedKeys(this._key(p), this._key(this._realOrParent(p)));
+        // Spelled key first, same automounter-avoidance as isSensitive.
+        const key = this._key(p);
+        if (this.protectedFiles.has(key) || this.sealedFiles.has(key)) return true;
+        return this._isProtectedKeys(key, this._key(this._realOrParent(p)));
     }
 
     private _isProtectedKeys(key: string, realKey: string): boolean {
@@ -1172,6 +1183,10 @@ export class FsCapabilities {
     // task/launch configs, package.json scripts, XDG launchers, and ordinary source files
     // (hasWriteConfirmExtension). Plain documents never prompt; executable ones do (below).
     requiresWriteConfirmation(file: string): boolean {
+        // Spelled-name verdict first: pure string scan, and the OR
+        // verdict cannot change; the stat/realpath checks below can
+        // stall on a missing path (macOS /home automounter).
+        if (this._writeConfirmName(this._normalize(file))) return true;
         // Protected dirs (themes/keyboards/fonts) prompt on every
         // platform: on macOS/Windows userData has no .config
         // segment, so the segment rules below never fired there.
@@ -1195,72 +1210,76 @@ export class FsCapabilities {
                 // Missing (save-after-delete): judged by name below.
             }
         }
-        for (const candidate of [this._normalize(file), this._realOrParent(file)]) {
-            const segments = candidate
-                .split(this.path.sep)
-                .filter(Boolean)
-                .map((segment) => this._fold(segment));
-            const base = segments[segments.length - 1] || "";
+        return this._writeConfirmName(this._realOrParent(file));
+    }
+
+    // Name/segment half of requiresWriteConfirmation for one
+    // candidate spelling (spelled, then real).
+    private _writeConfirmName(candidate: string): boolean {
+        const segments = candidate
+            .split(this.path.sep)
+            .filter(Boolean)
+            .map((segment) => this._fold(segment));
+        const base = segments[segments.length - 1] || "";
+        if (
+            // Any dot segment, not just a dotfile basename:
+            // .cargo/config.toml, .emacs.d/init.el, .local/bin,
+            // .zed/tasks.json are persistence targets too, and
+            // dotfile writes already prompt, so this adds no new
+            // prompt class for ordinary project dotfiles.
+            segments.some((segment) => segment.length > 1 && segment.startsWith(".")) ||
+            base === "package.json" ||
+            // Build/task files run commands on the next build.
+            base === "makefile" ||
+            base === "gnumakefile" ||
+            base === "justfile" ||
+            base === "taskfile.yml" ||
+            base === "taskfile.yaml" ||
+            base === "cmakelists.txt" ||
+            WRITE_CONFIRM_FILES.has(base) ||
+            WRITE_CONFIRM_SUFFIXES.some((suffix) => base.endsWith(suffix)) ||
+            // Executable/installer/shortcut/config-apply types
+            // (the openPath refused set, shared): overwriting
+            // one is persistence even from a text buffer.
+            hasWriteConfirmExtension(base) ||
+            // Shell scripts and *.config.* (vite/webpack/eslint
+            // configs execute at build/tool start) confirm like
+            // build files; ordinary source confirms via
+            // hasWriteConfirmExtension above.
+            /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|vbs|desktop)$/.test(base) ||
+            // Tool configs only, anchored at the end:
+            // my.config.backup.txt / vite.config.ts.bak are
+            // inert copies, not configs a tool will execute.
+            /\.config\.(?:js|mjs|cjs|ts|mts|cts|json)$/.test(base) ||
+            /^tsconfig(?:\.[^.]+)*\.json$/.test(base) ||
+            // Container build recipes run commands at build.
+            base === "dockerfile" ||
+            base === "containerfile" ||
+            base.startsWith("dockerfile.") ||
+            base.startsWith("containerfile.") ||
+            base.endsWith(".dockerfile") ||
+            base.endsWith(".containerfile") ||
+            segments.includes("launchagents") ||
+            segments.includes("launchdaemons")
+        ) {
+            return true;
+        }
+        for (let i = 0; i + 1 < segments.length; i++) {
+            const pair = `${segments[i]}/${segments[i + 1]}`;
             if (
-                // Any dot segment, not just a dotfile basename:
-                // .cargo/config.toml, .emacs.d/init.el, .local/bin,
-                // .zed/tasks.json are persistence targets too, and
-                // dotfile writes already prompt, so this adds no new
-                // prompt class for ordinary project dotfiles.
-                segments.some((segment) => segment.length > 1 && segment.startsWith(".")) ||
-                base === "package.json" ||
-                // Build/task files run commands on the next build.
-                base === "makefile" ||
-                base === "gnumakefile" ||
-                base === "justfile" ||
-                base === "taskfile.yml" ||
-                base === "taskfile.yaml" ||
-                base === "cmakelists.txt" ||
-                WRITE_CONFIRM_FILES.has(base) ||
-                WRITE_CONFIRM_SUFFIXES.some((suffix) => base.endsWith(suffix)) ||
-                // Executable/installer/shortcut/config-apply types
-                // (the openPath refused set, shared): overwriting
-                // one is persistence even from a text buffer.
-                hasWriteConfirmExtension(base) ||
-                // Shell scripts and *.config.* (vite/webpack/eslint
-                // configs execute at build/tool start) confirm like
-                // build files; ordinary source confirms via
-                // hasWriteConfirmExtension above.
-                /\.(sh|bash|zsh|ksh|fish|ps1|psm1|bat|cmd|vbs|desktop)$/.test(base) ||
-                // Tool configs only, anchored at the end:
-                // my.config.backup.txt / vite.config.ts.bak are
-                // inert copies, not configs a tool will execute.
-                /\.config\.(?:js|mjs|cjs|ts|mts|cts|json)$/.test(base) ||
-                /^tsconfig(?:\.[^.]+)*\.json$/.test(base) ||
-                // Container build recipes run commands at build.
-                base === "dockerfile" ||
-                base === "containerfile" ||
-                base.startsWith("dockerfile.") ||
-                base.startsWith("containerfile.") ||
-                base.endsWith(".dockerfile") ||
-                base.endsWith(".containerfile") ||
-                segments.includes("launchagents") ||
-                segments.includes("launchdaemons")
+                pair === "programs/startup" ||
+                pair === ".vscode/tasks.json" ||
+                pair === ".vscode/launch.json" ||
+                (segments[i] === "applications" && base.endsWith(".desktop")) ||
+                // PowerShell profiles run at every shell start:
+                // Documents/PowerShell/Microsoft.PowerShell_profile.ps1,
+                // Documents/WindowsPowerShell/profile.ps1 (the
+                // ~/.config/powershell spelling is a dot segment).
+                ((segments[i] === "powershell" || segments[i] === "windowspowershell") &&
+                    i + 1 === segments.length - 1 &&
+                    (base === "profile.ps1" || base.endsWith("_profile.ps1")))
             ) {
                 return true;
-            }
-            for (let i = 0; i + 1 < segments.length; i++) {
-                const pair = `${segments[i]}/${segments[i + 1]}`;
-                if (
-                    pair === "programs/startup" ||
-                    pair === ".vscode/tasks.json" ||
-                    pair === ".vscode/launch.json" ||
-                    (segments[i] === "applications" && base.endsWith(".desktop")) ||
-                    // PowerShell profiles run at every shell start:
-                    // Documents/PowerShell/Microsoft.PowerShell_profile.ps1,
-                    // Documents/WindowsPowerShell/profile.ps1 (the
-                    // ~/.config/powershell spelling is a dot segment).
-                    ((segments[i] === "powershell" || segments[i] === "windowspowershell") &&
-                        i + 1 === segments.length - 1 &&
-                        (base === "profile.ps1" || base.endsWith("_profile.ps1")))
-                ) {
-                    return true;
-                }
             }
         }
         return false;

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { invoke } from "./bridgeHelpers.mjs";
 import fs from "node:fs";
 import path from "node:path";
-import { FsCapabilities } from "../../src/lib/fsCapabilities.ts";
+import { canonicalRealpathSync, FsCapabilities } from "../../src/lib/fsCapabilities.ts";
 import { normalizeEnv } from "../../src/lib/settingsNormalize.ts";
 import { sanitizeConfirmText } from "../../src/lib/confirmText.ts";
 import { registerFsBridge } from "../../src/bridge/fs.ts";
@@ -54,7 +54,10 @@ test("save-after-delete: parent swapped for a ~/.ssh symlink is denied", (t) => 
         return t.skip("symlink creation needs privilege");
     assert.equal(caps.isSensitive(note), true);
     assert.equal(caps.canWrite(note), false);
-    assert.equal(caps.resolveWriteTarget(note), path.join(fs.realpathSync(home), ".ssh", "authorized_keys"));
+    // Canonical form: plain realpathSync preserves the spelled
+    // components (Windows 8.3 RUNNER~1), the capability layer
+    // resolves to the on-disk spelling.
+    assert.equal(caps.resolveWriteTarget(note), path.join(canonicalRealpathSync(home), ".ssh", "authorized_keys"));
     // A swap to an innocent in-root dir is denied too: recreation is
     // only at the exact target that was read.
     removeDirLink(path.join(home, "sub"));
@@ -203,7 +206,11 @@ test("grantMount: symlink swapped to another mount during the dialog grants noth
     fs.mkdirSync(mountB);
     const link = path.join(base, "link");
     if (!trySymlink(mountA, link, "dir")) return t.skip("symlink creation needs privilege");
-    const caps = new FsCapabilities({ mountRoots: [mountA, mountB] });
+    // Mount roots arrive canonical from the probe (async-realpath'd
+    // darwin volumes, expanded Windows spellings); the tmpdir
+    // spelling here is an alias (/var, RUNNER~1) the link does not
+    // resolve to, so seed the canonical forms production supplies.
+    const caps = new FsCapabilities({ mountRoots: [canonicalRealpathSync(mountA), canonicalRealpathSync(mountB)] });
     // The bridge refresher would replace these with the host's real
     // mounts; pin the fixture set for this instance only.
     caps.setMountRoots = () => {};
@@ -216,7 +223,7 @@ test("grantMount: symlink swapped to another mount during the dialog grants noth
     assert.equal(caps.canList(mountB).ok, false, "swapped-in mount not granted");
     assert.equal(caps.canList(mountA).ok, false, "shown mount not granted either");
     // Direct pin: expectedReal mismatch grants nothing.
-    assert.equal(caps.grantMount(mountB, true, fs.realpathSync(mountA)), false);
+    assert.equal(caps.grantMount(mountB, true, canonicalRealpathSync(mountA)), false);
     assert.equal(caps.canList(mountB).ok, false);
 });
 
