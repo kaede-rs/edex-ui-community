@@ -440,6 +440,46 @@ test("concurrent remakeKeyboard calls serialize; last layout wins, one section",
     }
 });
 
+test("remakeKeyboard keeps a revealed keyboard visible; a cancelled override keeps the old layout", async () => {
+    const w = dom.window;
+    document.body.replaceChildren();
+    w.edex.assets.getKeyboardLayout = async (name) => ({
+        row: [{ name: name === "de-DE" ? "DEU" : name === "fr-FR" ? "FRA" : "AAA", cmd: "x" }],
+    });
+    w.edex.settings.setKbOverride = async () => {};
+    try {
+        // Prime a mounted keyboard, then leave it in the
+        // revealed state initUI produces: empty style/class.
+        await w.remakeKeyboard("en-US");
+        await waitFor(() => document.querySelectorAll("section#keyboard").length === 1, "primed keyboard");
+        const primed = document.querySelector("section#keyboard");
+        primed.setAttribute("style", "");
+        primed.setAttribute("class", "");
+        await w.remakeKeyboard("de-DE");
+        await waitFor(() => document.querySelectorAll("section#keyboard").length === 1, "one keyboard section");
+        const section = document.querySelector("section#keyboard");
+        assert.match(section.textContent, /DEU/);
+        assert.doesNotMatch(section.getAttribute("style") ?? "", /opacity:\s*0/, "remade keyboard is not invisible");
+        assert.doesNotMatch(section.getAttribute("style") ?? "", /width:\s*0px/);
+
+        // Confirmation cancelled at the bridge: the working
+        // keyboard must stay mounted (override is confirmed
+        // before unmount, like themeChanger).
+        w.edex.settings.setKbOverride = async () => {
+            throw new Error("cancelled by user");
+        };
+        await assert.rejects(w.remakeKeyboard("fr-FR"), /cancelled by user/);
+        const after = document.querySelectorAll("section#keyboard");
+        assert.equal(after.length, 1, "cancel leaves exactly one keyboard");
+        assert.match(after[0].textContent, /DEU/, "cancel keeps the previous layout mounted");
+        assert.doesNotMatch(after[0].getAttribute("style") ?? "", /opacity:\s*0/);
+    } finally {
+        w.edex.assets.getKeyboardLayout = async () => ({ row: [{ name: "A", cmd: "a" }] });
+        w.edex.settings.setKbOverride = async () => {};
+        document.body.replaceChildren();
+    }
+});
+
 test("re-attach does not reset render tokens into collision with in-flight renders", async () => {
     const w = dom.window;
     const state = attachFilesystem(bundle);

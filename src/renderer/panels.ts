@@ -269,7 +269,11 @@ export function initPanels(): void {
     });
     const left = document.querySelectorAll("#mod_column_left > div");
     const right = document.querySelectorAll("#mod_column_right > div");
-    if (window.edexState.skipAnimation) {
+    // Reduced motion skips the 500ms stagger like an intro
+    // skip: panels land in the same final state at once.
+    const reducedMotion =
+        typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (window.edexState.skipAnimation || reducedMotion) {
         // Skipped: same final state, no staggered fade.
         left.forEach((e) => e.setAttribute("style", "animation-play-state: running;"));
         right.forEach((e) => e.setAttribute("style", "animation-play-state: running;"));

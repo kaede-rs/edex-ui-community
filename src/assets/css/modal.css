@@ -262,6 +262,15 @@ div.modal_popup td input {
     box-sizing: border-box;
 }
 
+/* Save-validation marker: aria-invalid alone is invisible to
+   sighted users; the red border survives the focus inversion. */
+div.modal_popup td input[aria-invalid="true"],
+div.modal_popup td select[aria-invalid="true"] {
+    border-color: var(--color_red);
+    outline: 0.15vh solid var(--color_red);
+    outline-offset: 0.1vh;
+}
+
 div.modal_popup td input::placeholder {
     color: rgb(var(--color_r), var(--color_g), var(--color_b));
     opacity: 0.7;

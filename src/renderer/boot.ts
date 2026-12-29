@@ -93,14 +93,22 @@ export function reportBootFailure(err: unknown): void {
         bootScreen.id = "boot_screen";
         document.body.appendChild(bootScreen);
     }
+    // The boot screen is aria-hidden decoration while it logs;
+    // a startup failure is the one message that must reach AT,
+    // and it replaces the log/title instead of appending under
+    // it (bottom-aligned, past the visible area).
+    bootScreen.removeAttribute("aria-hidden");
     bootScreen.setAttribute("role", "alert");
-    bootScreen.append(
+    bootScreen.setAttribute("class", "center");
+    const message = document.createElement("div");
+    message.append(
         document.createTextNode(
             `eDEX-UI failed to start: ${err && (err as Error).message ? (err as Error).message : err}`
         ),
         document.createElement("br"),
         document.createTextNode("Check settings.json / theme / keyboard layout files, then reload.")
     );
+    bootScreen.replaceChildren(message);
 }
 publish("_loadTheme", async (theme: ThemeInput): Promise<void> => {
     const existingTheming = document.querySelector("style.theming");
@@ -592,24 +600,35 @@ publish("onresize", () => {
 });
 
 publish("resizeTimeout", null);
+// Generation guard: clearTimeout only cancels a pending run;
+// one already awaiting the bridge would still enforce geometry
+// for a superseded size (or fullscreen a window the user has
+// since unmaximized). Only the latest resize may act.
+let resizeGeneration = 0;
 window.edex.window.onResize(() => {
     // Resize can fire before boot() publishes settings;
     // enforcing geometry before keepGeometry is known could
     // fight a keepGeometry:false window.
     if (!window.settings || window.settings.keepGeometry === false) return;
+    const generation = ++resizeGeneration;
+    const isCurrent = (): boolean => generation === resizeGeneration;
     clearTimeout(window.resizeTimeout ?? undefined);
     publish(
         "resizeTimeout",
         setTimeout(async () => {
             if (await window.edex.window.isFullscreen()) return false;
+            if (!isCurrent()) return false;
             if (await window.edex.window.isMaximized()) {
+                if (!isCurrent()) return false;
                 await window.edex.window.unmaximize();
+                if (!isCurrent()) return false;
                 // Geometry enforcement, not a user toggle: don't persist fullscreen state.
                 await window.edex.window.setFullscreen(true, false);
                 return false;
             }
 
             const size = await window.edex.window.getSize();
+            if (!isCurrent()) return false;
 
             if (size[0] >= size[1]) {
                 await window.edex.window.setSize(size[0], parseInt(String((size[0] * 9) / 16)));

@@ -20,6 +20,14 @@ test("purifyCSS: remote-resource and breakout constructs are stripped", () => {
         "a { background: paint(evil); }",
         "a { background: \\69mage('https://evil.example/x.png'); }",
         "a { background: cross\\2d fade(url(https://evil.example/x.png) 50%, red); }",
+        // Hyphen hex escapes: \2d is "-", with or without the
+        // whitespace terminator (image-set's "s" is not a hex
+        // digit, so no terminator is needed there).
+        "a { background: image\\2dset('https://evil.example/x.png' 1x); }",
+        "a { background: image\\2d set('https://evil.example/x.png' 1x); }",
+        "a { background: image\\-set('https://evil.example/x.png' 1x); }",
+        "a { background: \\69mage\\2dset('https://evil.example/x.png' 1x); }",
+        "a { background: cross\\00002d fade(url(https://evil.example/x.png) 50%, red); }",
         "a { width: expression(alert(1)); }",
         "a { background: javascript:alert(1); }",
         "</style><script>alert(1)</script>",

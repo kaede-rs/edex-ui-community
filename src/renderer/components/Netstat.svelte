@@ -82,6 +82,8 @@
         ipinfo = undefined;
         internalIPv4 = undefined;
         lastPing = undefined;
+        lastPingOffline = false;
+        pollCount = 0;
         runsBeforeGeoIPUpdate = 0;
     }
 
@@ -142,7 +144,13 @@
                 }
             }
 
-            if (net.ip4 !== internalIPv4) runsBeforeGeoIPUpdate = 0;
+            if (net.ip4 !== internalIPv4) {
+                runsBeforeGeoIPUpdate = 0;
+                // Ping result belongs to the old interface.
+                lastPing = undefined;
+                lastPingOffline = false;
+                pollCount = 0;
+            }
 
             iface = net.iface;
             internalIPv4 = net.ip4;
@@ -209,13 +217,15 @@
                     runsBeforeGeoIPUpdate = runsBeforeGeoIPUpdate - 1;
                 }
 
-                // Ping at 4s, not every 2s poll: it is a TCP
+                // Ping at 10s, not every 2s poll: it is a TCP
                 // connect + bridge round trip for a label that
                 // changes slowly. Offline state still refreshes
-                // on the ping cadence; interface/IP at 2s.
+                // on the ping cadence; interface/IP at 2s. A
+                // failed ping is cached too, or offline hosts
+                // would be re-pinged every poll.
                 pollCount++;
                 let p: number | undefined;
-                if (pollCount % 2 === 0 && lastPing !== undefined) {
+                if (pollCount % 5 !== 1 && (lastPing !== undefined || lastPingOffline)) {
                     offlineNow = lastPingOffline === true;
                     p = lastPing;
                 } else {

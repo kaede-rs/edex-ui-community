@@ -67,7 +67,10 @@ function subscribe(channel: string, handler: Handler): () => void {
     handlers.add(handler);
     return () => {
         handlers.delete(handler);
-        if (handlers.size === 0) subscribers.delete(channel);
+        // Identity check: a second unsubscribe call after a new
+        // subscriber recreated the channel's Set must not delete
+        // that new Set (the old one is already empty).
+        if (handlers.size === 0 && subscribers.get(channel) === handlers) subscribers.delete(channel);
     };
 }
 

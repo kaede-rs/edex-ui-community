@@ -40,6 +40,11 @@
 
     let port = opts.port || 3000;
     let cwd = "";
+    // Set by destroy() (below): stops re-subscription, any
+    // in-flight connect retry, and the addon imports below from
+    // resurrecting a torn-down tab. Declared before the addon
+    // IIFE so its completion checks read the live value.
+    let destroyed = false;
     handle.xTerm = xTerm;
     handle.port = port;
     handle.cwd = cwd;
@@ -139,6 +144,9 @@
             (error: unknown) => ({ WebglAddon: null, error })
         );
         const LigaturesAddon = await ligaturesImport;
+        // Destroyed while importing: loadAddon on a disposed
+        // terminal throws / leaks the WebGL context.
+        if (destroyed) return;
         if (LigaturesAddon) {
             try {
                 term.loadAddon(new LigaturesAddon());
@@ -147,6 +155,7 @@
             }
         }
         const { WebglAddon, error } = await webglImport;
+        if (destroyed) return;
         if (WebglAddon) {
             try {
                 const webglAddon = new WebglAddon();
@@ -177,9 +186,6 @@
     // (bind-conflict retry in main), so cwd/process updates
     // follow the socket to the new channel.
     let unsubscribeMessages: (() => void) | null = null;
-    // Set by destroy() (below): stops re-subscription and any
-    // in-flight connect retry from resurrecting a torn-down tab.
-    let destroyed = false;
     function announceToServer(): void {
         if (destroyed) return;
         if (unsubscribeMessages) unsubscribeMessages();

@@ -204,13 +204,22 @@
         globe.pins = [];
     }
 
+    // innerText writes force layout; the 2s poll mostly
+    // rewrites the same header, so write only on change.
+    let lastHeaderText = "";
+    function setHeader(text: string): void {
+        if (lastHeaderText === text) return;
+        lastHeaderText = text;
+        headerInfo.innerText = text;
+    }
+
     export function updateLoc(): void {
         if (w.mods.netstat.offline) {
             if (!offlineShown) {
                 offlineShown = true;
                 rootEl.setAttribute("class", "offline");
                 offlineEl?.setAttribute("aria-hidden", "false");
-                headerInfo.innerText = "(OFFLINE)";
+                setHeader("(OFFLINE)");
                 pinEpoch++;
                 removePins();
                 removeMarkers();
@@ -232,7 +241,7 @@
                 locMarker = undefined;
                 lastgeo = {};
             }
-            headerInfo.innerText = "UNKNOWN";
+            setHeader("UNKNOWN");
         } else {
             offlineShown = false;
             offlineEl?.setAttribute("aria-hidden", "true");
@@ -241,7 +250,7 @@
             // below) left OFFLINE painted over a live connection.
             if (rootEl.getAttribute("class") !== "") rootEl.setAttribute("class", "");
             updateConOnlineConnection().catch(() => {
-                headerInfo.innerText = "UNKNOWN";
+                setHeader("UNKNOWN");
             });
         }
     }
@@ -259,7 +268,7 @@
             longitude: Math.round(sharedGeo.longitude * 10000) / 10000,
         };
         if (newgeo.latitude !== lastgeo.latitude || newgeo.longitude !== lastgeo.longitude) {
-            headerInfo.innerText = `${newgeo.latitude}, ${newgeo.longitude}`;
+            setHeader(`${newgeo.latitude}, ${newgeo.longitude}`);
             pinEpoch++;
             removePins();
             removeMarkers();
@@ -366,6 +375,8 @@
                 // re-fetches instead of dying for the session.
                 if (attempt < 2 && !destroyed && placeholder.isConnected) {
                     buildTimer = setTimeout(() => void buildGlobe(attempt + 1), 3000);
+                } else if (!destroyed) {
+                    placeholder.querySelector("span")?.replaceChildren("WORLD VIEW UNAVAILABLE");
                 }
                 return;
             }
@@ -458,6 +469,8 @@
                 w.edex.log.log("error", `LocationGlobe: globe construction failed (attempt ${attempt}): ${String(e)}`);
                 if (attempt < 2 && !destroyed && placeholder.isConnected) {
                     buildTimer = setTimeout(() => void buildGlobe(attempt + 1), 3000);
+                } else if (!destroyed) {
+                    placeholder.querySelector("span")?.replaceChildren("WORLD VIEW UNAVAILABLE");
                 }
             }
         };
@@ -487,4 +500,4 @@
 </script>
 
 <!-- svelte-ignore a11y_hidden -->
-<div id="mod_globe" role="region" aria-label="World view" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h1 role="presentation">WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1><h2 role="presentation">ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>0.0000, 0.0000</i></h2><div id="mod_globe_canvas_placeholder" bind:this={placeholder}></div><h3 aria-hidden="true" bind:this={offlineEl}>OFFLINE</h3></div></div>
+<div id="mod_globe" role="region" aria-label="World view" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h1 role="presentation">WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1><h2 role="presentation">ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>--, --</i></h2><div id="mod_globe_canvas_placeholder" role="status" bind:this={placeholder}><span>LOADING WORLD VIEW…</span></div><h3 aria-hidden="true" bind:this={offlineEl}>OFFLINE</h3></div></div>

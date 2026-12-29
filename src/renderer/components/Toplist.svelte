@@ -56,6 +56,7 @@
         let currentlyUpdating = false;
         let refreshQueued = false;
         let updateInterval: PollHandle | undefined;
+        const rowByKey = new Map<string, HTMLTableRowElement>();
 
         function setSortKey(fieldName: string | null): void {
             if (sortKey === fieldName) {
@@ -93,7 +94,7 @@
             if (document.hidden) return;
             if (currentlyUpdating) {
                 // A sort click during a poll must still land now,
-                // not at the next 1s tick.
+                // not at the next poll tick.
                 refreshQueued = true;
                 return;
             }
@@ -107,7 +108,7 @@
                     if (w.settings.excludeThreadsFromToplist === true) {
                         // Merge same-name rows into the first
                         // (lowest pid after sort) via Map, not an
-                        // O(n^2) findIndex filter per 1s refresh.
+                        // O(n^2) findIndex filter per refresh.
                         const firstByName = new Map<string, SiProcess>();
                         procs = procs
                             .sort((a, b) => {
@@ -166,25 +167,54 @@
 
                     if (removed) updateInterval?.clear();
                     else {
-                        // One fragment append + one replaceChildren:
-                        // per-row append/remove forced a layout pass
-                        // per process on every 1s refresh. Same rows,
-                        // same order, same markup.
+                        // Row reuse keyed by pid+started: rebuilding
+                        // every row's innerHTML each refresh re-parsed
+                        // and re-laid-out the whole table even when
+                        // only cpu/mem moved. Reused rows keep their
+                        // cells; only changed text is written, and
+                        // appending in sorted order reorders in place.
+                        // Same rows, same order, same markup.
                         const fragment = document.createDocumentFragment();
+                        const seen = new Set<string>();
                         list.forEach((proc) => {
-                            const el = document.createElement("tr");
-                            el.setAttribute("role", "row");
-                            // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
-                            el.innerHTML = `<td role="cell" class="pid">${proc.pid}</td>
-                            <td role="cell" class="name" title="${w._escapeHtml(proc.name)}">${w._escapeHtml(proc.name)}</td>
-                            <td role="cell" class="user">${w._escapeHtml(proc.user)}</td>
-                            <td role="cell" class="cpu">${Math.round(proc.cpu * 10) / 10}%</td>
-                            <td role="cell" class="mem">${Math.round(proc.mem * 10) / 10}%</td>
-                            <td role="cell" class="state">${w._escapeHtml(proc.state)}</td>
-                            <td role="cell" class="started">${w._escapeHtml(proc.started)}</td>
-                            <td role="cell" class="runtime">${formatRuntime(proc.runtime.getTime())}</td>`;
+                            const key = `${proc.pid}\0${proc.started}`;
+                            seen.add(key);
+                            let el = rowByKey.get(key);
+                            if (!el) {
+                                el = document.createElement("tr");
+                                el.setAttribute("role", "row");
+                                // eslint-disable-next-line no-restricted-syntax -- existing innerHTML site (static/escaped content)
+                                el.innerHTML = `<td role="cell" class="pid"></td>
+                            <td role="cell" class="name"></td>
+                            <td role="cell" class="user"></td>
+                            <td role="cell" class="cpu"></td>
+                            <td role="cell" class="mem"></td>
+                            <td role="cell" class="state"></td>
+                            <td role="cell" class="started"></td>
+                            <td role="cell" class="runtime"></td>`;
+                                rowByKey.set(key, el);
+                            }
+                            const values = [
+                                String(proc.pid),
+                                proc.name,
+                                proc.user,
+                                `${Math.round(proc.cpu * 10) / 10}%`,
+                                `${Math.round(proc.mem * 10) / 10}%`,
+                                proc.state,
+                                proc.started,
+                                formatRuntime(proc.runtime.getTime()),
+                            ];
+                            for (let i = 0; i < values.length; i++) {
+                                const cell = el.children[i] as HTMLElement;
+                                if (cell.textContent !== values[i]) cell.textContent = values[i] as string;
+                            }
+                            const nameCell = el.children[1] as HTMLElement;
+                            if (nameCell.title !== proc.name) nameCell.title = proc.name;
                             fragment.append(el);
                         });
+                        for (const key of rowByKey.keys()) {
+                            if (!seen.has(key)) rowByKey.delete(key);
+                        }
                         document.getElementById("processList")?.replaceChildren(fragment);
                     }
                 })
@@ -271,7 +301,10 @@
         const modalEl = document.getElementById(`modal_${modal.id}`);
         const closeButton = modalEl?.querySelectorAll("button");
         closeButton?.[closeButton.length - 1]?.focus();
-        updateInterval = pollWhileVisible(updateProcessList, 1000);
+        // 2s: the si process data refreshes on the same cadence
+        // as the top strip; polling at 1s re-rendered identical
+        // data every other tick.
+        updateInterval = pollWhileVisible(updateProcessList, 2000);
         modalUpdater = updateInterval;
     }
 

@@ -17,7 +17,7 @@
     let {
         layout,
         initialStyle = "opacity:0; width: 0px; overflow: hidden;",
-    }: { layout: KeyboardLayout; initialStyle?: string } = $props();
+    }: { layout: KeyboardLayout; initialStyle?: string | undefined } = $props();
 
     const ctrlseq = [
         "",

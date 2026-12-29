@@ -1,3 +1,9 @@
+/* Fullscreen forces width+height below; contain keeps the
+   aspect ratio (letterbox) instead of stretching to fill. */
+.media_container .media {
+    object-fit: contain;
+}
+
 .media_container[data-fullscreen="true"] .media {
     height: 95%;
     width: 100%;

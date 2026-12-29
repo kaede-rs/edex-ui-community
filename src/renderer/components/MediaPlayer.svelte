@@ -15,6 +15,10 @@
     // the file on the loopback side channel (Range-capable for
     // seeking) and hands back a token URL.
     let loadError = $state("");
+    // Until metadata lands the controls cannot seek/play yet:
+    // same inert treatment as loadError, plus aria-busy.
+    let loading = $state(true);
+    const controlsInert = $derived(!!loadError || loading);
 
     let mediaContainer: HTMLElement;
     // svelte-ignore non_reactive_update -- bind:this target, read imperatively
@@ -69,6 +73,7 @@
     // optimistic updates left the mousemove listener, hide
     // timer and cursor:none behind on a windowed player.
     function handleFullscreen(): void {
+        if (controlsInert && !document.fullscreenElement) return;
         if (document.fullscreenElement) {
             document.exitFullscreen().catch((err: unknown) => console.warn(err));
         } else {
@@ -145,13 +150,13 @@
     }
 
     function togglePlay(): void {
-        if (loadError) return;
+        if (controlsInert) return;
         if (media.paused || media.ended) media.play().catch((err: unknown) => console.warn(err));
         else media.pause();
     }
 
     function toggleMute(): void {
-        if (loadError) return;
+        if (controlsInert) return;
         media.muted = !media.muted;
         syncMuteState();
     }
@@ -165,7 +170,7 @@
     }
 
     function seekOnKey(e: KeyboardEvent): void {
-        if (loadError || !Number.isFinite(media.duration) || media.duration <= 0) return;
+        if (controlsInert || !Number.isFinite(media.duration) || media.duration <= 0) return;
         const target =
             e.key === "Home"
                 ? 0
@@ -180,7 +185,7 @@
     }
 
     function volumeOnKey(e: KeyboardEvent): void {
-        if (loadError) return;
+        if (controlsInert) return;
         const target =
             e.key === "Home"
                 ? 0
@@ -255,16 +260,21 @@
             })
             .catch((e: unknown) => {
                 if (destroyed) return;
+                loading = false;
                 loadError = "Failed to load media.";
                 w.edex.log.log("error", `MediaPlayer: ${String(e)}`);
             });
         media.controls = false;
         mediaControls.setAttribute("data-state", "visible");
         media.addEventListener("loadedmetadata", () => {
+            loading = false;
             mediaTime.textContent = "00:00:00";
         });
         media.addEventListener("error", () => {
-            if (!destroyed) loadError = "Failed to load media.";
+            if (!destroyed) {
+                loading = false;
+                loadError = "Failed to load media.";
+            }
         });
         media.addEventListener("play", () => changeButtonState(), false);
         media.addEventListener("pause", () => changeButtonState(), false);
@@ -309,4 +319,4 @@
     });
 </script>
 
-<div><div class="media_container" data-fullscreen="false" bind:this={mediaContainer}>{#if type === "audio"}<audio class="media fsDisp_mediaDisp" preload="auto" bind:this={media}>Unsupported audio format!</audio>{:else}<video class="media fsDisp_mediaDisp" preload="auto" bind:this={media}>Unsupported video format!</video>{/if}<div class="media_controls" data-state="hidden" bind:this={mediaControls}><div class="playpause media_button" data-state="play" role="button" tabindex={loadError ? -1 : 0} aria-disabled={loadError ? "true" : undefined} aria-label="Play" aria-pressed="false" bind:this={playpause} onclick={togglePlay} onkeydown={(e) => activateOnKey(e, togglePlay)}><svg viewBox="0 0 {icons['play']!.width} {icons['play']!.height}" fill={iconColor} aria-hidden="true" focusable="false">{@html icons['play']!.svg}</svg></div><div class="progress_container"><div class="progress" role="slider" tabindex={loadError ? -1 : 0} aria-disabled={loadError ? "true" : undefined} aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="00:00:00" bind:this={progress} onkeydown={seekOnKey} onclick={(e) => { if (loadError || !Number.isFinite(media.duration) || media.duration <= 0) return; const rect = progress.getBoundingClientRect(); if (!(rect.width > 0)) return; const pos = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)); media.currentTime = pos * media.duration; }}><span class="progress_bar" bind:this={progressBar}></span></div></div><div class="media_time" bind:this={mediaTime}>00:00:00</div><div class="volume_icon" role="button" tabindex={loadError ? -1 : 0} aria-disabled={loadError ? "true" : undefined} aria-label="Mute" aria-pressed="false" bind:this={volumeIcon} onclick={toggleMute} onkeydown={(e) => activateOnKey(e, toggleMute)}><svg viewBox="0 0 {icons['volume']!.width} {icons['volume']!.height}" fill={iconColor} aria-hidden="true" focusable="false">{@html icons['volume']!.svg}</svg></div><div class="volume" role="slider" tabindex={loadError ? -1 : 0} aria-disabled={loadError ? "true" : undefined} aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" aria-valuetext="100%" bind:this={volume} onkeydown={volumeOnKey} onmousedown={(e) => { if (loadError) return; volumeDrag = true; media.muted = false; updateVolume(e.clientX); }}><div class="volume_bkg"></div><div class="volume_bar" bind:this={volumeBar}></div></div>{#if type === "video"}<div class="fs media_button" data-state="go-fullscreen" role="button" tabindex="0" aria-label="Enter fullscreen" aria-pressed="false" bind:this={fullscreenBtn} onclick={handleFullscreen} onkeydown={(e) => activateOnKey(e, handleFullscreen)}><svg viewBox="0 0 {icons['fullscreen']!.width} {icons['fullscreen']!.height}" fill={iconColor} aria-hidden="true" focusable="false">{@html icons['fullscreen']!.svg}</svg></div>{/if}</div>{#if loadError}<div class="media_time" role="alert">{loadError}</div>{/if}</div></div>
+<div><div class="media_container" data-fullscreen="false" aria-busy={loading} bind:this={mediaContainer}>{#if type === "audio"}<audio class="media fsDisp_mediaDisp" preload="auto" bind:this={media}>Unsupported audio format!</audio>{:else}<video class="media fsDisp_mediaDisp" preload="auto" bind:this={media}>Unsupported video format!</video>{/if}<div class="media_controls" data-state="hidden" bind:this={mediaControls}><div class="playpause media_button" data-state="play" role="button" tabindex={controlsInert ? -1 : 0} aria-disabled={controlsInert ? "true" : undefined} aria-label="Play" aria-pressed="false" bind:this={playpause} onclick={togglePlay} onkeydown={(e) => activateOnKey(e, togglePlay)}><svg viewBox="0 0 {icons['play']!.width} {icons['play']!.height}" fill={iconColor} aria-hidden="true" focusable="false">{@html icons['play']!.svg}</svg></div><div class="progress_container"><div class="progress" role="slider" tabindex={controlsInert ? -1 : 0} aria-disabled={controlsInert ? "true" : undefined} aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="00:00:00" bind:this={progress} onkeydown={seekOnKey} onclick={(e) => { if (controlsInert || !Number.isFinite(media.duration) || media.duration <= 0) return; const rect = progress.getBoundingClientRect(); if (!(rect.width > 0)) return; const pos = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)); media.currentTime = pos * media.duration; }}><span class="progress_bar" bind:this={progressBar}></span></div></div><div class="media_time" bind:this={mediaTime}>00:00:00</div><div class="volume_icon" role="button" tabindex={controlsInert ? -1 : 0} aria-disabled={controlsInert ? "true" : undefined} aria-label="Mute" aria-pressed="false" bind:this={volumeIcon} onclick={toggleMute} onkeydown={(e) => activateOnKey(e, toggleMute)}><svg viewBox="0 0 {icons['volume']!.width} {icons['volume']!.height}" fill={iconColor} aria-hidden="true" focusable="false">{@html icons['volume']!.svg}</svg></div><div class="volume" role="slider" tabindex={controlsInert ? -1 : 0} aria-disabled={controlsInert ? "true" : undefined} aria-label="Volume" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100" aria-valuetext="100%" bind:this={volume} onkeydown={volumeOnKey} onmousedown={(e) => { if (controlsInert) return; volumeDrag = true; media.muted = false; updateVolume(e.clientX); }}><div class="volume_bkg"></div><div class="volume_bar" bind:this={volumeBar}></div></div>{#if type === "video"}<div class="fs media_button" data-state="go-fullscreen" role="button" tabindex={controlsInert ? -1 : 0} aria-disabled={controlsInert ? "true" : undefined} aria-label="Enter fullscreen" aria-pressed="false" bind:this={fullscreenBtn} onclick={handleFullscreen} onkeydown={(e) => activateOnKey(e, handleFullscreen)}><svg viewBox="0 0 {icons['fullscreen']!.width} {icons['fullscreen']!.height}" fill={iconColor} aria-hidden="true" focusable="false">{@html icons['fullscreen']!.svg}</svg></div>{/if}</div>{#if loadError}<div class="media_time" role="alert">{loadError}</div>{/if}</div></div>

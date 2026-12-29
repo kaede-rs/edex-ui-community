@@ -32,8 +32,11 @@
     // networkStats reports bytes/sec; the chart/labels show Mb/s.
     const BYTES_PER_MEGABIT = 125000;
 
-    let current = $state("UP / DOWN, MB/S");
-    let total = $state("0B OUT, 0B IN");
+    // Placeholders, not fake zeros: aria-busy until the first
+    // update lands (same pattern as Netstat).
+    let current = $state("-- / --");
+    let total = $state("-- OUT, -- IN");
+    let loaded = $state(false);
     let offline = $state(false);
 
     // formatNetworkBytes is the lib port of pretty-bytes
@@ -110,6 +113,7 @@
             (series[0] as SmoothieTimeSeriesLike).append(time, 0);
             (series[1] as SmoothieTimeSeriesLike).append(time, 0);
             offline = true;
+            loaded = true;
             return;
         } else {
             offline = false;
@@ -118,6 +122,7 @@
                 const series0 = series[0] as SmoothieTimeSeriesLike;
                 const series1 = series[1] as SmoothieTimeSeriesLike;
                 const stat = data[0] as NetworkStat | undefined;
+                loaded = true;
                 if (!stat || typeof stat.tx_sec !== "number") return;
                 const max0 = series0.maxValue;
                 const max1 = -series1.minValue;
@@ -167,4 +172,4 @@
 
 <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
 <!-- svelte-ignore a11y_hidden -->
-<div id="mod_conninfo" role="region" aria-label="Network traffic" class={offline ? "offline" : ""}><div id="mod_conninfo_innercontainer"><h1 role="presentation">NETWORK TRAFFIC<i>{current}</i></h1><h2 role="presentation">TOTAL<i>{total}</i></h2><canvas id="mod_conninfo_canvas_top" role="img" aria-label="Network upload chart"></canvas><canvas id="mod_conninfo_canvas_bottom" role="img" aria-label="Network download chart"></canvas><h3 role="presentation" aria-hidden={!offline}>OFFLINE</h3></div></div>
+<div id="mod_conninfo" role="region" aria-label="Network traffic" aria-busy={!loaded} class={offline ? "offline" : ""}><div id="mod_conninfo_innercontainer"><h1 role="presentation">NETWORK TRAFFIC<i>{current}</i></h1><h2 role="presentation">TOTAL<i>{total}</i></h2><canvas id="mod_conninfo_canvas_top" role="img" aria-label="Network upload chart"></canvas><canvas id="mod_conninfo_canvas_bottom" role="img" aria-label="Network download chart"></canvas><h3 role="presentation" aria-hidden={!offline}>OFFLINE</h3></div></div>

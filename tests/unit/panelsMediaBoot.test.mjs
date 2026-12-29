@@ -276,7 +276,16 @@ test("MediaPlayer audio: media.src from mediaUrl, play/pause state, time/progres
         assert.equal(mounted.target.querySelector(".fs"), null, "audio has no fullscreen button");
         assert.equal(media.controls, false);
 
+        // Loading until metadata: aria-busy and inert controls.
+        const container = mounted.target.querySelector(".media_container");
+        assert.equal(container.getAttribute("aria-busy"), "true");
         const playpause = mounted.target.querySelector(".playpause");
+        assert.equal(playpause.getAttribute("tabindex"), "-1");
+        playpause.click();
+        assert.equal(plays, 0, "play is inert while loading");
+        media.dispatchEvent(new w.Event("loadedmetadata"));
+        await waitFor(() => container.getAttribute("aria-busy") === "false", "loading clears on metadata");
+        assert.equal(playpause.getAttribute("tabindex"), "0");
         playpause.click();
         assert.equal(plays, 1, "paused media plays on click");
         Object.defineProperty(media, "paused", { value: false, configurable: true });
@@ -344,10 +353,34 @@ test("MediaPlayer video: fullscreen toggle state; mediaUrl failure logs, shows a
         const button = mounted.target.querySelector(".fs");
         assert.ok(button, "video has a fullscreen button");
         assert.equal(button.getAttribute("data-state"), "go-fullscreen");
-        bundle.flushSync(() => {});
-        await new Promise((resolve) => setTimeout(resolve, 0));
+        // loadError inerts fullscreen like every other control.
+        assert.equal(button.getAttribute("tabindex"), "-1");
+        assert.equal(container.getAttribute("aria-busy"), "false");
+        button.click();
+        assert.equal(fullscreenRequests, 0, "fullscreen is inert on load error");
+    } finally {
+        await unmountInto(mounted);
+    }
+
+    // Success mount: fullscreen toggle follows fullscreenchange.
+    w.edex.fs = { mediaUrl: async () => "http://127.0.0.1:9/media?token=<redacted>" };
+    const ok = mountInto(bundle.MediaPlayer, { type: "video", path: "/home/clip.mp4", icons: mediaIcons() });
+    const okMedia = ok.target.querySelector("video");
+    okMedia.pause = () => {};
+    okMedia.load = () => {};
+    const okContainer = ok.target.querySelector(".media_container");
+    okContainer.requestFullscreen = () => {
+        fullscreenRequests++;
+        return Promise.resolve();
+    };
+    try {
+        await waitFor(() => okMedia.getAttribute("src")?.includes("token=<redacted>"), "src assigned");
+        okMedia.dispatchEvent(new w.Event("loadedmetadata"));
+        const button = ok.target.querySelector(".fs");
+        await waitFor(() => button.getAttribute("tabindex") === "0", "controls live after metadata");
         button.click();
         assert.equal(fullscreenRequests, 1);
+        const container = okContainer;
         // UI follows fullscreenchange only: a request that has
         // not landed (or is rejected) must not hide controls
         // or the cursor on a windowed player.
@@ -359,16 +392,16 @@ test("MediaPlayer video: fullscreen toggle state; mediaUrl failure logs, shows a
         assert.equal(button.getAttribute("data-state"), "cancel-fullscreen");
         assert.match(button.innerHTML, /data-icon="fullscreen-exit"/);
         assert.equal(container.style.cursor, "none");
-        assert.ok(mounted.target.querySelector(".media_controls").classList.contains("fullscreen_hidden"));
+        assert.ok(ok.target.querySelector(".media_controls").classList.contains("fullscreen_hidden"));
         // Esc exit: same event path restores cursor/controls.
         Object.defineProperty(document, "fullscreenElement", { value: null, configurable: true });
         document.dispatchEvent(new w.Event("fullscreenchange"));
         assert.equal(container.getAttribute("data-fullscreen"), "false");
         assert.equal(button.getAttribute("data-state"), "go-fullscreen");
         assert.equal(container.style.cursor, "default");
-        assert.ok(!mounted.target.querySelector(".media_controls").classList.contains("fullscreen_hidden"));
+        assert.ok(!ok.target.querySelector(".media_controls").classList.contains("fullscreen_hidden"));
     } finally {
-        await unmountInto(mounted);
+        await unmountInto(ok);
     }
 });
 
@@ -448,6 +481,17 @@ test("renderer boot: reportBootFailure creates/reuses boot screen; waitForFonts 
     bundle.reportBootFailure("plain string failure");
     assert.equal(document.querySelectorAll("#boot_screen").length, 1, "same screen reused");
     assert.match(screen.textContent, /plain string failure/);
+    // Failure over the aria-hidden boot log: the alert must be
+    // exposed to AT, replace the log, and centre on screen.
+    screen.setAttribute("aria-hidden", "true");
+    screen.append(document.createTextNode("stale boot log line"));
+    bundle.reportBootFailure(new Error("second kaboom"));
+    assert.equal(screen.getAttribute("aria-hidden"), null, "alert is not aria-hidden");
+    assert.equal(screen.getAttribute("role"), "alert");
+    assert.equal(screen.getAttribute("class"), "center", "error is centred, not bottom-aligned");
+    assert.doesNotMatch(screen.textContent, /stale boot log line/, "old boot content cleared");
+    assert.doesNotMatch(screen.textContent, /plain string failure/, "previous error replaced");
+    assert.match(screen.textContent, /second kaboom/);
     assert.equal(bundle.waitForFonts(), document.fonts.ready);
     document.body.replaceChildren();
 });

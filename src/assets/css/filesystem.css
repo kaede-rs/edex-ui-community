@@ -42,6 +42,12 @@ div#fs_disp_container > * {
     overflow: hidden;
     width: 8.5vh;
     height: 8.5vh;
+    /* Off-screen rows skip rendering; grid tracks are fixed
+       (grid-auto-rows) and rows carry explicit sizes, so the
+       scroll height and layout are unchanged. Disks view is
+       excluded below: its flex items size to content. */
+    content-visibility: auto;
+    contain-intrinsic-height: 8.5vh;
     text-align: center;
     display: flex;
     flex-direction: column;
@@ -132,8 +138,13 @@ section#filesystem.list-view > div#fs_disp_container {
 section#filesystem.list-view > div#fs_disp_container:not(.disks) > * {
     width: auto;
     height: 2vh;
+    contain-intrinsic-height: 2vh;
     flex-direction: row;
     justify-content: flex-start;
+}
+
+div#fs_disp_container.disks > * {
+    content-visibility: visible;
 }
 
 section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > svg {
@@ -274,6 +285,16 @@ div#fs_space_bar > progress:not([value])::after {
     }
     100% {
         right: 70%;
+    }
+}
+
+/* Reduced motion: the indeterminate marker stands still at
+   mid-bar instead of sweeping (main.css would otherwise end
+   the animation at the bar's edge, reading as determinate). */
+@media (prefers-reduced-motion: reduce) {
+    div#fs_space_bar > progress:not([value])::after {
+        animation: none;
+        right: 35%;
     }
 }
 

@@ -647,6 +647,8 @@ test("globe degrades frame rate when ticks are slow", { timeout: 15000 }, async 
 test("MediaPlayer volume drag ends on blur; fullscreen controls stay while focused", { timeout: 10000 }, async () => {
     const mounted = mountInto(bundle.MediaPlayer, { type: "video", path: "/home/a.mp4", icons });
     try {
+        // Controls stay inert until metadata lands.
+        mounted.target.querySelector("video").dispatchEvent(new dom.window.Event("loadedmetadata"));
         const volume = mounted.target.querySelector(".volume");
         volume.getBoundingClientRect = () => ({ left: 0, width: 100, top: 0, height: 10, right: 100, bottom: 10 });
         volume.dispatchEvent(new dom.window.MouseEvent("mousedown", { clientX: 20, bubbles: true }));

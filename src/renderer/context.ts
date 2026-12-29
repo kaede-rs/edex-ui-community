@@ -146,7 +146,13 @@ export const _delay = (ms: number): Promise<void> => {
     // Animation skip: any key/click during intro/initUI sets
     // edexState.skipAnimation; remaining animation delays then
     // resolve immediately and the same final UI is reached.
+    // Reduced motion is the standing form of the same skip:
+    // the CSS already collapses transitions, so waiting out
+    // the choreography delays would only hold a static UI.
     if (window.edexState && window.edexState.skipAnimation) return Promise.resolve();
+    if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        return Promise.resolve();
+    }
     return new Promise((resolve) => {
         setTimeout(resolve, ms);
     });

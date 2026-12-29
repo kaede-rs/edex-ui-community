@@ -15,15 +15,24 @@ publish("passwordMode", window.passwordMode ?? "false");
 let keyboardInstance: Record<string, unknown> | null = null;
 function mountKeyboard(
     layout: KeyboardLayout,
-    placeholder: HTMLElement = document.getElementById("keyboard") as HTMLElement
+    placeholder: HTMLElement = document.getElementById("keyboard") as HTMLElement,
+    // Remake passes the outgoing section's style/class: after
+    // initUI reveals the keyboard both are empty, and mounting
+    // with the hidden boot defaults left the remade keyboard
+    // invisible (nothing clears them a second time).
+    initialStyle?: string,
+    initialClass?: string
 ): void {
     // Mount before the placeholder, then drop it: same body
     // position, and the component section carries the same
     // id/initial style the placeholder had.
     keyboardInstance = flushSync(() =>
-        mount(Keyboard, { target: document.body, anchor: placeholder, props: { layout } })
+        mount(Keyboard, { target: document.body, anchor: placeholder, props: { layout, initialStyle } })
     ) as Record<string, unknown>;
     placeholder.remove();
+    if (initialClass !== undefined) {
+        document.querySelector("section#keyboard")?.setAttribute("class", initialClass);
+    }
     publish("keyboard", keyboardApi);
 }
 
@@ -78,6 +87,13 @@ async function remakeKeyboardOnce(layout?: string): Promise<void> {
     // Reject before unmounting so a broken layout file cannot
     // take the working keyboard down with it.
     if (!isUsableKeyboardLayout(loaded)) throw new Error(`Keyboard layout "${layout}" is invalid`);
+    // Confirm the override before unmounting (themeChanger's
+    // order): a cancelled confirmation must leave the working
+    // keyboard mounted, not a remade one the override denies.
+    await window.edex.settings.setKbOverride(layout);
+    const outgoing = document.querySelector("section#keyboard");
+    const initialStyle = outgoing?.getAttribute("style") ?? undefined;
+    const initialClass = outgoing?.getAttribute("class") ?? undefined;
     if (keyboardInstance) {
         await unmount(keyboardInstance);
         keyboardInstance = null;
@@ -99,6 +115,5 @@ async function remakeKeyboardOnce(layout?: string): Promise<void> {
     placeholder.setAttribute("aria-hidden", "true");
     placeholder.setAttribute("style", "opacity:0; width: 0px; overflow: hidden;");
     document.body.appendChild(placeholder);
-    mountKeyboard(loaded, placeholder);
-    await window.edex.settings.setKbOverride(layout);
+    mountKeyboard(loaded, placeholder, initialStyle, initialClass);
 }

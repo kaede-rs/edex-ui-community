@@ -353,6 +353,8 @@ test("MediaPlayer sets element src directly and surfaces load errors", async () 
     try {
         const audio = mounted.target.querySelector("audio");
         await waitFor(() => audio.src.includes("token=x"), "src set on the element itself");
+        // Controls stay inert until metadata lands.
+        audio.dispatchEvent(new dom.window.Event("loadedmetadata"));
         const play = mounted.target.querySelector(".playpause");
         assert.equal(play.getAttribute("aria-pressed"), "false");
         assert.equal(play.getAttribute("aria-label"), "Play");
