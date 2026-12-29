@@ -1,7 +1,7 @@
 // Directory names that hold credentials. Any path containing one of
 // these segments (case-insensitive) is denied for list/read/write/
 // open via the bridge.
-export const SENSITIVE_SEGMENTS = new Set([
+const SENSITIVE_SEGMENTS = new Set([
     ".ssh",
     ".gnupg",
     ".aws",
@@ -69,6 +69,9 @@ export const SENSITIVE_SEGMENTS = new Set([
     ".subversion",
     ".foundry",
     ".bitmonero",
+    // qutebrowser's non-XDG home (~/.qutebrowser on macOS/older
+    // installs): cookies/history, same class as .mozilla.
+    ".qutebrowser",
 ]);
 // Credential locations identified by a parent/child segment pair.
 export const SENSITIVE_PAIRS = new Set([
@@ -406,6 +409,21 @@ export const SENSITIVE_PAIRS = new Set([
     ".cursor/cli-config.json",
     ".cursor/projects",
     ".windsurf/mcp_config.json",
+    // Epiphany (GNOME Web), qutebrowser and Falkon profiles:
+    // cookies/history/saved passwords (qutebrowser's config.py
+    // also runs at startup), Linux .config, macOS Application
+    // Support, Windows Roaming spellings; Epiphany's Flatpak
+    // tree. Arc on Windows keeps its Chromium profile under
+    // AppData/Local (the macOS spelling is a pair above).
+    ".config/epiphany",
+    "app/org.gnome.epiphany",
+    ".config/qutebrowser",
+    "application support/qutebrowser",
+    "roaming/qutebrowser",
+    ".config/falkon",
+    "application support/falkon",
+    "roaming/falkon",
+    "local/arc",
 ]);
 // Three-segment anchor: config/sam|security alone are plausible project paths, but under
 // System32 they are the SAM/SECURITY hives (account hashes, LSA secrets).

@@ -173,10 +173,13 @@ test("parseProcStat: comm with spaces/parens, pgrp/session/tpgid fields", () => 
     assert.equal(parseProcStat("garbage"), null);
 });
 
-test("foregroundProcessName: pipeline last member, background job ignored", async () => {
+test("foregroundProcessName: pipeline leader named, background job ignored", async () => {
     // Shell 100 (session leader), foreground pipeline 110|111,
     // background job 120 started later (higher pid, own pgrp):
     // ps -g <session> last-line would name the background job.
+    // The tpgid-leader fast path names sleep (first pipeline
+    // command), not cat: the pinned accuracy tradeoff for
+    // skipping the /proc scan (see mainBridgeRound9).
     const io = fakeProc({
         100: statLine(100, "bash", 100, 100, 110),
         110: statLine(110, "sleep", 110, 100, 110),
@@ -184,7 +187,7 @@ test("foregroundProcessName: pipeline last member, background job ignored", asyn
         120: statLine(120, "vim", 120, 100, -1),
         999: statLine(999, "unrelated", 999, 999, 999),
     });
-    assert.equal(await foregroundProcessName(100, io), "cat");
+    assert.equal(await foregroundProcessName(100, io), "sleep");
 });
 
 test("foregroundProcessName: idle shell, no controlling terminal, dead leader", async () => {

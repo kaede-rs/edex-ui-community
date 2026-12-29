@@ -14,8 +14,13 @@ export interface PollHandle {
 // so panels are fresh when seen again instead of up to `ms` stale. Visible cadence unchanged.
 export function pollWhileVisible(fn: () => void, ms: number): PollHandle {
     let timer: ReturnType<typeof setInterval> | undefined;
+    // clear() is terminal: fn may clear its own handle during
+    // the visibility-return run, whose finally restart (or a
+    // stale listener in the same dispatch) must not revive the
+    // interval with nobody left to clear it.
+    let cleared = false;
     const start = (): void => {
-        timer ??= setInterval(fn, ms);
+        if (!cleared) timer ??= setInterval(fn, ms);
     };
     const stop = (): void => {
         if (timer !== undefined) {
@@ -24,6 +29,7 @@ export function pollWhileVisible(fn: () => void, ms: number): PollHandle {
         }
     };
     const onVisibilityChange = (): void => {
+        if (cleared) return;
         if (document.hidden) {
             stop();
         } else {
@@ -40,6 +46,7 @@ export function pollWhileVisible(fn: () => void, ms: number): PollHandle {
     if (!document.hidden) start();
     return {
         clear: () => {
+            cleared = true;
             document.removeEventListener("visibilitychange", onVisibilityChange);
             stop();
         },

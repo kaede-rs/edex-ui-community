@@ -47,15 +47,22 @@ export interface SanitizedIcon {
 // coerce; null/string payloads drop the entry, and the renderer
 // falls back to its generic icon), and the svg must carry no
 // active content: <script>, on*= handlers however separated
-// ("/onload=" is valid markup), <style> (document-global CSS
-// once inlined), <a> (click target), <foreignObject> (embedded
-// HTML), or SMIL <animate>/<set> (can retarget href). Rejection
-// is whole-icon, never regex-stripping, so malformed nesting
+// ("/onload=" and '"onload=' right after a quoted value are
+// valid markup), <style> (document-global CSS once inlined;
+// the shipped .stN rules stay rejected too — .st0 means a
+// different fill, even display:none, across the 56 styled
+// icons, so inlining them restyles sibling icons), <a> (click
+// target), <foreignObject> (embedded HTML), SMIL
+// <animate>/<set> (can retarget href), or embedding/reference
+// elements (<image>/<use>/<feImage> fetch or clone external
+// content, <iframe>/<object>/<embed>/<form> embed active
+// content, <math> re-enters HTML parsing). Rejection is
+// whole-icon, never regex-stripping, so malformed nesting
 // cannot smuggle a survivor past. Lightweight by design — a
 // full SVG sanitizer for a bundled asset is out of scope.
 const MAX_ICON_DIMENSION = 100_000;
 const UNSAFE_SVG =
-    /<script\b|<\/?(?:style|a|foreignObject|animate(?:Transform|Motion|Color)?|set)\b|[\s/]on[a-z]+\s*=/i;
+    /<script\b|<\/?(?:style|a|foreignObject|animate(?:Transform|Motion|Color)?|set|image|use|feImage|iframe|object|embed|math|form)\b|[\s/"'`]on[a-z]+\s*=/i;
 
 export function sanitizeIcon(value: unknown): SanitizedIcon | null {
     if (!value || typeof value !== "object") return null;

@@ -53,6 +53,26 @@ describe("pollWhileVisible", () => {
         }
     });
 
+    test("clear() inside the visibility-return run does not revive the interval", async () => {
+        document.hidden = true;
+        let calls = 0;
+        const handle = pollWhileVisible(() => {
+            calls++;
+            // Destroy-from-callback: clear() runs before the
+            // visibility handler's finally restart.
+            handle.clear();
+        }, 20);
+        try {
+            setHidden(false);
+            assert.equal(calls, 1, "immediate run on return");
+            await assertStays(() => calls === 1, "interval stays cleared", 60); // three intervals
+            assert.equal(listeners.get("visibilitychange").size, 0);
+        } finally {
+            handle.clear();
+            document.hidden = false;
+        }
+    });
+
     test("starting hidden does not tick until visible", async () => {
         document.hidden = true;
         let calls = 0;

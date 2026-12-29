@@ -183,12 +183,14 @@ test("boot: readVersion reads capped and drops the cwd candidate when packaged",
     );
 });
 
-test("boot: settings cache keys on ctimeMs and returns a shallow copy", () => {
+test("boot: settings cache keys on ctimeMs and copies nested env/shellArgs", () => {
     const boot = source("src/main/boot.ts");
-    const fn = boot.slice(boot.indexOf("const readSettingsSync"), boot.indexOf("const reject"));
+    const fn = boot.slice(boot.indexOf("const copySettings"), boot.indexOf("const reject"));
     assert.match(fn, /stat\.ctimeMs/);
-    assert.match(fn, /return \{ \.\.\.settingsCache\.settings \}/);
-    assert.match(fn, /return \{ \.\.\.settings \}/);
+    assert.match(fn, /env: \{ \.\.\.settings\.env \}/);
+    assert.match(fn, /shellArgs: \[\.\.\.settings\.shellArgs\]/);
+    assert.match(fn, /return copySettings\(settingsCache\.settings\)/);
+    assert.match(fn, /return copySettings\(settings\)/);
 });
 
 test("boot: init-failure dialog races a timeout like the fatal dialog", () => {

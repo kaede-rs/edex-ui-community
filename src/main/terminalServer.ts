@@ -350,10 +350,15 @@ const defaultProcIo: ProcIo = {
 };
 
 // Linux foreground-process name without spawning ps: the shell's
-// tpgid names the foreground process group; the display name is
-// its highest-pid member's comm (a pipeline's last command,
-// matching what ps last-line showed, but a later-started
-// background job no longer wins). comm is the same 15-char
+// tpgid names the foreground process group. Fast path: the
+// group leader (pid == tpgid) alone, one stat read instead of
+// scanning every pid on a busy desktop. Tradeoff, pinned in
+// tests: a pipeline names its first command (the leader), not
+// the highest-pid member the full scan used to pick. The leader
+// is trusted only in the shell's session and group — a reused
+// pid in another session is an impostor. Leader gone or
+// untrusted falls back to the full scan (highest-pid member of
+// the group in the shell's session). comm is the same 15-char
 // truncated name ps prints. No controlling terminal (tpgid -1)
 // or an empty group falls back to the shell's own comm, like
 // the old ps -p fallback. A dead shell rejects.
@@ -361,6 +366,12 @@ export async function foregroundProcessName(shellPid: number, io: ProcIo = defau
     const shell = parseProcStat(await io.readFile(`/proc/${shellPid}/stat`));
     if (!shell) throw new Error(`unparseable /proc/${shellPid}/stat`);
     if (shell.tpgid <= 0) return shell.comm;
+    if (shell.tpgid === shellPid) return shell.comm;
+    const leader = await io
+        .readFile(`/proc/${shell.tpgid}/stat`)
+        .then(parseProcStat)
+        .catch(() => null);
+    if (leader && leader.pgrp === shell.tpgid && leader.session === shell.session) return leader.comm;
     const names = (await io.readdir("/proc")).filter((name) => /^\d+$/.test(name));
     let best: ProcStat | null = null;
     // Chunked: one readFile per process on a busy desktop is
@@ -377,7 +388,9 @@ export async function foregroundProcessName(shellPid: number, io: ProcIo = defau
             })
         );
         for (const stat of stats) {
-            if (stat && stat.pgrp === shell.tpgid && (!best || stat.pid > best.pid)) best = stat;
+            if (stat && stat.pgrp === shell.tpgid && stat.session === shell.session && (!best || stat.pid > best.pid)) {
+                best = stat;
+            }
         }
     }
     return best?.comm ?? shell.comm;

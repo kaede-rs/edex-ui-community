@@ -258,11 +258,11 @@ test("pingAddr schema: real IP/hostname parser", () => {
     }
 });
 
-test("sysinfo processesTop/AggTop tolerate a non-array list like processes does", async () => {
+test("sysinfo processes views fail closed on a non-array list", async () => {
     const svc = new SysinfoService(() => {}, { execute: async () => ({ all: 0, list: "nope" }) });
     try {
-        assert.deepEqual(await svc.call("processesTop"), { all: 0, list: "nope" });
-        assert.deepEqual(await svc.call("processesAggTop"), { all: 0, list: "nope" });
+        assert.deepEqual(await svc.call("processesTop"), { all: 0, list: [] });
+        assert.deepEqual(await svc.call("processesAggTop"), { all: 0, list: [] });
     } finally {
         await svc.dispose?.();
     }

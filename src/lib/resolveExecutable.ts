@@ -34,17 +34,18 @@ export function resolveExecutable(name: string, deps: ResolveExecutableDeps = {}
         // Reject so boot falls back to the stock local shell.
         if (/^[\\/]{2}/.test(candidate)) return null;
         // PATHEXT lookup can land on .bat/.cmd/.ps1 (Bun.which
-        // honours it): batch/PowerShell scripts are not spawnable
-        // as a terminal shell (CreateProcess needs a real
-        // executable; an interpreter would have to run it), so
-        // reject and let boot fall back. An extensionless file
-        // is the same failure (a POSIX binary or script copied
-        // over): CreateProcess cannot launch it as a shell.
-        // Trailing dots/spaces are stripped by Windows first, so
-        // judge the stripped basename ("myshell." is
-        // extensionless, a dot in a parent dir does not count).
+        // honours it): scripts are not spawnable as a terminal
+        // shell (CreateProcess needs a real executable; an
+        // interpreter would have to run it), so reject and let
+        // boot fall back. Allowlist, not denylist: only .exe/.com
+        // are CreateProcess images; extensionless, .vbs/.js/.wsf
+        // (script hosts), .scr/.msi/.lnk and every other spelling
+        // fail the same way. Trailing dots/spaces are stripped
+        // by Windows first, so judge the stripped basename
+        // ("myshell." is extensionless, a dot in a parent dir
+        // does not count).
         const base = (candidate.split(/[\\/]/).pop() ?? "").replace(/[. ]+$/, "");
-        if (!base.includes(".") || /\.(bat|cmd|ps1)$/i.test(base)) return null;
+        if (!/\.(exe|com)$/i.test(base)) return null;
         if (/^[A-Za-z]:[^\\/]/.test(candidate)) return null;
     }
     try {

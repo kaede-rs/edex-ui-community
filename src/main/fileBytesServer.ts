@@ -64,6 +64,20 @@ function tokenMatches(candidate: string | null): boolean {
     return crypto.timingSafeEqual(candidateBytes, tokenBytes);
 }
 
+// Every response, errors included: nosniff stops a browser
+// sniffing served bytes into HTML, and the CSP/sandbox pair
+// makes a direct navigation to a leaked URL inert. Neither
+// affects fetch/img/video/font subresource loads, which ignore
+// response CSP and read the declared type.
+const SECURITY_HEADERS: Record<string, string> = {
+    "x-content-type-options": "nosniff",
+    "content-security-policy": "default-src 'none'; sandbox",
+};
+
+function textResponse(body: string, status: number, extra: Record<string, string> = {}): Response {
+    return new Response(body, { status, headers: { ...SECURITY_HEADERS, ...extra } });
+}
+
 // CORS for the app page only: reflect a views:// Origin, omit otherwise (media no-cors and the
 // token check unaffected; app-page fetch/font loads keep working, other origins cannot read).
 function corsHeaders(req: Request): Record<string, string> {
@@ -145,6 +159,25 @@ function streamHandle(handle: fs.promises.FileHandle, start: number, end: number
     });
 }
 
+// HEAD gets the GET headers (content-length included) with no
+// body and no stream: Bun strips a HEAD body but drops the
+// length to chunked, and streaming would burn the fd for bytes
+// nobody reads.
+async function streamResponse(
+    req: Request,
+    opened: OpenedFile,
+    start: number,
+    end: number,
+    headers: Record<string, string>,
+    status = 200
+): Promise<Response> {
+    if (req.method === "HEAD") {
+        await opened.handle.close().catch(() => {});
+        return new Response(null, { status, headers });
+    }
+    return new Response(streamHandle(opened.handle, start, end), { status, headers });
+}
+
 function ensureServer(): number {
     if (server) {
         // TCP server (port: 0 below), never a unix socket, so
@@ -157,11 +190,16 @@ function ensureServer(): number {
         hostname: "127.0.0.1",
         port: 0,
         async fetch(req) {
+            // Read-only side channel: a POST/PUT must not be
+            // served as a GET (it would consume single-use bytes).
+            if (req.method !== "GET" && req.method !== "HEAD") {
+                return textResponse("method not allowed", 405, { allow: "GET, HEAD" });
+            }
             const url = new URL(req.url);
             const fontMatch = /^\/fonts\/([0-9a-f]{64})\/([A-Za-z0-9._-]+\.woff2)$/.exec(url.pathname);
             if (fontMatch) {
                 if (!tokenMatches(fontMatch[1] as string) || !fontsDir) {
-                    return new Response("not found", { status: 404 });
+                    return textResponse("not found", 404);
                 }
                 const fontPath = path.join(fontsDir, fontMatch[2] as string);
                 // A symlink swapped into the fonts dir must not
@@ -169,31 +207,30 @@ function ensureServer(): number {
                 const real = await fs.promises.realpath(fontPath).catch(() => null);
                 const realDir = await fs.promises.realpath(fontsDir).catch(() => null);
                 if (!real || !realDir || path.dirname(real) !== realDir) {
-                    return new Response("not found", { status: 404 });
+                    return textResponse("not found", 404);
                 }
                 const opened = await openChecked(real);
-                if (!opened) return new Response("not found", { status: 404 });
-                return new Response(streamHandle(opened.handle, 0, opened.stat.size), {
-                    headers: {
-                        "content-type": "font/woff2",
-                        "content-length": String(opened.stat.size),
-                        ...corsHeaders(req),
-                    },
+                if (!opened) return textResponse("not found", 404);
+                return streamResponse(req, opened, 0, opened.stat.size, {
+                    ...SECURITY_HEADERS,
+                    "content-type": "font/woff2",
+                    "content-length": String(opened.stat.size),
+                    ...corsHeaders(req),
                 });
             }
             const mediaMatch = /^\/media\/([0-9a-f]{64})$/.exec(url.pathname);
             if (mediaMatch) {
                 if (!tokenMatches(url.searchParams.get("t"))) {
-                    return new Response("not found", { status: 404 });
+                    return textResponse("not found", 404);
                 }
                 const entry = media.get(mediaMatch[1] as string);
                 if (!entry || entry.expiresAt < Date.now()) {
                     media.delete(mediaMatch[1] as string);
-                    return new Response("gone", { status: 410 });
+                    return textResponse("gone", 410);
                 }
                 const opened = await openChecked(entry.path, entry.identity);
                 if (!opened) {
-                    return new Response("gone", { status: 410 });
+                    return textResponse("gone", 410);
                 }
                 const stat = opened.stat;
                 // Sliding expiry: a long video paused past the TTL
@@ -201,6 +238,7 @@ function ensureServer(): number {
                 // renews the entry.
                 entry.expiresAt = Date.now() + MEDIA_TTL_MS;
                 const headers: Record<string, string> = {
+                    ...SECURITY_HEADERS,
                     "content-type": entry.contentType,
                     "accept-ranges": "bytes",
                     ...corsHeaders(req),
@@ -221,42 +259,44 @@ function ensureServer(): number {
                     }
                     if (start > end || start >= stat.size) {
                         await opened.handle.close().catch(() => {});
-                        return new Response("range not satisfiable", {
-                            status: 416,
-                            headers: { "content-range": `bytes */${stat.size}` },
+                        return textResponse("range not satisfiable", 416, {
+                            "content-range": `bytes */${stat.size}`,
                         });
                     }
                     headers["content-range"] = `bytes ${start}-${end}/${stat.size}`;
                     headers["content-length"] = String(end - start + 1);
-                    return new Response(streamHandle(opened.handle, start, end + 1), {
-                        status: 206,
-                        headers,
-                    });
+                    return streamResponse(req, opened, start, end + 1, headers, 206);
                 }
                 headers["content-length"] = String(stat.size);
-                return new Response(streamHandle(opened.handle, 0, stat.size), { headers });
+                return streamResponse(req, opened, 0, stat.size, headers);
             }
             const match = /^\/bytes\/([0-9a-f]{64})$/.exec(url.pathname);
             if (!match || !tokenMatches(url.searchParams.get("t"))) {
-                return new Response("not found", { status: 404 });
+                return textResponse("not found", 404);
             }
             const entry = pending.get(match[1] as string);
-            // Single-use: consume even on failure.
-            pending.delete(match[1] as string);
+            // Single-use: a GET consumes even on failure. HEAD
+            // only probes (headers, no body) and leaves the entry
+            // for the real fetch; the URL holder could GET anyway,
+            // so the probe reveals nothing new.
+            if (req.method !== "HEAD") pending.delete(match[1] as string);
             if (!entry || entry.expiresAt < Date.now()) {
-                return new Response("gone", { status: 410 });
+                return textResponse("gone", 410);
             }
             const opened = await openChecked(entry.path, entry.identity);
             if (!opened || opened.stat.size > entry.maxBytes) {
                 await opened?.handle.close().catch(() => {});
-                return new Response("gone", { status: 410 });
+                return textResponse("gone", 410);
             }
-            return new Response(streamHandle(opened.handle, 0, opened.stat.size), {
-                headers: {
-                    "content-type": "application/octet-stream",
-                    "content-length": String(opened.stat.size),
-                    ...corsHeaders(req),
-                },
+            // attachment: fetch() reads the body regardless; a
+            // browser navigating here downloads instead of
+            // rendering the bytes as a document.
+            return streamResponse(req, opened, 0, opened.stat.size, {
+                ...SECURITY_HEADERS,
+                "content-type": "application/octet-stream",
+                "content-disposition": "attachment",
+                "content-length": String(opened.stat.size),
+                ...corsHeaders(req),
             });
         },
     });

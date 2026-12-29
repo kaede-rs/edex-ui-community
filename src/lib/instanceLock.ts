@@ -371,6 +371,26 @@ export async function acquireInstanceLock(
                     // must close or it leaks and keeps firing.
                     watcher?.close();
                     watcher = null;
+                    const checkFocus = (): void => {
+                        try {
+                            const mtime = fs.statSync(focusFile).mtimeMs;
+                            if (mtime !== lastFocusMtime) {
+                                lastFocusMtime = mtime;
+                                touchHeartbeat();
+                                // A throwing focus handler (window
+                                // already destroyed, platform quirk)
+                                // must not take the process down
+                                // from inside a watcher callback.
+                                try {
+                                    callback();
+                                } catch {
+                                    // Focus is best-effort.
+                                }
+                            }
+                        } catch {
+                            // Raced with a rewrite; next event covers it.
+                        }
+                    };
                     // Watch the directory: the focus file may not exist yet and atomic rewrites replace it.
                     // filename is not guaranteed everywhere; null means "check anyway".
                     // fs.watch throws synchronously when the directory is
@@ -378,26 +398,10 @@ export async function acquireInstanceLock(
                     try {
                         watcher = fs.watch(userDataDir, (_event, filename) => {
                             if (filename && filename !== path.basename(focusFile)) return;
-                            try {
-                                const mtime = fs.statSync(focusFile).mtimeMs;
-                                if (mtime !== lastFocusMtime) {
-                                    lastFocusMtime = mtime;
-                                    touchHeartbeat();
-                                    // A throwing focus handler (window
-                                    // already destroyed, platform quirk)
-                                    // must not take the process down
-                                    // from inside a watcher callback.
-                                    try {
-                                        callback();
-                                    } catch {
-                                        // Focus is best-effort.
-                                    }
-                                }
-                            } catch {
-                                // Raced with a rewrite; next event covers it.
-                            }
+                            checkFocus();
                         });
                     } catch {
+                        checkFocus();
                         return;
                     }
                     // An unhandled FSWatcher 'error' (directory deleted,
@@ -405,6 +409,12 @@ export async function acquireInstanceLock(
                     // — the heartbeat/lock still work without focus.
                     watcher.on("error", () => {});
                     watcher.unref();
+                    // A second launch during startup wrote the focus
+                    // file before any watcher existed; replay it now
+                    // instead of dropping the request. lastFocusMtime
+                    // was captured at acquire, so only requests since
+                    // then fire, and re-registering does not repeat.
+                    checkFocus();
                 },
             };
         } catch (err) {

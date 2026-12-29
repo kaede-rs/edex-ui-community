@@ -726,7 +726,10 @@ export class SysinfoService {
             // of ESTABLISHED rows; si rows also carry local
             // address/port, protocol and pid per connection, shipped
             // untrimmed every 5s. Keep the two fields, same names.
-            if (!Array.isArray(value)) return value;
+            // Fail closed like the processes views below: a
+            // malformed result ships the empty shape, never the
+            // raw si payload (pid/local address per connection).
+            if (!Array.isArray(value)) return [];
             return value
                 .filter((conn) => conn !== null && typeof conn === "object")
                 .map((conn) => {
@@ -734,11 +737,16 @@ export class SysinfoService {
                     return { peeraddress, state };
                 });
         }
-        if (type === "processesCount") return { all: (value as { all: unknown }).all };
-        // Shared list guard: a malformed si result passes through
-        // unchanged for every view, never throws in a transform.
+        if (type === "processesCount") {
+            const all = (value as { all?: unknown }).all;
+            return { all: typeof all === "number" && Number.isFinite(all) ? all : 0 };
+        }
+        // Fail closed: a non-array list means the si result is
+        // malformed, and passing it through would ship whatever
+        // fields it carries (command/params can embed secrets).
+        // The empty shape matches the renderer's fallback.
         const rawList = (value as { list?: unknown }).list;
-        if (!Array.isArray(rawList)) return value;
+        if (!Array.isArray(rawList)) return { all: 0, list: [] };
         if (type === "processes") {
             // Modal renders pid/name/user/cpu/mem/state/started only; si rows also carry command/params/path
             // (full argv, can embed secrets) per process. Drop unused fields; counts ride unchanged.

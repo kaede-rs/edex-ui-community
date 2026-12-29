@@ -461,6 +461,21 @@ const ENV_DENYLIST = new Set([
     "CONDA_PREFIX",
     "MISE_DATA_DIR",
     "VIRTUAL_ENV",
+    // Tails of the classes above: ANT_OPTS carries JVM agents
+    // into every Ant launch (MAVEN_OPTS class), TCL_LIBRARY is
+    // Tcl's library search path (TCLLIBPATH class), R_HOME picks
+    // the R installation whose profile/libraries load (JAVA_HOME
+    // class), CMAKE_GENERATOR picks the build backend every
+    // cmake run drives. USER/LOGNAME are the identity scripts
+    // trust for paths and ownership checks; spoofing them from
+    // settings redirects that trust. All belong in the shell rc
+    // when set deliberately.
+    "ANT_OPTS",
+    "TCL_LIBRARY",
+    "R_HOME",
+    "CMAKE_GENERATOR",
+    "USER",
+    "LOGNAME",
 ]);
 
 export function isDeniedSettingsEnvKey(key: string): boolean {

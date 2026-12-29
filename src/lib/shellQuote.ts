@@ -16,7 +16,7 @@ type ShellKind = "cmd" | "powershell" | "fish" | "posix" | "unknown";
 // (settingsNormalize) and the login-env probe (shellEnv) cannot
 // drift apart; consumers whose fish handling differs say so by
 // picking POSIX_SHELLS_WITH_FISH instead of re-listing names.
-export const POSIX_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "pdksh", "oksh", "yash"]);
+const POSIX_SHELLS = new Set(["sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "pdksh", "oksh", "yash"]);
 // POSIX set plus fish: fish arg splitting and its `-ilc` env probe
 // follow the POSIX forms, but its quoting escapes differ, so
 // shellKind keeps fish separate above.

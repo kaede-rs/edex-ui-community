@@ -30,6 +30,7 @@ import {
 } from "../lib/jsonFile.js";
 import { effectiveShellForQuoting } from "../lib/shellQuote.js";
 import { acquireInstanceLock } from "../lib/instanceLock.js";
+import { classifyRelaunchShape, describeProcessShape } from "../lib/relaunchShape.js";
 import { createFileIconsLoader } from "../lib/fileIconsLoader.js";
 import type { FileIconsLoader } from "../lib/fileIconsLoader.js";
 import { createMainRPC, pushToRenderer } from "./rpcRegistry.js";
@@ -374,6 +375,15 @@ async function awaitShutdown(shutdown: () => Promise<void>): Promise<void> {
     clearTimeout(timer);
 }
 
+// Entry-file probe for relaunch shape classification.
+function entryIsFile(entry: string): boolean {
+    try {
+        return fs.statSync(entry).isFile();
+    } catch {
+        return false;
+    }
+}
+
 function createLifecycle(hooks: BootHooks, lock: InstanceLock): Lifecycle {
     let shutdownPromise: Promise<void> | null = null;
 
@@ -406,31 +416,10 @@ function createLifecycle(hooks: BootHooks, lock: InstanceLock): Lifecycle {
     const relaunch = (): void => {
         // No Electrobun relaunch API: spawn the new process first (it waits on the lock via
         // EDEX_RELAUNCH_WAIT), release the lock only once spawn succeeded, then quit — a failed
-        // spawn must leave this instance locked and running. Only two process shapes relaunch
-        // ("bun-entry": bundled bun + existing entry file, since bun with only flags starts a
-        // REPL; "launcher": launcher itself + flag-only argv, replaying the original launch);
-        // anything else aborts and stays running rather than guessing an argv layout that
-        // could lose the loader environment or double-launch beside this instance.
-        const execBase = path.basename(process.execPath);
-        const entry = process.argv[1];
-        const entryIsFile = ((): boolean => {
-            if (!entry || entry.startsWith("-")) return false;
-            try {
-                return fs.statSync(entry).isFile();
-            } catch {
-                return false;
-            }
-        })();
-        const shape = /^bun(\.exe)?$/i.test(execBase)
-            ? entryIsFile
-                ? "bun-entry"
-                : "bun-without-entry"
-            : /^launcher(\.exe)?$/i.test(execBase)
-              ? !entry || entry.startsWith("-")
-                  ? "launcher"
-                  : "launcher-with-entry"
-              : "unknown";
-        log.info(`Relaunch: shape=${shape} execPath=${process.execPath} argv=${JSON.stringify(process.argv.slice(1))}`);
+        // spawn must leave this instance locked and running. Shape rules live in
+        // lib/relaunchShape; anything unrecognized aborts below.
+        const shape = classifyRelaunchShape(process.execPath, process.argv.slice(1), entryIsFile);
+        log.info(`Relaunch: ${describeProcessShape(process.execPath, process.argv.slice(1), entryIsFile)}`);
         if (shape !== "bun-entry" && shape !== "launcher") {
             log.warn(`Relaunch aborted: unrecognized process shape (${shape}); staying running.`);
             return;
@@ -511,8 +500,16 @@ function buildBootContext(deps: BootContextDeps): BootContext {
     // rewrite (atomic rename changes ino/mtime) reloads, and
     // ctimeMs catches a same-size in-place rewrite whose mtime was
     // restored with utimes (ctime itself cannot be set back).
-    // Callers get a shallow copy so top-level mutation of the
-    // returned object cannot poison the cached settings.
+    // Callers get a copy so mutation of the returned object
+    // cannot poison the cached settings: top level plus the two
+    // nested containers loadSettings produces (env record,
+    // shellArgs array). Any other nested value a settings file
+    // carries rides shared; consumers must not mutate those.
+    const copySettings = (settings: BootSettings): BootSettings => ({
+        ...settings,
+        env: { ...settings.env },
+        shellArgs: [...settings.shellArgs],
+    });
     let settingsCache: { key: string; settings: BootSettings } | null = null;
     const readSettingsSync = (): BootSettings => {
         let key = "missing";
@@ -522,10 +519,10 @@ function buildBootContext(deps: BootContextDeps): BootContext {
         } catch {
             // Missing/unreadable: loadSettings falls back to defaults.
         }
-        if (settingsCache?.key === key) return { ...settingsCache.settings };
+        if (settingsCache?.key === key) return copySettings(settingsCache.settings);
         const settings = loadSettings(paths.settingsFile);
         settingsCache = { key, settings };
-        return { ...settings };
+        return copySettings(settings);
     };
     const reject = (message: string): never => {
         log.warn(`Bridge validation: ${message}`);
@@ -654,6 +651,9 @@ export async function boot(options: BootOptions): Promise<BootContext> {
 
     log.start(`Starting eDEX-UI Community v${APP_VERSION}`);
     log.info(`With Bun ${Bun.version} on ${process.platform}`);
+    // Process shape at startup (secret-free): relaunch failures
+    // are diagnosed from this line, not a raw argv dump.
+    log.info(`Process: ${describeProcessShape(process.execPath, argv, entryIsFile)}`);
     bootTiming("main script loaded");
 
     const paths = resolvePaths();
