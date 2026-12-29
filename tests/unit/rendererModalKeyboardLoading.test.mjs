@@ -19,6 +19,10 @@ test("modal: close inerts the element and handlers guard on closed", () => {
     // Late dispose after the document global is gone must not
     // throw (CI: unhandled ReferenceError between tests).
     assert.match(modal, /typeof document === "undefined"\) return;/);
+    // Teardown removes listeners via the captured window, not
+    // the global the harness may have deleted (CI round 2).
+    assert.match(modal, /w\.removeEventListener\("resize", onWindowResize\)/);
+    assert.doesNotMatch(modal, /window\.removeEventListener/);
     // click / keydown / drag entry points bail once closed.
     assert.match(modal, /addEventListener\("click", \(e\) => \{\s*if \(closed\) return;/);
     assert.match(modal, /addEventListener\("keydown", \(e\) => \{\s*if \(closed\) return;/);

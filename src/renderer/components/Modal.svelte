@@ -132,11 +132,11 @@
 
     let element: HTMLElement | null = null;
 
-    function modalElement(): HTMLElement {
+    function modalElement(): HTMLElement | null {
         // The setup action normally captures the element at
         // insertion; fall back to the id lookup if close/focus is
         // called before that effect flushes.
-        return element ?? (document.getElementById(`modal_${id}`) as HTMLElement);
+        return element ?? (typeof document === "undefined" ? null : (document.getElementById(`modal_${id}`) as HTMLElement));
     }
 
     let closed = false;
@@ -430,12 +430,12 @@
         function endDrag(): void {
             if (!dragging) return;
             dragging = false;
-            window.removeEventListener("mousemove", modalMousemoveHandler);
-            window.removeEventListener("mouseup", endDrag);
-            window.removeEventListener("touchmove", modalTouchmoveHandler);
-            window.removeEventListener("touchend", endDrag);
-            window.removeEventListener("touchcancel", endDrag);
-            window.removeEventListener("blur", endDrag);
+            w.removeEventListener("mousemove", modalMousemoveHandler);
+            w.removeEventListener("mouseup", endDrag);
+            w.removeEventListener("touchmove", modalTouchmoveHandler);
+            w.removeEventListener("touchend", endDrag);
+            w.removeEventListener("touchcancel", endDrag);
+            w.removeEventListener("blur", endDrag);
             applyDragStyle(false);
         }
         function beginDragListeners(): void {
@@ -513,7 +513,7 @@
                 // External unmount without close() must not leave
                 // the background inert (no-op after close()).
                 unregisterBlockingModal(node);
-                window.removeEventListener("resize", onWindowResize);
+                w.removeEventListener("resize", onWindowResize);
                 dragTarget.removeEventListener("mousedown", modalMousedownHandler);
                 dragTarget.removeEventListener("touchstart", modalTouchstartHandler);
                 endDrag();
