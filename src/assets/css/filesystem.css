@@ -97,6 +97,10 @@ section#filesystem.hideDotfiles > div#fs_disp_container > *.hidden {
 
 div#fs_disp_container > * > svg {
     width: 5vh;
+    /* Tall icons (viewBox height > width) otherwise grow past
+       the 8.5vh cell and clip; clamp into the square box a
+       normal icon occupies (ratio preserved). */
+    max-height: 5vh;
     /* Follow the row color so the blink inversion above
        reaches the icon; identical theme color at rest. */
     fill: currentColor;
@@ -149,6 +153,9 @@ div#fs_disp_container.disks > * {
 
 section#filesystem.list-view > div#fs_disp_container:not(.disks) > div > svg {
     height: 2vh;
+    /* Wide icons otherwise take width from the name/meta
+       columns; clamp into the 2vh square (ratio preserved). */
+    max-width: 2vh;
     margin: 0;
     width: auto;
     margin-right: 2%;
@@ -198,6 +205,7 @@ div#fs_disp_container.disks > * {
 section#filesystem:not(.list-view) div.fs_disp_showDisks > svg,
 section#filesystem:not(.list-view) div.fs_disp_up > svg {
     width: 4vh !important;
+    max-height: 4vh;
     margin-bottom: 0.5vh;
     margin-top: 0.5vh;
 }

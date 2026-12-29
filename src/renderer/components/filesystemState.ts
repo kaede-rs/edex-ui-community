@@ -202,6 +202,12 @@ export class FilesystemState {
         iconNames: null,
     };
     private _timer!: PollHandle;
+    // Panel hidden by CSS (narrow-ratio band / tron-fulltype
+    // display:none): listing/watch/render suspend until it is
+    // shown again; cwd moves are recorded for the resume read.
+    private _panelHidden = false;
+    private _pendingVisibleDir: string | null = null;
+    private _visibilityMql: MediaQueryList | null = null;
     private _deferred = false;
     private _started = false;
     private _destroyed = false;
@@ -241,6 +247,9 @@ export class FilesystemState {
         this.spaceBar = { text: refs.spaceBarText, bar: refs.spaceBarProgress };
         this._deferred = deferred;
         this._started = !deferred;
+        this._panelHidden = false;
+        this._pendingVisibleDir = null;
+        this._bindPanelVisibility();
         this._unsubscribeFsChanged = null;
         this.cwd = [];
         this.cwdPath = null;
@@ -303,14 +312,18 @@ export class FilesystemState {
             this._ensureIcons().catch(() => {});
             window.edex.assets.matchIcons([]).catch(() => {});
         }
-        if (!this._deferred) this._subscribeAndPoll();
-        if (!this._deferred) this.followTab();
-        // Start indexing beginning CWD (#365), except hot-reloading, which this can mess up (#392).
-        if (
-            !this._deferred &&
-            ((window.performance.getEntriesByType("navigation")[0] || {}) as { type?: string }).type !== "reload"
-        ) {
-            this.readFS((currentTerm()?.cwd || window.settings.cwd) as string);
+        if (!this._deferred) {
+            this.followTab();
+            if (!this._syncPanelVisibility()) {
+                this._subscribeAndPoll();
+                // Start indexing beginning CWD (#365), except hot-reloading, which this can mess up (#392).
+                if (
+                    ((window.performance.getEntriesByType("navigation")[0] || {}) as { type?: string }).type !==
+                    "reload"
+                ) {
+                    this.readFS((currentTerm()?.cwd || window.settings.cwd) as string);
+                }
+            }
         }
     }
 
@@ -505,9 +518,70 @@ export class FilesystemState {
         this.spaceBarEl.removeEventListener("keydown", this._onSpaceBarKeydown);
     }
 
+    // The ratio band that hides the panel flips at 27/20;
+    // its change event is the re-check trigger. Computed
+    // display is the truth (apollo-notype/cyborg-focus themes
+    // override the band back to block, tron-fulltype hides at
+    // every ratio), so the query only schedules the check.
+    private _onPanelVisibilityChange = (): void => {
+        this._syncPanelVisibility();
+    };
+    private _bindPanelVisibility(): void {
+        this._visibilityMql?.removeEventListener?.("change", this._onPanelVisibilityChange);
+        this._visibilityMql =
+            typeof window.matchMedia === "function" ? window.matchMedia("(aspect-ratio <= 27/20)") : null;
+        this._visibilityMql?.addEventListener?.("change", this._onPanelVisibilityChange);
+    }
+    private _isPanelHidden(): boolean {
+        return (
+            !!this.container &&
+            typeof getComputedStyle === "function" &&
+            getComputedStyle(this.container).display === "none"
+        );
+    }
+    // Returns the hidden state. Suspends on hide, resumes with
+    // an immediate fresh listing + watcher on show.
+    private _syncPanelVisibility(): boolean {
+        if (this._destroyed || !this._started) return this._panelHidden;
+        const hidden = this._isPanelHidden();
+        if (hidden === this._panelHidden) return hidden;
+        this._panelHidden = hidden;
+        if (hidden) {
+            this._timer?.clear();
+            if (this._unsubscribeFsChanged) this._unsubscribeFsChanged();
+            this._unsubscribeFsChanged = null;
+            window.edex.fs.unwatch();
+            if (this._detachedRetryTimer) clearTimeout(this._detachedRetryTimer);
+            this._detachedRetryTimer = null;
+            if (this._pendingReadDir !== null) this._pendingVisibleDir = this._pendingReadDir;
+            this._pendingReadDir = null;
+            // In-flight read/render must not paint into the
+            // hidden panel (or clear a failure it predates).
+            this._readToken++;
+            this._renderToken++;
+            this._diskUsageToken++;
+        } else {
+            this._subscribeAndPoll();
+            const dir =
+                this._pendingVisibleDir ?? (this._noTracking ? this.dirpath : (this.cwdPath ?? this.dirpath)) ?? "";
+            this._pendingVisibleDir = null;
+            if (this._isDiskView) {
+                if (dir && !this._noTracking) this.watchFS(dir);
+                void this.readDevices();
+            } else if (dir) {
+                if (!this._noTracking) this.watchFS(dir);
+                void this.readFS(dir);
+            } else {
+                void this.readFS((currentTerm()?.cwd || window.settings.cwd) as string);
+            }
+        }
+        return hidden;
+    }
+
     // Watcher lives in main (edex.fs.watchDir); changes set the 1s refresh flag. Deferred until
     // start() when mounted early, so no listing/sound happens during intro.
     private _subscribeAndPoll(): void {
+        if (this._panelHidden) return;
         if (this._unsubscribeFsChanged) this._unsubscribeFsChanged();
         this._timer?.clear();
         this._unsubscribeFsChanged = window.edex.fs.onFsChanged((eventType: string) => {
@@ -518,6 +592,7 @@ export class FilesystemState {
         });
 
         this._timer = subscribeSecondTicker(() => {
+            if (this._syncPanelVisibility()) return;
             if (document.hidden) return;
             if (this._runNextTick !== true) return;
             const now = Date.now();
@@ -607,6 +682,17 @@ export class FilesystemState {
 
             if (!this._destroyed && cwd && cwd !== this.cwdPath && window.currentTerm === num) {
                 this.cwdPath = cwd;
+                if (this._panelHidden) {
+                    // Record the move; listing/watching resume
+                    // on re-show with this dir.
+                    if (cwd.startsWith("FALLBACK |-- ")) {
+                        this._pendingVisibleDir = cwd.slice(13);
+                        this._noTracking = true;
+                    } else {
+                        this._pendingVisibleDir = cwd;
+                    }
+                    return;
+                }
                 if (cwd.startsWith("FALLBACK |-- ")) {
                     this.readFS(cwd.slice(13));
                     this._noTracking = true;
@@ -766,6 +852,10 @@ export class FilesystemState {
             this._lastRefreshAt = 0;
         }
         if (this._destroyed) return false;
+        if (this._panelHidden) {
+            this._pendingVisibleDir = dir;
+            return false;
+        }
         // No failed guard: a retry (cwd change, detached timer, disk pick) is how the panel recovers.
         // A call during an in-flight read is not dropped: remember the latest dir and re-run for it
         // when the current read finishes, so fast cd cd cannot leave the panel on the older dir.
@@ -922,7 +1012,7 @@ export class FilesystemState {
     // True when the disk view was rendered; false when
     // destroyed or superseded by a newer read/failure.
     async readDevices(): Promise<boolean> {
-        if (this._destroyed) return false;
+        if (this._destroyed || this._panelHidden) return false;
         // Disk view is a recovery path out of failed state, so no failed guard. Serialized latest-wins
         // with readFS/setFailedState via _readToken: a probe predating a newer read/failure must not
         // clear/overwrite it; overlapping probes resolve in favour of the last started.
@@ -986,7 +1076,7 @@ export class FilesystemState {
         // fsDisp.cwd entries are not altered (media type aside,
         // which openMedia reads back off cwd).
 
-        if (this.failed === true || this._destroyed) return false;
+        if (this.failed === true || this._destroyed || this._panelHidden) return false;
 
         // Overlapping renders (watcher + cd) must not interleave
         // their DOM reconciliation/animation.
@@ -1357,7 +1447,7 @@ export class FilesystemState {
     }
 
     async reCalculateDiskUsage(path: string): Promise<void> {
-        if (this._destroyed) return;
+        if (this._destroyed || this._panelHidden) return;
         // Generation token: fsSize resolutions can arrive out
         // of order after a fast cd; only the latest path's
         // result (or failure) may paint the space bar.
@@ -1680,8 +1770,10 @@ export class FilesystemState {
         this._started = true;
         this._deferred = false;
         this._bindListeners();
-        this._subscribeAndPoll();
+        this._bindPanelVisibility();
         this.followTab();
+        if (this._syncPanelVisibility()) return;
+        this._subscribeAndPoll();
         // Automatically start indexing supposed beginning CWD
         // See #365, #392 (hot-reload guard) — as in the class ctor.
         if (((window.performance.getEntriesByType("navigation")[0] || {}) as { type?: string }).type !== "reload") {
@@ -1704,6 +1796,10 @@ export class FilesystemState {
         this._timer?.clear();
         if (this._unsubscribeFsChanged) this._unsubscribeFsChanged();
         this._unsubscribeFsChanged = null;
+        this._visibilityMql?.removeEventListener?.("change", this._onPanelVisibilityChange);
+        this._visibilityMql = null;
+        this._panelHidden = false;
+        this._pendingVisibleDir = null;
         window.edex.fs.unwatch();
         this._unbindListeners();
         const term = window.term?.[window.currentTerm];

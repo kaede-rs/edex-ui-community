@@ -238,6 +238,9 @@ export async function initUI(): Promise<void> {
 
     (document.getElementById("filesystem") as HTMLElement).setAttribute("style", "");
     (document.getElementById("keyboard") as HTMLElement).setAttribute("style", "");
+    // Reveal also un-hides it from AT (mount keeps aria-hidden
+    // while the boot style holds it invisible).
+    document.getElementById("keyboard")?.removeAttribute("aria-hidden");
     (document.getElementById("keyboard") as HTMLElement).setAttribute("class", "animation_state_1");
     window.audioManager.keyboard.play();
 

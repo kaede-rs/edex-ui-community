@@ -6,7 +6,10 @@
 // the interval/listener die with the last subscriber.
 import { pollWhileVisible, type PollHandle } from "../lib/pollWhileVisible.js";
 
-const subscribers = new Set<() => void>();
+// One wrapper per subscribe call: the same function subscribed
+// twice is two subscriptions, and clearing one must not remove
+// the other (a Set<fn> aliased them into one).
+const subscribers = new Set<{ fn: () => void }>();
 let ticker: PollHandle | null = null;
 
 function runSubscribers(): void {
@@ -15,9 +18,9 @@ function runSubscribers(): void {
     // private interval) after everyone ran.
     let firstError: unknown;
     let threw = false;
-    for (const fn of [...subscribers]) {
+    for (const sub of [...subscribers]) {
         try {
-            fn();
+            sub.fn();
         } catch (err) {
             if (!threw) {
                 threw = true;
@@ -29,14 +32,15 @@ function runSubscribers(): void {
 }
 
 export function subscribeSecondTicker(fn: () => void): PollHandle {
-    subscribers.add(fn);
+    const sub = { fn };
+    subscribers.add(sub);
     ticker ??= pollWhileVisible(runSubscribers, 1000);
     let cleared = false;
     return {
         clear: () => {
             if (cleared) return;
             cleared = true;
-            subscribers.delete(fn);
+            subscribers.delete(sub);
             if (subscribers.size === 0) {
                 ticker?.clear();
                 ticker = null;

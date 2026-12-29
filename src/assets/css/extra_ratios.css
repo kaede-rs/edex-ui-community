@@ -126,6 +126,141 @@
         display: none;
     }
 
+    /* Side panels: at 17% of a portrait width the vh-sized
+       panel content (clock digits ~22vh wide, RAM point grid
+       ~17vh) spilled out of the column over the shell. Widen
+       the columns into the space the hidden filesystem frees
+       and narrow the shell to match (24 + 50 + 24); the
+       fixed-width bits below scale with vw so they stay
+       inside the column at any portrait ratio. Landscape
+       bands are untouched. */
+    section.mod_column {
+        width: 24%;
+        padding: 1.39vw;
+        padding-bottom: 0vw;
+        overflow-x: hidden;
+    }
+    section.mod_column > h3.title {
+        width: 20.9%;
+    }
+    section#mod_column_left {
+        left: -0.555vw;
+    }
+    section#mod_column_left > h3.title {
+        left: 0.555vw;
+    }
+    section#mod_column_right {
+        right: -0.555vw;
+    }
+    section#mod_column_right > h3.title {
+        right: 0.555vw;
+    }
+    section#main_shell {
+        width: 50%;
+    }
+    section#main_shell > h3.title {
+        left: 24vw;
+        width: 51%;
+    }
+
+    div#mod_clock {
+        height: 7.41vw;
+        padding-top: 0.645vw;
+    }
+    div#mod_clock h2 {
+        font-size: 3.4vw;
+    }
+    div#mod_clock span {
+        margin: 0vw 0.17vw;
+        width: 1.95vw;
+    }
+    div#mod_clock em {
+        margin: 0vw 0.25vw;
+        width: 2.1vw;
+    }
+
+    div#mod_ramwatcher_pointmap {
+        grid-gap: 0.23vw;
+        padding-left: 0.5vw;
+    }
+    div.mod_ramwatcher_point {
+        width: auto;
+    }
+
+    /* Same 2x2 reflow the 5:4 band uses: four netstat cells
+       cannot hold their readouts in a portrait column. */
+    div#mod_netstat_innercontainer {
+        grid-template-columns: 1fr 1fr;
+        grid-template-rows: 1fr 1fr;
+        grid-template-areas:
+            "state ping"
+            "ip ip";
+    }
+    div#mod_netstat_innercontainer div:nth-child(1) {
+        grid-area: state;
+    }
+    div#mod_netstat_innercontainer div:nth-child(2) {
+        grid-area: ip;
+        border-top: 2px solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.2);
+    }
+    div#mod_netstat_innercontainer div:nth-child(3) {
+        grid-area: ping;
+    }
+
+    /* 109% canvas/placeholder spilled past the column edge. */
+    div#mod_globe canvas {
+        width: 100%;
+    }
+    div#mod_globe_canvas_placeholder {
+        width: 100%;
+        padding-bottom: 91.7%;
+    }
+
+    /* Decorative corner was offset for a 17% column. */
+    div#mod_toplist::after {
+        right: -21.5vw;
+    }
+    table#mod_toplist_table td:nth-child(2) {
+        min-width: 5vw;
+        max-width: 5vw;
+    }
+
+    /* Panel text is vh-sized for a ~27vh-wide column; in a
+       ~21vw portrait column it overlapped neighbouring cells
+       (sysinfo groups, cpu stat row). Scale text with vw at
+       the column-width ratio; 9px floors stay. */
+    div#mod_sysinfo {
+        font-size: max(0.95vw, 9px);
+        flex-wrap: wrap;
+        height: auto;
+    }
+    div#mod_hardwareInspector_inner > div > *,
+    div#mod_cpuinfo h2,
+    div#mod_cpuinfo h3,
+    div#mod_cpuinfo i,
+    div#mod_ramwatcher_inner > h2:first-child,
+    div#mod_ramwatcher_swapcontainer h3,
+    p#mod_ramwatcher_swaptext {
+        font-size: max(1.1vw, 9px);
+    }
+    div#mod_cpuinfo_innercontainer > h2:first-child,
+    div#mod_netstat_inner > h2:first-child,
+    div#mod_globe h2,
+    div#mod_conninfo h2,
+    div#mod_toplist h2 {
+        font-size: max(1.25vw, 9px);
+    }
+    div#mod_globe h3,
+    div#mod_conninfo h3 {
+        font-size: max(1.2vw, 9px);
+    }
+    div#mod_netstat {
+        font-size: max(0.95vw, 9px);
+    }
+    table#mod_toplist_table td {
+        font-size: max(1.25vw, 9px);
+    }
+
     section#keyboard {
         width: 100vw;
         top: -0.925vw;

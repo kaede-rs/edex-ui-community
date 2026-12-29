@@ -580,13 +580,16 @@
         if (lastPaste && lastPaste.source !== source && lastPaste.text === text && now - lastPaste.at < 500) {
             return;
         }
-        lastPaste = { text, at: now, source };
         const multiline = /[\r\n]/.test(text);
         const bracketed = term.modes && term.modes.bracketedPasteMode;
+        if (multiline && !bracketed && !window.confirm("Paste multiple lines into the terminal?")) {
+            // Cancelled: record nothing, or the dedupe window
+            // would also swallow the deliberate re-paste.
+            return;
+        }
+        lastPaste = { text, at: now, source };
         if (multiline && bracketed) {
             write("\x1b[200~" + text + "\x1b[201~");
-        } else if (multiline && !window.confirm("Paste multiple lines into the terminal?")) {
-            return;
         } else {
             write(text);
         }

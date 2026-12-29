@@ -76,3 +76,28 @@ export function safeRgbComponent(value: unknown, fallback: number): number {
     const n = Number(value);
     return Number.isInteger(n) && n >= 0 && n <= 255 ? n : fallback;
 }
+
+// color-scheme for the theme background (light_black): native
+// form controls/scrollbars then render in the theme's own
+// lightness instead of the UA default light. Unknown/named
+// values default dark (every bundled theme but interstellar);
+// injectCSS can still override per theme.
+const LIGHT_NAMED = new Set(["white", "snow", "ivory", "beige", "whitesmoke", "lightgrey", "lightgray", "silver"]);
+export function colorSchemeForBackground(value: unknown): "dark" | "light" {
+    if (typeof value !== "string") return "dark";
+    const trimmed = value.trim().toLowerCase();
+    if (LIGHT_NAMED.has(trimmed)) return "light";
+    let rgb: [number, number, number] | null = null;
+    const hex = /^#([0-9a-f]{3,8})$/.exec(trimmed)?.[1];
+    if (hex && (hex.length === 3 || hex.length === 4)) {
+        rgb = [0, 1, 2].map((i) => parseInt((hex[i] as string).repeat(2), 16)) as [number, number, number];
+    } else if (hex && (hex.length === 6 || hex.length === 8)) {
+        rgb = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16)) as [number, number, number];
+    } else {
+        const fn = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/.exec(trimmed);
+        if (fn) rgb = [Number(fn[1]), Number(fn[2]), Number(fn[3])];
+    }
+    if (!rgb) return "dark";
+    const perceived = (0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255;
+    return perceived > 0.6 ? "light" : "dark";
+}

@@ -14,6 +14,11 @@
     const isWin = w.edexAppInfo.platform === "win32";
 
     let ready = $state(false);
+    // Persistent init failure (cpu() fallback/rejection or
+    // smoothie load) shows UNAVAILABLE instead of the loading
+    // placeholder forever; retries continue behind it and a
+    // later success clears it.
+    let failed = $state(false);
     let cpuName = $state("");
     let divide = $state(0);
     let cores = $state(0);
@@ -64,6 +69,9 @@
                     else usage1 = `Avg. ${avg}%`;
                 });
             })
+            .catch(() => {
+                // Keep the last frame; next tick retries.
+            })
             .finally(() => {
                 updatingCPUload = false;
             });
@@ -74,6 +82,8 @@
             // macOS/VMs): keep the "--°C" placeholder instead of
             // rendering "null°C".
             temp = data.max === null || data.max === undefined ? "--°C" : `${data.max}°C`;
+        }).catch(() => {
+            // Keep the placeholder/last value; next poll retries.
         });
     }
     export function updateCPUspeed(): void {
@@ -84,6 +94,9 @@
             .then((data) => {
                 speedMin = data.avg === undefined ? "--GHz" : `${data.avg}GHz`;
                 speedMax = data.max === undefined ? "--GHz" : `${data.max}GHz`;
+            })
+            .catch(() => {
+                // Keep the last frame; next poll retries.
             })
             .finally(() => {
                 updatingCPUspeed = false;
@@ -97,6 +110,9 @@
             .then((data) => {
                 tasks = data.all === undefined ? "---" : `${data.all}`;
             })
+            .catch(() => {
+                // Keep the last frame; next poll retries.
+            })
             .finally(() => {
                 updatingCPUtasks = false;
             });
@@ -109,12 +125,21 @@
         // building on it pins divide/series at 0 for the session,
         // so wait for a real core count instead.
         const loadCpu = async (): Promise<{ cores: number; manufacturer: string; brand: string }> => {
-            let data = await w.si.cpu();
-            while (!data.cores && !destroyed) {
+            let failures = 0;
+            for (;;) {
+                try {
+                    const data = await w.si.cpu();
+                    if (data.cores || destroyed) return data;
+                } catch {
+                    // Rejection retries like the cores:0 fallback;
+                    // a rejected shared promise would wedge every
+                    // start() retry on the same failure.
+                }
+                failures++;
+                if (failures >= 3) failed = true;
                 await new Promise((resolve) => setTimeout(resolve, 2000));
-                data = await w.si.cpu();
+                if (destroyed) return { cores: 0, manufacturer: "", brand: "" };
             }
-            return data;
         };
         // One loadCpu loop shared by retries: a smoothie failure
         // must not stack another cpu() poller per attempt. The
@@ -126,6 +151,7 @@
         // retried and left a half-built panel for the session.
         let built = false;
         let building = false;
+        let initFailures = 0;
         const rollback = (): void => {
             loadUpdater?.clear();
             tempUpdater?.clear();
@@ -239,10 +265,13 @@
                 }, 5000);
                 // Construction complete: only now latch built.
                 built = true;
+                failed = false;
             }).catch((err: unknown) => {
                 // No unhandled rejection, no dead panel: roll the
                 // partial build back and retry until it lands.
                 console.warn("Cpuinfo: init failed, retrying", err);
+                initFailures++;
+                if (initFailures >= 3) failed = true;
                 if (!built) rollback();
                 if (!destroyed && !built) initRetryTimer = setTimeout(start, 2000);
             }).finally(() => {
@@ -265,4 +294,4 @@
 </script>
 
 <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
-<div id="mod_cpuinfo" aria-busy={!ready}>{#if ready}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i title={cpuName}>{cpuName}</i></h2><div><h3>{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h3><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div>{#if cores > divide}<div><h3>{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h3><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div>{/if}<div><div><h3>{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h3></div><div><h3>SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h3></div><div><h3>MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h3></div><div><h3>TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h3></div></div></div>{:else}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i>--</i></h2><div role="status">--</div></div>{/if}</div>
+<div id="mod_cpuinfo" aria-busy={!ready && !failed}>{#if ready}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i title={cpuName}>{cpuName}</i></h2><div><h3>{"# "}<em>1</em>{" - "}<em>{divide}</em><br /><i id="mod_cpuinfo_usagecounter0">{usage0}</i></h3><canvas id="mod_cpuinfo_canvas_0" height="60" role="img" aria-label="CPU usage chart, cores 1 to {divide}"></canvas></div>{#if cores > divide}<div><h3>{"# "}<em>{divide + 1}</em>{" - "}<em>{cores}</em><br /><i id="mod_cpuinfo_usagecounter1">{usage1}</i></h3><canvas id="mod_cpuinfo_canvas_1" height="60" role="img" aria-label="CPU usage chart, cores {divide + 1} to {cores}"></canvas></div>{/if}<div><div><h3>{isWin ? "CORES" : "TEMP"}<br /><i id="mod_cpuinfo_temp">{temp}</i></h3></div><div><h3>SPD<br /><i id="mod_cpuinfo_speed_min">{speedMin}</i></h3></div><div><h3>MAX<br /><i id="mod_cpuinfo_speed_max">{speedMax}</i></h3></div><div><h3>TASKS<br /><i id="mod_cpuinfo_tasks">{tasks}</i></h3></div></div></div>{:else}<div id="mod_cpuinfo_innercontainer"><h2>CPU USAGE<i>--</i></h2><div role="status">{failed ? "UNAVAILABLE" : "--"}</div></div>{/if}</div>

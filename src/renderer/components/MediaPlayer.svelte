@@ -207,8 +207,17 @@
         const active = document.fullscreenElement === mediaContainer;
         setFullscreenData(active);
         if (active) {
-            fsControlsVisible = false;
-            fullscreenHidden();
+            // Focus already inside the controls (fullscreen
+            // button activated by keyboard): hiding now would
+            // hide the focused control, and no focusin fires
+            // to bring it back. Stay visible until focus leaves.
+            if (mediaControls?.contains(document.activeElement)) {
+                fsControlsVisible = true;
+                fullscreenVisible();
+            } else {
+                fsControlsVisible = false;
+                fullscreenHidden();
+            }
             if (!handleFullscreenControlsBound) {
                 handleFullscreenControlsBound = () => handleFullscreenControls();
             }

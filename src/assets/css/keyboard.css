@@ -303,3 +303,11 @@ section#keyboard[data-is-fn-on="true"]
     position: absolute;
     opacity: 0;
 }
+
+/* Keyboard focus on a key (roving tabindex): same outline
+   family as the other focusable surfaces; mouse use is
+   unchanged (:focus-visible only). */
+div.keyboard_key:focus-visible {
+    outline: 0.2vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
+    outline-offset: -0.2vh;
+}

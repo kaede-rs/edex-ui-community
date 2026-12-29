@@ -117,6 +117,9 @@
     // clone so the layout prop is not modified.
     type PreparedKey = {
         kind: "spacebar" | "enter" | "icon" | "normal";
+        label: string;
+        toggle: boolean;
+        order: number;
         name: string;
         altshift_name: string;
         fn_name: string;
@@ -155,6 +158,23 @@
             icon = iconSvg(keyObj.name);
             kind = "icon";
         }
+        // Accessible name: visible name, humanised where the
+        // cap text is an abbreviation/icon code; toggle keys
+        // (modifiers/caps/fn) announce aria-pressed.
+        const cmd = keyObj.cmd || "";
+        const toggle = /^ESCAPED\|-- (CTRL|SHIFT|ALT|CAPSLCK|FN)/.test(cmd);
+        let label = keyObj.name || "";
+        if (kind === "spacebar") label = "Space";
+        else if (kind === "enter") label = "Enter";
+        else if (kind === "icon") label = label.replace(/_/g, " ").toLowerCase().replace(/^./, (c) => c.toUpperCase());
+        else if (/^ESCAPED\|-- (CTRL|SHIFT|ALT): (LEFT|RIGHT)$/.test(cmd)) {
+            const [, mod, side] = /^ESCAPED\|-- (CTRL|SHIFT|ALT): (LEFT|RIGHT)$/.exec(cmd) as RegExpExecArray;
+            label = `${(mod as string).charAt(0)}${(mod as string).slice(1).toLowerCase()} ${(side as string).toLowerCase()}`;
+        } else if (label === "ESC") label = "Escape";
+        else if (label === "BACK") label = "Backspace";
+        else if (label === "CAPS") label = "Caps Lock";
+        else if (label === "ALT GR") label = "AltGr";
+        else if (!label) label = cmd;
         const datasetAttrs: Record<string, string> = {};
         Object.keys(keyObj).forEach((property) => {
             for (let i = 1; i < ctrlseq.length; i++) {
@@ -166,6 +186,9 @@
         });
         return {
             kind,
+            label,
+            toggle,
+            order: 0,
             name: keyObj.name || "",
             altshift_name: keyObj.altshift_name || "",
             fn_name: keyObj.fn_name || "",
@@ -194,6 +217,9 @@
                 )
                 .map(prepareKey),
         }));
+
+    // Flat DOM order for the roving tabindex (one Tab stop).
+    rows.flatMap((row) => row.keys).forEach((key, i) => (key.order = i));
 
     // Key element cache for findKey (else up to four
     // querySelector scans per key event). bindKey registers each
@@ -256,6 +282,7 @@
         const match = /^ESCAPED\|-- (CTRL|SHIFT|ALT)/.exec(el.dataset.cmd ?? "");
         if (!match) return false;
         onscreenModifiers.set(el, match[1] as Modifier);
+        el.setAttribute("aria-pressed", "true");
         syncModifier(match[1] as Modifier);
         return true;
     }
@@ -263,6 +290,7 @@
         const mod = onscreenModifiers.get(el);
         if (!mod) return false;
         onscreenModifiers.delete(el);
+        el.setAttribute("aria-pressed", "false");
         syncModifier(mod);
         return true;
     }
@@ -501,6 +529,68 @@
     }
     const touchStartHandler = (e: TouchEvent): void => touchKeyHandler(e, true);
     const dropKeyTouchHandler = (e: TouchEvent): void => touchKeyHandler(e, false);
+
+    // Keyboard/AT activation of a focused key. Unlike the
+    // mouse path this must not refocus the terminal, or focus
+    // leaves the keyboard after every key. Modifiers latch
+    // (press again to release); caps/fn toggle via pressKey.
+    function activateKey(el: KeyElement): void {
+        if (onscreenModifiers.has(el)) {
+            releaseModifier(el);
+            return;
+        }
+        if (pressModifier(el)) return;
+        pressKey(el);
+        if (/^ESCAPED\|-- CAPSLCK/.test(el.dataset.cmd ?? "")) {
+            el.setAttribute("aria-pressed", container.dataset.isCapsLckOn ?? "false");
+        }
+        if (/^ESCAPED\|-- FN/.test(el.dataset.cmd ?? "")) {
+            el.setAttribute("aria-pressed", container.dataset.isFnOn ?? "false");
+        }
+        if (container.dataset.passwordMode === "false") {
+            if (el.classList.contains("keyboard_enter")) w.audioManager.granted!.play();
+            else w.audioManager.stdin!.play();
+        }
+        const blinkEls = el.classList.contains("keyboard_enter") ? enterKeyElements : [el];
+        blinkEls.forEach((k) => k.classList.add("blink"));
+        setTimeout(() => blinkEls.forEach((k) => k.classList.remove("blink")), 100);
+    }
+
+    // Roving tabindex navigation: arrows move within/between
+    // rows, Home/End to the row ends, Enter/Space activates.
+    // Handled keys stop here: document.onkeydown would also
+    // flash the physical-key highlight and double the audio.
+    function onKeyNav(e: KeyboardEvent): void {
+        const el = (e.target as HTMLElement).closest?.(".keyboard_key") as KeyElement | null;
+        if (!el || !container.contains(el)) return;
+        if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            e.stopPropagation();
+            activateKey(el);
+            return;
+        }
+        const rowsEls = [...container.querySelectorAll(".keyboard_row")].map((row) => [
+            ...row.querySelectorAll<HTMLElement>(".keyboard_key"),
+        ]);
+        const rowIndex = rowsEls.findIndex((row) => row.includes(el));
+        if (rowIndex === -1) return;
+        const colIndex = (rowsEls[rowIndex] as HTMLElement[]).indexOf(el);
+        let target: HTMLElement | undefined;
+        if (e.key === "ArrowRight") target = rowsEls[rowIndex]?.[colIndex + 1];
+        else if (e.key === "ArrowLeft") target = rowsEls[rowIndex]?.[colIndex - 1];
+        else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            const nextRow = rowsEls[rowIndex + (e.key === "ArrowDown" ? 1 : -1)];
+            if (nextRow) target = nextRow[Math.min(colIndex, nextRow.length - 1)];
+        } else if (e.key === "Home") target = rowsEls[rowIndex]?.[0];
+        else if (e.key === "End") target = rowsEls[rowIndex]?.[rowsEls[rowIndex].length - 1];
+        else return;
+        if (!target) return;
+        e.preventDefault();
+        e.stopPropagation();
+        container.querySelectorAll<HTMLElement>(".keyboard_key").forEach((key) => (key.tabIndex = -1));
+        target.tabIndex = 0;
+        target.focus();
+    }
 
     function setup(node: HTMLElement) {
         container = node;
@@ -794,4 +884,5 @@
     }
 </script>
 
-<section id="keyboard" aria-hidden="true" style="opacity:0; width: 0px; overflow: hidden;" data-is-shift-on="false" data-is-caps-lck-on="false" data-is-alt-on="false" data-is-ctrl-on="false" data-is-fn-on="false" data-password-mode="false" use:setup>{#each rows as row (row.name)}<div class="keyboard_row" id={row.name}>{#each row.keys as key}{#if key.kind === "spacebar"}<div class="keyboard_key" id="keyboard_spacebar" {...key.datasetAttrs} use:bindKey={key}></div>{:else if key.kind === "enter"}<div class="keyboard_key keyboard_enter" {...key.datasetAttrs} use:bindKey={key}><span class="kb-label kb-main">{key.name}</span></div>{:else if key.kind === "icon"}<div class="keyboard_key" {...key.datasetAttrs} use:bindKey={key}>{@html key.icon}</div>{:else}<div class="keyboard_key" {...key.datasetAttrs} use:bindKey={key}>{"\n                        "}<span class="kb-label kb-altshift">{key.altshift_name}</span>{"\n                        "}<span class="kb-label kb-fn">{key.fn_name}</span>{"\n                        "}<span class="kb-label kb-alt">{key.alt_name}</span>{"\n                        "}<span class="kb-label kb-shift">{key.shift_name}</span>{"\n                        "}<span class="kb-label kb-main">{key.name}</span></div>{/if}{/each}</div>{/each}</section>
+<!-- svelte-ignore a11y_no_noninteractive_element_interactions -- delegated roving-tabindex nav; the keys inside are the interactive elements -->
+<section id="keyboard" role="group" aria-label="On-screen keyboard" aria-hidden={initialStyle.includes("opacity:0") ? "true" : undefined} style="opacity:0; width: 0px; overflow: hidden;" data-is-shift-on="false" data-is-caps-lck-on="false" data-is-alt-on="false" data-is-ctrl-on="false" data-is-fn-on="false" data-password-mode="false" use:setup onkeydown={onKeyNav}>{#each rows as row (row.name)}<div class="keyboard_row" id={row.name}>{#each row.keys as key}{#if key.kind === "spacebar"}<div class="keyboard_key" id="keyboard_spacebar" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} {...key.datasetAttrs} use:bindKey={key}></div>{:else if key.kind === "enter"}<div class="keyboard_key keyboard_enter" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} {...key.datasetAttrs} use:bindKey={key}><span class="kb-label kb-main">{key.name}</span></div>{:else if key.kind === "icon"}<div class="keyboard_key" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} aria-pressed={key.toggle ? "false" : undefined} {...key.datasetAttrs} use:bindKey={key}>{@html key.icon}</div>{:else}<div class="keyboard_key" role="button" aria-label={key.label} tabindex={key.order === 0 ? 0 : -1} aria-pressed={key.toggle ? "false" : undefined} {...key.datasetAttrs} use:bindKey={key}>{"\n                        "}<span class="kb-label kb-altshift">{key.altshift_name}</span>{"\n                        "}<span class="kb-label kb-fn">{key.fn_name}</span>{"\n                        "}<span class="kb-label kb-alt">{key.alt_name}</span>{"\n                        "}<span class="kb-label kb-shift">{key.shift_name}</span>{"\n                        "}<span class="kb-label kb-main">{key.name}</span></div>{/if}{/each}</div>{/each}</section>

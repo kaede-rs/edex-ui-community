@@ -169,18 +169,12 @@ async function openSettingsModal(claim: object): Promise<void> {
     // before editorChunk is awaited; keep its rejection handled
     // meanwhile (awaiting the original still throws there).
     editorChunk.catch(() => {});
-    // Option lists exclude the current value; the component
-    // renders it as first option.
-    const keyboards = (await window.edex.assets.listKeyboards()).filter((kb) => kb !== window.settings.keyboard);
-    const themes = (await window.edex.assets.listThemes()).filter((th) => th !== window.settings.theme);
-    const displays = await window.edex.app.getAllDisplays();
-    const monitors: number[] = [];
-    for (let i = 0; i < displays.length; i++) {
-        if (i !== window.settings.monitor) monitors.push(i);
-    }
-    const nets = await window.si.networkInterfaces();
-    const ifaces = nets.map((net) => net.iface).filter((iface) => iface !== window.mods.netstat.iface);
 
+    // Modal first, editor second: the option-list IPC + chunk
+    // load used to leave no feedback at all, then a modal whose
+    // Save silently no-opped until the editor mounted. Loading
+    // state shows immediately and Save stays disabled (a11y.css
+    // dims it) until the fields exist.
     // Unlink the tactile keyboard from the terminal emulator to
     // allow filling in the settings fields. If Modal construction
     // throws, no onclose will ever re-attach: restore here (the
@@ -192,7 +186,7 @@ async function openSettingsModal(claim: object): Promise<void> {
             {
                 type: "custom",
                 titleHtml: `Settings <i>(v${window._escapeHtml(runtime.appInfo?.version ?? "")})</i>`,
-                html: "",
+                html: '<h6 id="settingsEditorLoading" role="status" aria-busy="true">Loading settings…</h6>',
                 buttons: [
                     {
                         label: "Open in External Editor",
@@ -201,7 +195,7 @@ async function openSettingsModal(claim: object): Promise<void> {
                             await window.edex.window.minimize();
                         },
                     },
-                    { label: "Save to Disk", action: () => window.writeSettingsFile() },
+                    { label: "Save to Disk", disabled: true, action: () => window.writeSettingsFile() },
                     { label: "Reload UI", action: () => window.location.reload() },
                     {
                         label: "Restart eDEX",
@@ -224,14 +218,43 @@ async function openSettingsModal(claim: object): Promise<void> {
         throw err;
     }
     settingsModalLive = true;
-    // Table + status go before the buttons container (modal.css
-    // targets div:last-child), where the html template put them.
     const modalEl = document.getElementById(`modal_${modal.id}`) as HTMLElement;
-    const { default: SettingsEditor } = await editorChunk;
-    // Closed while chunk loaded: mounting would leak a component nothing can unmount (onclose fired,
+    const loadingEl = modalEl.querySelector("#settingsEditorLoading") as HTMLElement | null;
+
+    let keyboards: string[];
+    let themes: string[];
+    let monitors: number[];
+    let ifaces: string[];
+    let SettingsEditor: Awaited<typeof editorChunk>["default"];
+    try {
+        // Option lists exclude the current value; the component
+        // renders it as first option.
+        keyboards = (await window.edex.assets.listKeyboards()).filter((kb) => kb !== window.settings.keyboard);
+        themes = (await window.edex.assets.listThemes()).filter((th) => th !== window.settings.theme);
+        const displays = await window.edex.app.getAllDisplays();
+        monitors = [];
+        for (let i = 0; i < displays.length; i++) {
+            if (i !== window.settings.monitor) monitors.push(i);
+        }
+        const nets = await window.si.networkInterfaces();
+        ifaces = nets.map((net) => net.iface).filter((iface) => iface !== window.mods.netstat.iface);
+        ({ default: SettingsEditor } = await editorChunk);
+    } catch (err) {
+        // Closable modal with the failure in place of the
+        // spinner; Save stays disabled, onclose frees the guards.
+        if (!modal.closed && loadingEl) {
+            loadingEl.setAttribute("role", "alert");
+            loadingEl.removeAttribute("aria-busy");
+            loadingEl.textContent = `Failed to load settings: ${err instanceof Error ? err.message : String(err)}`;
+        }
+        return;
+    }
+    // Closed while loading: mounting would leak a component nothing can unmount (onclose fired,
     // keyboard re-attached). Check handle.closed, not isConnected: during the close blink the
     // element is still connected, so a resolving chunk mounted into a dying modal.
     if (modal.closed) return;
+    // Table + status go before the buttons container (modal.css
+    // targets div:last-child), where the html template put them.
     const editor = flushSync(() =>
         mount(SettingsEditor, {
             target: modalEl,
@@ -239,6 +262,11 @@ async function openSettingsModal(claim: object): Promise<void> {
             props: { keyboards, themes, monitors, ifaces },
         })
     );
+    loadingEl?.remove();
+    const saveButton = [...modalEl.querySelectorAll<HTMLButtonElement>("button[data-modal-button]")].find(
+        (button) => button.textContent === "Save to Disk"
+    );
+    if (saveButton) saveButton.disabled = false;
     // Unmount on close, keeping the constructor onclose
     // (keyboard re-attach + terminal focus). Modal close() reads
     // onclose off the handle, so wrapping it here takes effect.

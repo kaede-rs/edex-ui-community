@@ -4,7 +4,7 @@
 // File/UI icon object from main's icon registry (edex.assets).
 export type Icon = { width: number; height: number; svg: string };
 
-export type ModalButton = { label: string; action?: () => unknown };
+export type ModalButton = { label: string; action?: () => unknown; disabled?: boolean };
 export type ModalOptions = {
     type: string;
     title?: string;

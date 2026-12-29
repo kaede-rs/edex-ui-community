@@ -10,6 +10,7 @@ import { createOpenFuzzyFinder, createUseAppShortcut, handleShortcutTrigger } fr
 import { createFrameThrottler, sameWindowSize, windowSizeSnapshot, type WindowSize } from "../lib/resizeThrottle.js";
 import type { AudioManagerSounds } from "./context.js";
 import type { Theme, ThemeInput } from "../shared/rpcSchema.js";
+import { colorSchemeForBackground } from "./cssPurify.js";
 
 export async function boot(): Promise<void> {
     const [appInfo, paths, settings, shortcuts, lastWindowState, themeOverride, kbOverride] = await Promise.all([
@@ -184,6 +185,7 @@ publish("_loadTheme", async (theme: ThemeInput): Promise<void> => {
     style.className = "theming";
     style.textContent = `
     :root {
+        color-scheme: ${colorSchemeForBackground(window._safeCssColor(colors.light_black, "#05080d"))};
         --font_main: "${fontMain}";
         --font_main_light: "${fontMainLight}";
         --font_mono: "${fontMono}";

@@ -356,8 +356,8 @@
         // fire-and-forget; a rejection is logged, not swallowed.
         node.addEventListener("click", (e) => {
             if (closed) return;
-            const button = (e.target as HTMLElement).closest("button[data-modal-button]") as HTMLElement | null;
-            if (!button) return;
+            const button = (e.target as HTMLElement).closest("button[data-modal-button]") as HTMLButtonElement | null;
+            if (!button || button.disabled) return;
             const fn = (buttons[Number(button.dataset.modalButton)] as ModalButton).action;
             if (typeof fn === "function") {
                 const result = fn() as { catch?: (onRejected: (err: unknown) => void) => unknown } | undefined;
@@ -505,4 +505,4 @@
     }
 </script>
 
-<div id="modal_{id}" class={classes} style="z-index: {styleZIndex};" data-augmented-ui={augmentedUi} role={type === "error" || type === "warning" ? "alertdialog" : "dialog"} aria-modal={options.focus !== false} aria-labelledby="modal-title-{id}" aria-describedby={!children && type !== "custom" ? `modal-message-${id}` : undefined} tabindex="-1" use:setup><h1 id="modal-title-{id}">{#if typeof options.titleHtml === "string"}{@html options.titleHtml}{:else}{title}{/if}</h1>{#if children}{@render children()}{:else if type === "custom"}{@html options.html || ""}{:else if typeof options.messageHtml === "string"}<h5 id="modal-message-{id}">{@html options.messageHtml}</h5>{:else}<h5 id="modal-message-{id}" style="white-space: pre-line;">{message}</h5>{/if}<div>{#each buttons as button, index}<button data-modal-button={index}>{button.label}</button>{/each}</div></div>
+<div id="modal_{id}" class={classes} style="z-index: {styleZIndex};" data-augmented-ui={augmentedUi} role={type === "error" || type === "warning" ? "alertdialog" : "dialog"} aria-modal={options.focus !== false} aria-labelledby="modal-title-{id}" aria-describedby={!children && type !== "custom" ? `modal-message-${id}` : undefined} tabindex="-1" use:setup><h1 id="modal-title-{id}">{#if typeof options.titleHtml === "string"}{@html options.titleHtml}{:else}{title}{/if}</h1>{#if children}{@render children()}{:else if type === "custom"}{@html options.html || ""}{:else if typeof options.messageHtml === "string"}<h5 id="modal-message-{id}">{@html options.messageHtml}</h5>{:else}<h5 id="modal-message-{id}" style="white-space: pre-line;">{message}</h5>{/if}<div>{#each buttons as button, index}<button data-modal-button={index} disabled={button.disabled}>{button.label}</button>{/each}</div></div>
