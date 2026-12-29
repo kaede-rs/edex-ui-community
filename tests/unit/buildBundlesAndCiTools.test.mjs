@@ -473,11 +473,23 @@ test("run-unit-tests.sh: coverage floor and skip budget gate, failures pass thro
     );
     fs.chmodSync(path.join(bin, "bun"), 0o755);
     const script = path.join(root, ".github", "scripts", "run-unit-tests.sh");
+    // Pin the gate inputs: the host leg's RUNNER_OS (macOS=25)
+    // and any EDEX_* overrides must not leak into the fixture,
+    // whose budget-20 asserts are the Linux default.
     const run = (args, env) =>
         spawnSync("/bin/bash", [script, ...args], {
             cwd: root,
             encoding: "utf8",
-            env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, GITHUB_STEP_SUMMARY: "", ...env },
+            env: {
+                ...process.env,
+                PATH: `${bin}:${process.env.PATH}`,
+                GITHUB_STEP_SUMMARY: "",
+                RUNNER_OS: "Linux",
+                EDEX_SKIP_BUDGET: "",
+                EDEX_COVERAGE_MIN_FUNCS: "",
+                EDEX_COVERAGE_MIN_LINES: "",
+                ...env,
+            },
         });
     const ok = run(["--coverage"], {});
     assert.equal(ok.status, 0, ok.stdout + ok.stderr);
@@ -499,6 +511,10 @@ test("run-unit-tests.sh: coverage floor and skip budget gate, failures pass thro
     assert.match(overSkip.stdout, /skips 99 exceed budget 20/);
     // win32's POSIX-fixture skips fit its higher budget.
     assert.equal(run([], { STUB_SKIPS: "60", RUNNER_OS: "Windows" }).status, 0);
+    // macOS sits between: over the Linux budget, within its own.
+    const mac = run([], { STUB_SKIPS: "22", RUNNER_OS: "macOS" });
+    assert.equal(mac.status, 0, mac.stdout + mac.stderr);
+    assert.match(mac.stdout, /unit test skips: 22 \(budget 25, RUNNER_OS=macOS\)/);
     // A failing suite keeps its own exit code, gates unjudged.
     assert.equal(run(["--coverage"], { STUB_EXIT: "3", STUB_FUNCS: "1" }).status, 3);
 });
