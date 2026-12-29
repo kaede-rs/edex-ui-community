@@ -464,6 +464,14 @@ if [ "$alive" = "1" ] && [ -z "$foreground_pid" ]; then
     fi
     if [ "$second_exited" = "1" ] && grep -q "Another instance of eDEX is already running" "$SECOND_LOG"; then
         second_instance="pass"
+    elif [ "$RUNNER_OS" = "macOS" ] && [ "$second_exited" = "1" ] && [ "$second_status" = "0" ] &&
+        grep -q "Opening in existing browser session\." "$SECOND_LOG" &&
+        ! grep -q "\[start\]" "$SECOND_LOG"; then
+        # macOS: CEF's singleton absorbs the second launch before
+        # JS runs, so the app lock line never prints. Exit 0 +
+        # existing-session line + no [start] boot marker proves
+        # the second process never booted the app.
+        second_instance="pass"
     else
         second_instance="fail"
     fi

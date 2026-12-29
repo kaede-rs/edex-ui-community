@@ -150,6 +150,7 @@ function smokeFixture({
     shortcutLine = "Global shortcuts registered: 12 (failed: 0)",
     seedMode = "profile",
     runnerOs = "Linux",
+    secondMode = "lock",
 } = {}) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ci-launch-smoke-"));
     const bin = path.join(dir, "bin");
@@ -187,8 +188,19 @@ function smokeFixture({
         [
             "#!/bin/sh",
             'if [ -f "$HOME/.smoke-booted" ]; then',
-            '    echo "[fatal] Error: Another instance of eDEX is already running. Cannot proceed."',
-            "    exit 1",
+            ...(secondMode === "lock"
+                ? [
+                      '    echo "[fatal] Error: Another instance of eDEX is already running. Cannot proceed."',
+                      "    exit 1",
+                  ]
+                : [
+                      // macOS CEF singleton absorbs the launch
+                      // before JS: exit 0, existing-session line,
+                      // and (unless booted) no [start] marker.
+                      '    echo "Opening in existing browser session."',
+                      ...(secondMode === "cef-booted" ? ['    echo "[start] booted anyway"'] : []),
+                      "    exit 0",
+                  ]),
             "fi",
             'touch "$HOME/.smoke-booted"',
             ...seedLines,
@@ -235,6 +247,19 @@ test(
             /profile seed check: pass \(found: settings\.json:profile shortcuts\.json:profile\)/
         );
         assert.doesNotMatch(result.stdout, /no 'Global shortcuts registered' line/);
+    }
+);
+
+test(
+    "launch-smoke.sh: macOS CEF singleton second launch passes, booted second launch fails",
+    { ...posixOnly, timeout: 60000 },
+    () => {
+        const absorbed = smokeFixture({ runnerOs: "macOS", secondMode: "cef-singleton" });
+        assert.equal(absorbed.status, 0, absorbed.stdout + absorbed.stderr);
+        assert.match(absorbed.stdout, /second-instance check: pass/);
+        const booted = smokeFixture({ runnerOs: "macOS", secondMode: "cef-booted" });
+        assert.equal(booted.status, 1, booted.stdout + booted.stderr);
+        assert.match(booted.stdout, /second-instance check: fail/);
     }
 );
 
