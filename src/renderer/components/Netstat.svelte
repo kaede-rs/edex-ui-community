@@ -62,6 +62,8 @@
         try {
             return await window.edex.geo.lookup(ip);
         } catch {
+            // Bridge/DB failure reads as "no geo record": pin
+            // callers skip the IP instead of rejecting per poll.
             return null;
         }
     }
@@ -230,6 +232,8 @@
                     p = lastPing;
                 } else {
                     p = (await window.edex.net.ping(window.settings.pingAddr || "1.1.1.1", 80, net.ip4).catch(() => {
+                        // Ping failure is the offline signal
+                        // itself, not an error to propagate.
                         offlineNow = true;
                     })) as number | undefined;
                     if (!isCurrent()) return;
@@ -300,4 +304,4 @@
     });
 </script>
 
-<div id="mod_netstat" role="region" aria-label="Network status" aria-busy={!loaded}><div id="mod_netstat_inner"><h1 role="presentation">NETWORK STATUS<i id="mod_netstat_iname" title={iname}>{iname}</i></h1><div id="mod_netstat_innercontainer"><div><h1 role="presentation">STATE</h1><h2 role="presentation">{stateText}</h2></div><div><h1 role="presentation">IPv4</h1><h2 role="presentation">{ipv4Text}</h2></div><div><h1 role="presentation">PING</h1><h2 role="presentation">{pingText}</h2></div></div></div></div>
+<div id="mod_netstat" role="region" aria-label="Network status" aria-busy={!loaded}><div id="mod_netstat_inner"><h1>NETWORK STATUS<i id="mod_netstat_iname" title={iname}>{iname}</i></h1><div id="mod_netstat_innercontainer"><div><h1>STATE</h1><h2>{stateText}</h2></div><div><h1>IPv4</h1><h2>{ipv4Text}</h2></div><div><h1>PING</h1><h2>{pingText}</h2></div></div></div></div>

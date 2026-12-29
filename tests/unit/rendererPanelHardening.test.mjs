@@ -180,7 +180,7 @@ test("Toplist strip is a region with a real button; process headers sort with ar
     try {
         const strip = mounted.target.querySelector("#mod_toplist");
         assert.equal(strip.getAttribute("role"), "region");
-        assert.equal(strip.querySelector("h1").getAttribute("role"), "presentation");
+        assert.equal(strip.querySelector("h1").getAttribute("role"), null, "panel heading keeps heading semantics");
         const button = strip.querySelector("button");
         assert.ok(button, "real button opens the list");
         assert.equal(button.querySelector("table"), null, "table not nested in the button");
@@ -251,7 +251,7 @@ test("HardwareInspector si failure shows ERROR, not stuck NONE", async () => {
         );
         assert.equal(mounted.target.querySelector("#mod_hardwareInspector").getAttribute("role"), "region");
         for (const heading of mounted.target.querySelectorAll("h1, h2")) {
-            assert.equal(heading.getAttribute("role"), "presentation");
+            assert.equal(heading.getAttribute("role"), null, "panel heading keeps heading semantics");
         }
     } finally {
         w.si.system = realSystem;

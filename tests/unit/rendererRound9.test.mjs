@@ -67,7 +67,7 @@ test("media player: contain fit, loading inert state, fullscreen tabindex", () =
 test("conninfo/globe placeholders and settings aria-invalid marker", () => {
     const conninfo = read("src/renderer/components/Conninfo.svelte");
     assert.match(conninfo, /\$state\("-- \/ --"\)/);
-    assert.match(conninfo, /aria-busy=\{!loaded\}/);
+    assert.match(conninfo, /aria-busy=\{!loaded && !failed\}/);
     const globe = read("src/renderer/components/LocationGlobe.svelte");
     assert.match(globe, /LOADING WORLD VIEW/);
     assert.match(globe, /WORLD VIEW UNAVAILABLE/);

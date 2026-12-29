@@ -38,6 +38,7 @@
     let total = $state("-- OUT, -- IN");
     let loaded = $state(false);
     let offline = $state(false);
+    let failed = $state(false);
 
     // formatNetworkBytes is the lib port of pretty-bytes
     // (default options only; parity pinned vs 7.2.0).
@@ -99,6 +100,7 @@
         ];
         stopChartsCleanup = stopChartsWhenHidden(charts);
 
+        failed = false;
         updateInfo();
         infoUpdater = pollWhileVisible(() => {
             updateInfo();
@@ -113,6 +115,7 @@
             (series[0] as SmoothieTimeSeriesLike).append(time, 0);
             (series[1] as SmoothieTimeSeriesLike).append(time, 0);
             offline = true;
+            failed = false;
             loaded = true;
             return;
         } else {
@@ -123,6 +126,7 @@
                 const series1 = series[1] as SmoothieTimeSeriesLike;
                 const stat = data[0] as NetworkStat | undefined;
                 loaded = true;
+                failed = false;
                 if (!stat || typeof stat.tx_sec !== "number") return;
                 const max0 = series0.maxValue;
                 const max1 = -series1.minValue;
@@ -141,6 +145,14 @@
                     parseFloat(String(stat.tx_sec / BYTES_PER_MEGABIT)).toFixed(2) +
                     " DOWN " +
                     parseFloat(String(stat.rx_sec / BYTES_PER_MEGABIT)).toFixed(2);
+            }).catch(() => {
+                // Stats failed: clear aria-busy and say so in the
+                // readout instead of spinning on placeholders;
+                // the next 1s poll retries and restores values.
+                if (destroyed) return;
+                failed = true;
+                if (!loaded) current = "UNAVAILABLE";
+                loaded = true;
             });
         }
     }
@@ -155,6 +167,9 @@
                 })
                 .catch((err: unknown) => {
                     console.warn("Conninfo: smoothie load failed, retrying", err);
+                    loaded = true;
+                    failed = true;
+                    current = "UNAVAILABLE";
                     if (!destroyed) initRetryTimer = setTimeout(start, 2000);
                 });
         };
@@ -172,4 +187,4 @@
 
 <!-- svelte-ignore a11y_no_interactive_element_to_noninteractive_role -->
 <!-- svelte-ignore a11y_hidden -->
-<div id="mod_conninfo" role="region" aria-label="Network traffic" aria-busy={!loaded} class={offline ? "offline" : ""}><div id="mod_conninfo_innercontainer"><h1 role="presentation">NETWORK TRAFFIC<i>{current}</i></h1><h2 role="presentation">TOTAL<i>{total}</i></h2><canvas id="mod_conninfo_canvas_top" role="img" aria-label="Network upload chart"></canvas><canvas id="mod_conninfo_canvas_bottom" role="img" aria-label="Network download chart"></canvas><h3 role="presentation" aria-hidden={!offline}>OFFLINE</h3></div></div>
+<div id="mod_conninfo" role="region" aria-label="Network traffic" aria-busy={!loaded && !failed} class={offline ? "offline" : ""}><div id="mod_conninfo_innercontainer"><h1>NETWORK TRAFFIC<i>{current}</i></h1><h2>TOTAL<i>{total}</i></h2><canvas id="mod_conninfo_canvas_top" role="img" aria-label="Network upload chart"></canvas><canvas id="mod_conninfo_canvas_bottom" role="img" aria-label="Network download chart"></canvas><h3 aria-hidden={!offline}>OFFLINE</h3></div></div>

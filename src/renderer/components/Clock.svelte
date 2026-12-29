@@ -2,14 +2,16 @@
     import { onDestroy, onMount } from "svelte";
     import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
 
-    // The tick only replaces `now`; digit markup is $derived.
-    // Instance API stays for parity callers.
+    // The tick only replaces `now`; digit markup derives from it.
+    // Digits render as per-character spans updated as text nodes
+    // in place — the old HTML string re-parsed the whole
+    // heading every second. Instance API stays for parity callers.
     const twelveHours = window.settings.clockHours === 12;
 
     let now = $state.raw(new Date());
     let updater: PollHandle | undefined;
 
-    const clockHtml = $derived.by(() => {
+    const timeParts = $derived.by(() => {
         const array: [number, number, number] = [now.getHours(), now.getMinutes(), now.getSeconds()];
         let ampm = "";
 
@@ -20,18 +22,12 @@
         }
 
         const parts = array.map((e) => String(e).padStart(2, "0"));
-        let clockString = `${parts[0]}:${parts[1]}:${parts[2]}`;
-        const chars = clockString.split("");
-        clockString = "";
-        chars.forEach((e) => {
-            if (e === ":") clockString += "<em>" + e + "</em>";
-            else clockString += "<span>" + e + "</span>";
-        });
-
-        if (twelveHours) clockString += `<span>${ampm}</span>`;
-
-        return clockString;
+        const timeText = `${parts[0]}:${parts[1]}:${parts[2]}${ampm ? ` ${ampm}` : ""}`;
+        return { chars: timeText.slice(0, 8).split(""), ampm, timeText };
     });
+    const chars = $derived(timeParts.chars);
+    const ampm = $derived(timeParts.ampm);
+    const timeText = $derived(timeParts.timeText);
 
     export function updateClock(): void {
         now = new Date();
@@ -55,4 +51,7 @@
     });
 </script>
 
-<div id="mod_clock" role="region" aria-label="Clock" class={twelveHours ? "mod_clock_twelve" : ""}><h1 id="mod_clock_text" role="presentation">{@html clockHtml}</h1></div>
+<!-- Digit spans are visual only (aria-hidden): the heading's
+     aria-label carries the whole time, so AT does not read the
+     clock digit by digit. -->
+<div id="mod_clock" role="region" aria-label="Clock" class={twelveHours ? "mod_clock_twelve" : ""}><h1 id="mod_clock_text" aria-label={`Current time ${timeText}`}>{#each chars as char, i (i)}{#if char === ":"}<em aria-hidden="true">{char}</em>{:else}<span aria-hidden="true">{char}</span>{/if}{/each}{#if ampm}<span aria-hidden="true">{ampm}</span>{/if}</h1></div>

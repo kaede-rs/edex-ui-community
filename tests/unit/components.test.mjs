@@ -72,11 +72,13 @@ test("Clock renders #mod_clock with span/em digit markup", async () => {
     assert.equal(clock.getAttribute("class"), null); // Svelte drops empty class
     const text = target.querySelector("#mod_clock_text");
     assert.ok(text, "mod_clock_text exists");
-    // HH:MM:SS, digits in <span>, colons in <em> (24h stub).
-    assert.match(
-        text.innerHTML,
-        /^(<span>\d<\/span>){2}<em>:<\/em>(<span>\d<\/span>){2}<em>:<\/em>(<span>\d<\/span>){2}$/
+    // HH:MM:SS, digits in <span>, colons in <em> (24h stub);
+    // digit spans are aria-hidden, the heading label is the time.
+    assert.deepEqual(
+        [...text.children].map((el) => el.tagName),
+        ["SPAN", "SPAN", "EM", "SPAN", "SPAN", "EM", "SPAN", "SPAN"]
     );
+    assert.match(text.getAttribute("aria-label"), /^Current time \d{2}:\d{2}:\d{2}$/);
     assert.equal(instance.isTwelveHours(), false);
     assert.ok(instance.getLastTime() instanceof Date);
     instance.updateClock();

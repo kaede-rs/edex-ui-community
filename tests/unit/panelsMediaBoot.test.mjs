@@ -1,6 +1,7 @@
 import { test, before } from "node:test";
 import assert from "node:assert/strict";
 import { createComponentHarness } from "./componentMount.mjs";
+import { installFakeTimers } from "./fakeTimers.mjs";
 import { waitFor } from "./waitFor.mjs";
 
 let dom;
@@ -471,7 +472,7 @@ test("UpdateChecker: available shows escaped tag modal; link opens externally", 
     await waitFor(() => !document.getElementById(modalEl.id), "modal closed");
 });
 
-test("renderer boot: reportBootFailure creates/reuses boot screen; waitForFonts is fonts.ready", async () => {
+test("renderer boot: reportBootFailure creates/reuses boot screen; waitForFonts races fonts.ready", async () => {
     document.body.replaceChildren();
     bundle.reportBootFailure(new Error("kaboom"));
     const screen = document.getElementById("boot_screen");
@@ -492,7 +493,27 @@ test("renderer boot: reportBootFailure creates/reuses boot screen; waitForFonts 
     assert.doesNotMatch(screen.textContent, /stale boot log line/, "old boot content cleared");
     assert.doesNotMatch(screen.textContent, /plain string failure/, "previous error replaced");
     assert.match(screen.textContent, /second kaboom/);
-    assert.equal(bundle.waitForFonts(), document.fonts.ready);
+    assert.equal(await bundle.waitForFonts(), await document.fonts.ready);
+    // Stalled fonts.ready: the 3s race resolves with the
+    // FontFaceSet itself instead of holding initUI forever.
+    const realFonts = document.fonts;
+    const stalledFonts = { ready: new Promise(() => {}) };
+    Object.defineProperty(document, "fonts", { value: stalledFonts, configurable: true });
+    const timers = installFakeTimers();
+    try {
+        let settled = false;
+        const waiting = bundle.waitForFonts().then((fonts) => {
+            settled = true;
+            return fonts;
+        });
+        await timers.advance(2999);
+        assert.equal(settled, false, "still waiting before the timeout");
+        await timers.advance(1);
+        assert.equal(await waiting, stalledFonts, "timeout resolves with document.fonts");
+    } finally {
+        timers.restore();
+        Object.defineProperty(document, "fonts", { value: realFonts, configurable: true });
+    }
     document.body.replaceChildren();
 });
 
@@ -576,13 +597,19 @@ test("renderer boot: bad theme falls back to tron; nointro publishes state and s
             return { registered: [], failed: [] };
         },
     };
-    // Panel CSS links and initUI (behind fonts.ready) are out of
-    // scope here: swallow links, hold fonts pending.
+    // Panel CSS links and initUI are out of scope here: swallow
+    // links, hold fonts pending. Pending fonts alone no longer
+    // holds initUI — waitForFonts races a 3s timeout, and the
+    // detached chain firing after this file (globals restored,
+    // assets stub gone) failed whichever later test was running.
+    // The fake clock captures that timer; restoring discards it,
+    // so the chain can never fire into another file.
     const head = document.head;
     const realAppend = head.appendChild.bind(head);
     head.appendChild = (node) => (node.tagName === "LINK" ? node : realAppend(node));
     const realFonts = document.fonts;
     Object.defineProperty(document, "fonts", { value: { ready: new Promise(() => {}) }, configurable: true });
+    const timers = installFakeTimers();
     try {
         await bundle.boot();
         // xterm vendor import cannot resolve from the test
@@ -598,7 +625,9 @@ test("renderer boot: bad theme falls back to tron; nointro publishes state and s
         assert.ok(document.getElementById("main_shell"), "early terminal shell prepared");
         assert.ok(w.audioManager, "audio manager constructed");
         assert.equal(typeof w.si, "object", "sysinfo proxy installed");
+        assert.ok(timers.pendingDelays().includes(3000), "initUI held on the fake-clock fonts timeout");
     } finally {
+        timers.restore();
         head.appendChild = realAppend;
         Object.defineProperty(document, "fonts", { value: realFonts, configurable: true });
         w._loadTheme = realLoadTheme;

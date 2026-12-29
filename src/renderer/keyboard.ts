@@ -13,6 +13,18 @@ publish("keyboard", keyboardApi);
 publish("passwordMode", window.passwordMode ?? "false");
 
 let keyboardInstance: Record<string, unknown> | null = null;
+// Layout of the live keyboard, for remounting it when a remake's
+// mount throws after the old instance was already unmounted.
+let currentLayout: KeyboardLayout | null = null;
+
+function makePlaceholder(): HTMLElement {
+    const placeholder = document.createElement("section");
+    placeholder.id = "keyboard";
+    placeholder.setAttribute("aria-hidden", "true");
+    placeholder.setAttribute("style", "opacity:0; width: 0px; overflow: hidden;");
+    document.body.appendChild(placeholder);
+    return placeholder;
+}
 function mountKeyboard(
     layout: KeyboardLayout,
     placeholder: HTMLElement = document.getElementById("keyboard") as HTMLElement,
@@ -29,6 +41,7 @@ function mountKeyboard(
     keyboardInstance = flushSync(() =>
         mount(Keyboard, { target: document.body, anchor: placeholder, props: { layout, initialStyle } })
     ) as Record<string, unknown>;
+    currentLayout = layout;
     placeholder.remove();
     if (initialClass !== undefined) {
         document.querySelector("section#keyboard")?.setAttribute("class", initialClass);
@@ -67,7 +80,20 @@ export async function initKeyboard(): Promise<void> {
         window.settings.keyboard = "en-US";
         layout = await loadKeyboardLayout("en-US");
     }
-    mountKeyboard(layout);
+    try {
+        mountKeyboard(layout);
+    } catch (err) {
+        // Mount threw (bad layout shape past the usable check):
+        // drop the placeholder/remnants and retry once with
+        // en-US instead of leaving a hidden empty section that
+        // initUI then reveals as a dead keyboard.
+        keyboardInstance = null;
+        document.querySelectorAll("section#keyboard").forEach((el) => el.remove());
+        if (window.settings.keyboard === "en-US") throw err;
+        console.warn(`Keyboard layout "${window.settings.keyboard}" failed to mount; using "en-US".`, err);
+        window.settings.keyboard = "en-US";
+        mountKeyboard(await loadKeyboardLayout("en-US"), makePlaceholder());
+    }
 }
 
 // Serialized: concurrent remakes both loaded, then unmounted
@@ -78,6 +104,8 @@ export async function initKeyboard(): Promise<void> {
 let remakeQueue: Promise<void> = Promise.resolve();
 publish("remakeKeyboard", (layout?: string): Promise<void> => {
     const run = remakeQueue.then(() => remakeKeyboardOnce(layout));
+    // Queue tail swallows the failure (the caller still gets it
+    // via run) so one failed remake cannot wedge later ones.
     remakeQueue = run.catch(() => {});
     return run;
 });
@@ -92,8 +120,14 @@ async function remakeKeyboardOnce(layout?: string): Promise<void> {
     // keyboard mounted, not a remade one the override denies.
     await window.edex.settings.setKbOverride(layout);
     const outgoing = document.querySelector("section#keyboard");
-    const initialStyle = outgoing?.getAttribute("style") ?? undefined;
-    const initialClass = outgoing?.getAttribute("class") ?? undefined;
+    // A leftover placeholder (no key rows) is not the outgoing
+    // keyboard: capturing its hidden boot style/class would
+    // mount the new keyboard invisible. Remakes only happen
+    // after reveal, so a placeholder means "visible, no class".
+    const isPlaceholder = !outgoing?.querySelector(".keyboard_row");
+    const initialStyle = isPlaceholder ? "" : (outgoing?.getAttribute("style") ?? undefined);
+    const initialClass = isPlaceholder ? "" : (outgoing?.getAttribute("class") ?? undefined);
+    const previousLayout = currentLayout;
     if (keyboardInstance) {
         await unmount(keyboardInstance);
         keyboardInstance = null;
@@ -110,10 +144,26 @@ async function remakeKeyboardOnce(layout?: string): Promise<void> {
     // still be in the DOM here, and getElementById would return
     // it — mountKeyboard would then remove the old section and
     // leave this empty placeholder behind as a second #keyboard.
-    const placeholder = document.createElement("section");
-    placeholder.id = "keyboard";
-    placeholder.setAttribute("aria-hidden", "true");
-    placeholder.setAttribute("style", "opacity:0; width: 0px; overflow: hidden;");
-    document.body.appendChild(placeholder);
-    mountKeyboard(loaded, placeholder, initialStyle, initialClass);
+    const placeholder = makePlaceholder();
+    try {
+        mountKeyboard(loaded, placeholder, initialStyle, initialClass);
+    } catch (err) {
+        // Mount failed after the old keyboard was unmounted:
+        // remove the placeholder and any partial section, then
+        // remount the previous layout so the user keeps a
+        // working keyboard. The original error still propagates.
+        keyboardInstance = null;
+        document.querySelectorAll("section#keyboard").forEach((el) => el.remove());
+        if (previousLayout) {
+            try {
+                mountKeyboard(previousLayout, makePlaceholder(), initialStyle, initialClass);
+            } catch {
+                // Recovery mount failed too: leave no placeholder
+                // behind; the original error is the one reported.
+                keyboardInstance = null;
+                document.querySelectorAll("section#keyboard").forEach((el) => el.remove());
+            }
+        }
+        throw err;
+    }
 }

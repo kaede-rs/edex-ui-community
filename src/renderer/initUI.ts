@@ -29,8 +29,8 @@ export function prepareEarlyTerminal(): Promise<void> | null {
     document.body.insertAdjacentHTML(
         "beforeend",
         `<section id="main_shell" aria-label="Terminal" style="height:0%;width:0%;opacity:0;margin-bottom:30vh;" data-augmented-ui="bl-clip tr-clip border">
-        <h3 class="title" role="presentation" style="opacity:0;"><p>TERMINAL</p><p>MAIN SHELL</p></h3>
-        <h1 id="main_shell_greeting" role="presentation"></h1>
+        <h3 class="title" style="opacity:0;"><p>TERMINAL</p><p>MAIN SHELL</p></h3>
+        <h1 id="main_shell_greeting"></h1>
     </section>`
     );
     mainTerminalReady = xtermReady.then(() => createMainTerminal());
@@ -143,13 +143,13 @@ export function buildShell(): void {
     shell.insertAdjacentHTML(
         "beforebegin",
         `<section class="mod_column" id="mod_column_left" aria-label="System panel">
-        <h3 class="title" role="presentation"><p>PANEL</p><p>SYSTEM</p></h3>
+        <h3 class="title"><p>PANEL</p><p>SYSTEM</p></h3>
     </section>`
     );
     shell.insertAdjacentHTML(
         "afterend",
         `<section class="mod_column" id="mod_column_right" aria-label="Network panel">
-        <h3 class="title" role="presentation"><p>PANEL</p><p>NETWORK</p></h3>
+        <h3 class="title"><p>PANEL</p><p>NETWORK</p></h3>
     </section>`
     );
     // Filesystem/keyboard start hidden zero-width: body is a wrapping flex row, so a full-width
@@ -222,6 +222,8 @@ export async function initUI(): Promise<void> {
     const greeter = document.getElementById("main_shell_greeting") as HTMLElement;
 
     getDisplayName()
+        // Name lookup is greeting decoration: failure greets
+        // without a name instead of blocking the reveal.
         .catch(() => null)
         .then((user: string | null) => {
             greeter.append(document.createTextNode(user ? "Welcome back, " : "Welcome back"));

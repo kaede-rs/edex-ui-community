@@ -21,8 +21,10 @@
             const el = child as HTMLElement;
             if (el.classList?.contains("modal_popup") && el !== top && !blockingModals.includes(el)) {
                 // Non-blocking modal under a blocking one inerts;
-                // with no blocking modal it stays live.
-                el.inert = Boolean(top);
+                // with no blocking modal it stays live. A closing
+                // modal (blink, removed in 100ms) stays inert:
+                // its buttons must not run during the blink.
+                el.inert = Boolean(top) || el.classList.contains("blink");
             } else if (blockingModals.includes(el)) {
                 el.inert = el !== top;
             } else if (el.tagName !== "SCRIPT" && el.tagName !== "STYLE") {
@@ -179,6 +181,11 @@
         // Un-inert before restoring focus: a previously focused
         // element inside an inert background cannot take focus.
         if (options.focus !== false && element) unregisterBlockingModal(element);
+        // Inert the closing modal itself (after unregister, whose
+        // sync would otherwise clear it): during the 100ms blink
+        // its buttons/inputs must not be clickable or focusable.
+        const closingEl = modalElement();
+        if (closingEl) closingEl.inert = true;
 
         // Restore focus before onclose: callers that explicitly
         // refocus the terminal (Settings/FuzzyFinder/editor)
@@ -265,12 +272,15 @@
     function setup(node: HTMLElement) {
         element = node;
         node.addEventListener("mousedown", () => {
+            if (closed) return;
             focus();
         });
         node.addEventListener("touchstart", () => {
+            if (closed) return;
             focus();
         });
         node.addEventListener("keydown", (e) => {
+            if (closed) return;
             if (e.key === "Escape") {
                 e.preventDefault();
                 close();
@@ -321,6 +331,7 @@
         // functions, no onclick code strings). Async actions are
         // fire-and-forget; a rejection is logged, not swallowed.
         node.addEventListener("click", (e) => {
+            if (closed) return;
             const button = (e.target as HTMLElement).closest("button[data-modal-button]") as HTMLElement | null;
             if (!button) return;
             const fn = (buttons[Number(button.dataset.modalButton)] as ModalButton).action;
@@ -393,6 +404,7 @@
         }
 
         function modalMousedownHandler(e: MouseEvent): void {
+            if (closed) return;
             beginDrag();
             draggedModal.lastMouseX = e.clientX;
             draggedModal.lastMouseY = e.clientY;
@@ -402,6 +414,10 @@
             window.addEventListener("mouseup", endDrag);
         }
         function modalMousemoveHandler(e: MouseEvent): void {
+            if (closed) {
+                endDrag();
+                return;
+            }
             if (e.buttons === 0) {
                 endDrag();
                 return;
@@ -427,6 +443,7 @@
         window.addEventListener("resize", onWindowResize);
 
         function modalTouchstartHandler(e: TouchEvent): void {
+            if (closed) return;
             beginDrag();
             draggedModal.lastMouseX = (e.changedTouches[0] as Touch).clientX;
             draggedModal.lastMouseY = (e.changedTouches[0] as Touch).clientY;
@@ -437,6 +454,10 @@
             window.addEventListener("touchcancel", endDrag);
         }
         function modalTouchmoveHandler(e: TouchEvent): void {
+            if (closed) {
+                endDrag();
+                return;
+            }
             draggedModal.posX = draggedModal.posX + ((e.changedTouches[0] as Touch).clientX - draggedModal.lastMouseX);
             draggedModal.posY = draggedModal.posY + ((e.changedTouches[0] as Touch).clientY - draggedModal.lastMouseY);
             draggedModal.lastMouseX = (e.changedTouches[0] as Touch).clientX;

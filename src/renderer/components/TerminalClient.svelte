@@ -87,6 +87,25 @@
         lineHeight: w.theme.terminal.lineHeight || 1,
         scrollback: 1500,
         bellStyle: "none",
+        // OSC 8 links are terminal output (untrusted): only
+        // http(s) reaches the bridge opener (which confirms
+        // non-release URLs in main); every other scheme is
+        // refused here, never handed to the OS. Explicit
+        // handler replaces xterm's default window.open path.
+        linkHandler: {
+            allowNonHttpProtocols: false,
+            activate: (_event: MouseEvent, uri: string) => {
+                let parsed: URL;
+                try {
+                    parsed = new URL(uri);
+                } catch {
+                    return;
+                }
+                if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
+                if (parsed.username || parsed.password) return;
+                w.edex.shell.openExternal(parsed.href).catch((err: unknown) => console.warn(err));
+            },
+        },
         theme: {
             foreground: w.theme.terminal.foreground,
             background: w.theme.terminal.background,

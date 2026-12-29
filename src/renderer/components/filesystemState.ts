@@ -7,6 +7,7 @@
 import { flushSync, mount, unmount } from "svelte";
 import { planRowDiff } from "../../lib/fsRowDiff.js";
 import { pollWhileVisible, type PollHandle } from "../../lib/pollWhileVisible.js";
+import { iconOrFallback } from "./iconFallback.js";
 import { formatDiskSize } from "../../lib/formatBytes.js";
 import { cdShellCommand, quoteShellArg, relativeCdCommand } from "../../lib/shellQuote.js";
 import { ICON_CACHE_MAX, pruneIconCache } from "../../lib/fileIcons.js";
@@ -65,8 +66,9 @@ function buildRowInnerHTML(
     iconColor: string,
     formatBytes: (bytes: number, decimals?: number) => string
 ): string {
-    return `<svg viewBox="0 0 ${row.icon.width} ${row.icon.height}" fill="${iconColor}" aria-hidden="true" focusable="false">
-                                ${row.icon.svg}
+    const icon = iconOrFallback(row.icon);
+    return `<svg viewBox="0 0 ${icon.width} ${icon.height}" fill="${iconColor}" aria-hidden="true" focusable="false">
+                                ${icon.svg}
                             </svg>
                             <h3>${window._escapeHtml(row.name)}</h3>
                             <h4>${window._escapeHtml(row.type)}</h4>
@@ -221,6 +223,12 @@ export class FilesystemState {
     failed = false;
     private _noTracking = false;
     private _runNextTick = false;
+    // Churn backoff: consecutive watcher refreshes stretch the
+    // refresh interval (see _subscribeAndPoll); reset on a
+    // quiet gap or a directory change.
+    private _refreshStreak = 0;
+    private _lastRefreshAt = 0;
+    private _refreshIntervalMs = 1000;
     private _reading = false;
     private _pendingReadDir: string | null = null;
     private _diskUsageToken = 0;
@@ -559,10 +567,24 @@ export class FilesystemState {
 
         this._timer = pollWhileVisible(() => {
             if (document.hidden) return;
-            if (this._runNextTick === true) {
-                this._runNextTick = false;
-                this.readFS(this.dirpath);
-            }
+            if (this._runNextTick !== true) return;
+            const now = Date.now();
+            // Adaptive backoff under churn (a build/log dir
+            // rewriting every second): the first refreshes run
+            // at the normal 1s cadence, a sustained streak
+            // doubles the interval up to an 8s cap, and a quiet
+            // gap resets it. The change flag stays set while
+            // waiting, so the deferred refresh still lands.
+            if (now - this._lastRefreshAt < this._refreshIntervalMs) return;
+            this._runNextTick = false;
+            const streak =
+                this._lastRefreshAt !== 0 && now - this._lastRefreshAt <= this._refreshIntervalMs + 500
+                    ? this._refreshStreak + 1
+                    : 0;
+            this._refreshStreak = streak;
+            this._refreshIntervalMs = Math.min(1000 * 2 ** Math.max(0, streak - 2), 8000);
+            this._lastRefreshAt = now;
+            this.readFS(this.dirpath);
         }, 1000);
     }
 
@@ -691,6 +713,9 @@ export class FilesystemState {
                     try {
                         await window.edex.fs.grantMount(entry.path as string);
                     } catch {
+                        // Grant refused/cancelled in main: stay in
+                        // disk view instead of reading an
+                        // ungranted mount.
                         return;
                     }
                     this.readFS(entry.path as string);
@@ -766,6 +791,13 @@ export class FilesystemState {
     // when destroyed, queued behind an in-flight read,
     // superseded, or the listing failed.
     async readFS(dir: string): Promise<boolean> {
+        // A different directory is user navigation, not churn:
+        // its watcher refreshes start at the normal cadence.
+        if (dir !== this.dirpath) {
+            this._refreshStreak = 0;
+            this._refreshIntervalMs = 1000;
+            this._lastRefreshAt = 0;
+        }
         if (this._destroyed) return false;
         // No failed guard: a retry (cwd change, detached timer, disk pick) is how the panel recovers.
         // A call during an in-flight read is not dropped: remember the latest dir and re-run for it
@@ -1297,6 +1329,9 @@ export class FilesystemState {
                 }
             }
 
+            // Final fallback: a registry miss at every level
+            // above (matched/file/dir/other) still renders.
+            icon = iconOrFallback(icon);
             if (type === "") type = e.type;
 
             // Handle displayable media (stamped onto cwd for
@@ -1753,7 +1788,10 @@ export class FilesystemState {
         const newModal = new Modal({
             type: "custom",
             title: name,
-            html: mediaType === "image" ? `<img class="fsDisp_mediaDisp" src="${mediaSrc}" draggable="false">` : "",
+            html:
+                mediaType === "image"
+                    ? `<p role="status">Loading…</p><img class="fsDisp_mediaDisp" src="${mediaSrc}" draggable="false">`
+                    : "",
         });
         if (mediaType === "image") {
             const img = document
@@ -1761,7 +1799,14 @@ export class FilesystemState {
                 ?.querySelector("img") as HTMLImageElement | null;
             if (img) {
                 img.alt = name;
+                const status = img.previousElementSibling;
+                const clearStatus = (): void => status?.remove();
+                // Cached image may already be complete before the
+                // listeners attach; only a decoded one clears.
+                if (img.complete && img.naturalWidth > 0) clearStatus();
+                img.addEventListener("load", clearStatus);
                 img.addEventListener("error", () => {
+                    clearStatus();
                     const fallback = document.createElement("p");
                     fallback.setAttribute("role", "alert");
                     fallback.textContent = `Failed to load image: ${name}`;

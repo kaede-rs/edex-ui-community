@@ -202,7 +202,7 @@ div#main_shell_innercontainer pre#terminal4 {
 }
 
 .xterm .xterm-viewport {
-    background-color: #000;
+    background-color: var(--color_light_black);
     overflow-y: hidden;
 }
 

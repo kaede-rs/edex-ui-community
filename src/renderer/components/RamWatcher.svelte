@@ -20,6 +20,7 @@
     let activeCount = $state(0);
     let availableCount = $state(0);
     let loaded = $state(false);
+    let failed = $state(false);
     let infoText = $state("USING -- OUT OF -- GiB");
     let swapPercent = $state(0);
     let swapText = $state("-- GiB");
@@ -52,6 +53,11 @@
                     // total: 0 is the proxy fallback shape; keep the
                     // previous frame instead of NaN point counts.
                     if (!data.total) {
+                        // Proxy fallback shape = a failed read:
+                        // clear aria-busy and show it, next poll
+                        // retries (a later success restores values).
+                        failed = true;
+                        if (!loaded) infoText = "UNAVAILABLE";
                         currentlyUpdating = false;
                         return;
                     }
@@ -63,6 +69,7 @@
                     // Update grid (thresholds; template derives
                     // each point's class from its shuffled rank)
                     loaded = true;
+                    failed = false;
                     activeCount = active;
                     availableCount = available;
 
@@ -80,6 +87,11 @@
                 }
             )
             .catch(() => {
+                // Read failed (incl. bad-values throw above):
+                // clear aria-busy and show it instead of holding
+                // placeholders (a loaded frame stays); next poll retries.
+                failed = true;
+                if (!loaded) infoText = "UNAVAILABLE";
                 currentlyUpdating = false;
             });
     }
@@ -95,4 +107,4 @@
     });
 </script>
 
-<div id="mod_ramwatcher" role="region" aria-label="Memory" aria-busy={!loaded}><div id="mod_ramwatcher_inner"><h1 role="presentation">MEMORY<i id="mod_ramwatcher_info">{infoText}</i></h1><div id="mod_ramwatcher_pointmap" aria-hidden="true">{#each shuffledOrder as rank, i (i)}<div class={rank < activeCount ? "mod_ramwatcher_point active" : rank < activeCount + availableCount ? "mod_ramwatcher_point available" : "mod_ramwatcher_point free"}></div>{/each}</div><div id="mod_ramwatcher_swapcontainer"><h1 role="presentation">SWAP</h1><progress id="mod_ramwatcher_swapbar" max="100" value={loaded ? swapPercent : undefined} aria-label="Swap usage" aria-valuetext={loaded ? `${swapPercent}% (${swapText})` : "Loading"}></progress><h3 id="mod_ramwatcher_swaptext">{swapText}</h3></div></div></div>
+<div id="mod_ramwatcher" role="region" aria-label="Memory" aria-busy={!loaded && !failed}><div id="mod_ramwatcher_inner"><h1>MEMORY<i id="mod_ramwatcher_info">{infoText}</i></h1><div id="mod_ramwatcher_pointmap" aria-hidden="true">{#each shuffledOrder as rank, i (i)}<div class={rank < activeCount ? "mod_ramwatcher_point active" : rank < activeCount + availableCount ? "mod_ramwatcher_point available" : "mod_ramwatcher_point free"}></div>{/each}</div><div id="mod_ramwatcher_swapcontainer"><h1>SWAP</h1><progress id="mod_ramwatcher_swapbar" max="100" value={loaded ? swapPercent : undefined} aria-label="Swap usage" aria-valuetext={loaded ? `${swapPercent}% (${swapText})` : failed ? "Unavailable" : "Loading"}></progress><h3 id="mod_ramwatcher_swaptext">{swapText}</h3></div></div></div>

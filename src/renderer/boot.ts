@@ -280,7 +280,16 @@ export function initGraphicalErrorHandling(): void {
 // and initUI never ran (black screen, zero console output). Upstream bug; FontFaceSet.ready
 // already is the promise this wanted.
 export function waitForFonts(): Promise<FontFaceSet> {
-    return document.fonts.ready;
+    // Race a timeout: a font load that never settles (corrupt
+    // user font, stalled fetch) must not hold initUI on the
+    // boot screen forever; late fonts still swap in when ready.
+    let timer: ReturnType<typeof setTimeout>;
+    return Promise.race([
+        document.fonts.ready,
+        new Promise<FontFaceSet>((resolve) => {
+            timer = setTimeout(() => resolve(document.fonts), 3000);
+        }),
+    ]).finally(() => clearTimeout(timer));
 }
 
 publish("themeChanger", async (theme: string): Promise<void> => {

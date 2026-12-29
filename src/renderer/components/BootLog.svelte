@@ -10,6 +10,15 @@
 
     export async function displayLine(): Promise<boolean | undefined> {
         const bootScreen = document.getElementById("boot_screen") as HTMLElement;
+        // Reduced motion goes straight to the title screen:
+        // the log lines are pure animation, and _delay already
+        // collapses the title choreography under it.
+        if (
+            typeof window.matchMedia === "function" &&
+            window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ) {
+            return displayTitleScreen();
+        }
         if (w().edexState && w().edexState.skipAnimation) {
             if (bootLogLines === null) bootLogLines = await w().edex.assets.getBootLog();
             i = (bootLogLines as string[]).length;

@@ -350,7 +350,7 @@ p#fs_disp_empty {
     position: absolute;
     top: 14vh;
     left: 0;
-    width: 43vw;
+    width: 100%;
     margin: 0;
     text-align: center;
     font-size: max(1.5vh, 9px);

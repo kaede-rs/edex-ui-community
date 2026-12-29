@@ -163,6 +163,8 @@ function installSounds(manager: AudioManager, feedback: boolean, nointro: boolea
     Howler.volume(window.settings.audioVolume);
     // Belt to the autoplay flag's braces: if the context still starts suspended,
     // resume now; Howler's unlock listeners cover the first real gesture.
+    // A rejected resume (still locked) is covered by Howler's
+    // unlock listeners on the first gesture; nothing to do here.
     void Howler.ctx?.resume?.().catch(() => {});
     scheduleIdleLoads(idleLoaders);
 }

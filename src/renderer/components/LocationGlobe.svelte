@@ -35,7 +35,12 @@
     let globe: GlobeLike | undefined;
     let lastgeo: { latitude?: number; longitude?: number } = {};
     let conns: { ip: string; pin: GlobePin }[] = [];
-    let globeVisible = true;
+    // False until the observer confirms on-screen (true at once
+    // where IntersectionObserver is unavailable): construction
+    // waits for visibility, the animate loop already did.
+    let globeVisible = typeof IntersectionObserver === "undefined";
+    let buildPendingAttempt: number | null = null;
+    let resumeBuild: (() => void) | undefined;
     let offlineShown = false;
     let locPin: GlobePin | undefined;
     let locMarker: GlobeMarker | undefined;
@@ -129,7 +134,10 @@
         if (animateWanted) startAnimate();
     }
     function onVisibilityChange(): void {
-        if (!document.hidden) resumeAnimate();
+        if (!document.hidden) {
+            resumeAnimate();
+            resumeBuild?.();
+        }
     }
 
     async function addConn(ip: string, count = 1): Promise<void> {
@@ -141,6 +149,9 @@
         try {
             geo = (await w.mods.netstat.geoLookup(ip)) as { latitude?: number | string; longitude?: number | string } | null;
         } catch {
+            // Lookup failed: geo stays null and the pin is
+            // skipped below (null-cached); a decorative pin
+            // must not reject the connection poll.
         } finally {
             const left = (pendingConns.get(ip) ?? count) - count;
             if (left > 0) pendingConns.set(ip, left);
@@ -176,6 +187,8 @@
         try {
             geo = ((await w.mods.netstat.geoLookup(ip)) || {}) as typeof geo;
         } catch {
+            // Lookup failed: no marker for this IP; the caller
+            // (terminal output scan) has nothing to retry with.
             return;
         }
         if (destroyed || offlineShown || w.mods.netstat.offline || epoch !== pinEpoch) return;
@@ -374,7 +387,7 @@
                 // loader evicted the failed script, so this
                 // re-fetches instead of dying for the session.
                 if (attempt < 2 && !destroyed && placeholder.isConnected) {
-                    buildTimer = setTimeout(() => void buildGlobe(attempt + 1), 3000);
+                    buildTimer = setTimeout(() => requestBuild(attempt + 1), 3000);
                 } else if (!destroyed) {
                     placeholder.querySelector("span")?.replaceChildren("WORLD VIEW UNAVAILABLE");
                 }
@@ -406,14 +419,8 @@
             globeCanvas?.setAttribute("role", "img");
             globeCanvas?.setAttribute("aria-label", "World map of network connections");
 
-            globeVisible = true;
-            if (typeof IntersectionObserver !== "undefined") {
-                observer = new IntersectionObserver((entries) => {
-                    globeVisible = entries.some((e) => e.isIntersecting);
-                    if (globeVisible) resumeAnimate();
-                });
-                observer.observe(container);
-            }
+            // The observer installed at mount keeps gating the
+            // animate loop; nothing to re-create here.
             globe.init(w.theme.colors.light_black, () => {
                 startAnimate();
                 w.audioManager.scan.play();
@@ -455,8 +462,8 @@
                 animateWanted = false;
                 clearTimeout(tickTimer);
                 tickTimer = undefined;
-                observer?.disconnect();
-                observer = undefined;
+                // The mount observer stays: the retry build is
+                // visibility-gated through it too.
                 if (resizeHandler) window.removeEventListener("resize", resizeHandler);
                 resizeHandler = undefined;
                 resizeThrottler?.cancel();
@@ -468,13 +475,41 @@
                 console.warn("LocationGlobe: globe construction failed", e);
                 w.edex.log.log("error", `LocationGlobe: globe construction failed (attempt ${attempt}): ${String(e)}`);
                 if (attempt < 2 && !destroyed && placeholder.isConnected) {
-                    buildTimer = setTimeout(() => void buildGlobe(attempt + 1), 3000);
+                    buildTimer = setTimeout(() => requestBuild(attempt + 1), 3000);
                 } else if (!destroyed) {
                     placeholder.querySelector("span")?.replaceChildren("WORLD VIEW UNAVAILABLE");
                 }
             }
         };
-        buildTimer = setTimeout(() => void buildGlobe(1), 2000);
+        // Construction (script + 1.8MB grid + WebGL) waits until
+        // the panel is actually visible: a hidden/off-screen
+        // globe (narrow ratio, background tab) must not pay it.
+        // The 2s timer still runs from mount, so a normally
+        // visible panel builds at the same moment as before —
+        // the observer confirms visibility long before it fires.
+        const requestBuild = (attempt: number): void => {
+            if (destroyed) return;
+            if (document.hidden || !globeVisible) {
+                buildPendingAttempt = attempt;
+                return;
+            }
+            buildPendingAttempt = null;
+            void buildGlobe(attempt);
+        };
+        resumeBuild = () => {
+            if (buildPendingAttempt !== null) requestBuild(buildPendingAttempt);
+        };
+        if (typeof IntersectionObserver !== "undefined") {
+            observer = new IntersectionObserver((entries) => {
+                globeVisible = entries.some((e) => e.isIntersecting);
+                if (globeVisible) {
+                    resumeAnimate();
+                    resumeBuild?.();
+                }
+            });
+            observer.observe(container);
+        }
+        buildTimer = setTimeout(() => requestBuild(1), 2000);
 
         updaterTimer = setTimeout(() => {
             updateLoc();
@@ -486,6 +521,8 @@
 
     onDestroy(() => {
         destroyed = true;
+        resumeBuild = undefined;
+        buildPendingAttempt = null;
         pinEpoch++;
         clearTimeout(buildTimer);
         clearTimeout(updaterTimer);
@@ -500,4 +537,4 @@
 </script>
 
 <!-- svelte-ignore a11y_hidden -->
-<div id="mod_globe" role="region" aria-label="World view" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h1 role="presentation">WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1><h2 role="presentation">ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>--, --</i></h2><div id="mod_globe_canvas_placeholder" role="status" bind:this={placeholder}><span>LOADING WORLD VIEW…</span></div><h3 aria-hidden="true" bind:this={offlineEl}>OFFLINE</h3></div></div>
+<div id="mod_globe" role="region" aria-label="World view" bind:this={rootEl}><div id="mod_globe_innercontainer" bind:this={container}><h1>WORLD VIEW<i>GLOBAL NETWORK MAP</i></h1><h2>ENDPOINT LAT/LON<i class="mod_globe_headerInfo" bind:this={headerInfo}>--, --</i></h2><div id="mod_globe_canvas_placeholder" role="status" bind:this={placeholder}><span>LOADING WORLD VIEW…</span></div><h3 aria-hidden="true" bind:this={offlineEl}>OFFLINE</h3></div></div>

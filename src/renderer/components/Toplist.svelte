@@ -8,6 +8,8 @@
     const w = window;
 
     let rows = $state<SiProcessTop[]>([]);
+    let loaded = $state(false);
+    let failed = $state(false);
 
     let currentlyUpdating = false;
     let listUpdater: PollHandle | undefined;
@@ -35,9 +37,14 @@
                         return (b.cpu - a.cpu) * 100 + b.mem - a.mem;
                     })
                     .slice(0, 5);
+                loaded = true;
+                failed = false;
                 currentlyUpdating = false;
             })
             .catch(() => {
+                // Clear aria-busy and show the failure in the
+                // placeholder row; next poll retries.
+                failed = true;
                 currentlyUpdating = false;
             });
     }
@@ -220,6 +227,12 @@
                 })
                 .catch(() => {
                     currentlyUpdating = false;
+                    // Modal list failed too: say so in place of
+                    // the placeholder row (next poll replaces it).
+                    if (!removed) {
+                        const cell = document.querySelector("#processList td");
+                        if (cell && cell.textContent === "--") cell.textContent = "UNAVAILABLE";
+                    }
                 })
                 .finally(() => {
                     if (refreshQueued && !removed) {
@@ -324,4 +337,4 @@
 
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-<div id="mod_toplist" role="region" aria-label="Top processes" tabindex="-1" onclick={processList}><h1 role="presentation"><button type="button" class="mod_toplist_open" aria-label="Open active processes" onclick={(e) => { e.stopPropagation(); processList(); }}>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></button></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table; no SSR --><table id="mod_toplist_table">{#if rows.length === 0}<tr><td>--</td><td><strong>--</strong></td><td>--</td><td>--</td></tr>{/if}{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td title={proc.name}><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>
+<div id="mod_toplist" role="region" aria-label="Top processes" aria-busy={!loaded && !failed} tabindex="-1" onclick={processList}><h1><button type="button" class="mod_toplist_open" aria-label="Open active processes" onclick={(e) => { e.stopPropagation(); processList(); }}>TOP PROCESSES<i>PID | NAME | CPU | MEM</i></button></h1><br /><!-- svelte-ignore node_invalid_placement_ssr -- rows append directly to table; no SSR --><table id="mod_toplist_table">{#if rows.length === 0}<tr><td>--</td><td><strong>{failed ? "UNAVAILABLE" : "--"}</strong></td><td>--</td><td>--</td></tr>{/if}{#each rows as proc, i (i)}<tr><td>{proc.pid}</td><td title={proc.name}><strong>{proc.name}</strong></td><td>{Math.round(proc.cpu * 10) / 10}%</td><td>{Math.round(proc.mem * 10) / 10}%</td></tr>{/each}</table></div>

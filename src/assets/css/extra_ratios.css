@@ -92,6 +92,14 @@
         width: 85%;
     }
 
+    /* Placeholder matches the canvas box it stands in for:
+       85% wide, height scaled by the same 85/109 as the canvas
+       (base placeholder is 109% x 100% of the container). */
+    div#mod_globe_canvas_placeholder {
+        width: 85%;
+        padding-bottom: 77.98%;
+    }
+
     div#mod_conninfo canvas {
         height: 8vh;
     }
